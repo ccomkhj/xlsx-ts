@@ -31,7 +31,7 @@ export class GridView {
   onLayout: (() => void) | null = null;
   readonly images = new ImageCache(() => this.invalidate());
   readonly pointer: Pointer;
-  private dpr = 1; private raf = 0; private painter: Painter; private antTimer = 0; private ro: ResizeObserver; private font: (() => void) | null = null; private dead = false;
+  private dpr = 1; private raf = 0; readonly painter: Painter; private antTimer = 0; private ro: ResizeObserver; private font: (() => void) | null = null; private dead = false;
   private bc: CanvasRenderingContext2D; private oc: CanvasRenderingContext2D;
 
   constructor(readonly ctl: Controller, readonly dom: ViewDom) {

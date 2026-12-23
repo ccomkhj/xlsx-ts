@@ -139,6 +139,21 @@ export class Painter {
     }
   }
 
+  private arts = new Map<string, string>();
+  /** What a cell shows besides its text, as image addresses for printing: `under` goes below the text, `over` replaces it. */
+  art(r: number, c: number, w: number, h: number, look: Look, t: GridTheme): { under?: string; over?: string } {
+    const s = this.ctl.sheet, cell = s.cell(r, c), it: Item = { r, c, x: 0, y: 0, w: w + 1, h: h + 1, cell, look, merge: null }, ty = look.field?.type, out: { under?: string; over?: string } = {}, sp = s.meta.sparklines.filter((q) => q.r === r && q.c === c), ic = look.cf?.icon, bar = look.cf?.bar;
+    const draw = (fn: (p: Painter) => void): string | undefined => {
+      for (const img of [this.img, { get: () => null, failed: () => false } as unknown as ImageCache]) { // pictures from other sites can't be copied: use the plain look then
+        const cv = document.createElement('canvas'), x = cv.getContext('2d'); if (!x) return undefined; cv.width = Math.ceil(w * 3); cv.height = Math.ceil(h * 3); x.scale(3, 3); try { fn(new Painter(this.v, x, this.ctl, img)); return cv.toDataURL(); } catch { /* next */ }
+      } return undefined;
+    };
+    if (bar || sp.length || ic) out.under = draw((p) => { if (bar) p.bar(it, bar, t); for (const q of sp) drawSparkline(p.c, q, p.sparkValues(s, q), 2, 2, w - 4, h - 4); if (ic) { const sz = Math.min(13, h - 2); drawIcon(p.c, ic.set, ic.index, ic.count, 3, (h - sz) / 2, sz); } });
+    if (cell?.x?.files || cell?.x?.checkbox || (ty && FIELD_PAINTED.has(ty) && !/^(url|email|phone)$/.test(ty) && !(cell?.v instanceof CellError) && (ty === 'checkbox' || (cell && cell.v !== null)))) { // the same chip or check box many times is drawn once
+      const key = cell?.x ? '' : JSON.stringify([look.field?.id, look.field?.name, ty, cell?.v ?? null, w, h, look.bg, look.fg, look.st]); out.over = this.arts.get(key); if (!out.over) { out.over = draw((p) => p.content({ ...it, look: { ...look, cf: null } }, t, 1)); if (key && out.over) { if (this.arts.size > 3000) this.arts.clear(); this.arts.set(key, out.over); } }
+    }
+    return out;
+  }
   /** The picture an IMAGE formula shows here, unless the address is to be shown instead. */
   private picture(cell: Cell | undefined) { const im = this.ctl.sheet.meta.showFormulas ? null : cellImage(cell); return im && this.ctl.imageState(im.url) !== 'text' ? im : null; }
   private layout(it: Item, t: GridTheme, z: number, covered: Set<number>): TextItem | null {

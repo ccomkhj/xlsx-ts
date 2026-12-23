@@ -6,6 +6,7 @@ What the component does, compared with Excel and Airtable, and where it falls sh
 
 | Area | Included |
 |---|---|
+| Lists | A new entry under a list takes over its format, the formulas its rows share, and a place in the total below it; `extendLists={false}` turns this off |
 | Editing | Enter and edit modes, in-cell and formula-bar editing, point mode across sheets, function autocomplete with argument hints, matching-bracket and reference colours, autocomplete from the column, line breaks, IME input |
 | Clipboard | Copy and cut with adjusted references, multiple ranges, paste special (values, formulas, formats, widths, transpose, skip blanks, arithmetic, link), HTML and text to and from other programs, format painter, pictures |
 | Quick Analysis | Conditional formats, recommended charts, totals, running totals, tables and sparklines for the selection |
@@ -14,19 +15,21 @@ What the component does, compared with Excel and Airtable, and where it falls sh
 | Formatting | Fonts, fills, borders including diagonal, alignment, wrap, rotation, merge, cell styles, all number format codes including sections, conditions, fractions and elapsed time |
 | Conditional formatting | Cell rules, top and bottom, average, duplicates, dates, formula, colour scales, data bars, icon sets |
 | Validation | Lists, numbers, dates, text length, formula, input and error messages |
-| Data | Sort by value, colour or custom list on several levels; filters with conditions, colours, top N and search; remove duplicates; text to columns; subtotals; goal seek |
+| Data | Sort by value, colour or custom list on several levels; filters with conditions, colours, top N and search; remove duplicates; text to columns with a destination; subtotals; goal seek |
 | Tables | Banded styles, calculated columns, totals row, structured references, automatic growth |
-| PivotTables | Rows, columns, values, filters, calculated fields, date and number grouping, show values as, drill-down |
+| PivotTables | Rows, columns, values, filters, calculated fields, date and number grouping, show values as, drill-down. Their cells can only be changed through their fields or source |
 | Slicers | Filter tables, or one or more PivotTables, with buttons on the sheet |
 | Charts | Column, bar, line, area (plain, stacked, 100%), pie, doughnut, scatter, bubble, radar, combo, waterfall, funnel, treemap, histogram, box plot, candlestick, heatmap, gauge; trend lines, secondary axis, data labels, PNG and SVG export |
 | Review | Threaded comments, notes, sheet and workbook protection, change history |
-| Other | Sparklines, pictures, shapes, links, named ranges, trace precedents and dependents, find and replace with wildcards, print with page setup, dark mode, touch |
+| Printing | Page setup with orientation, paper, margins, scaling, print area, repeated rows, page breaks, headers and footers; prints chips, stars, thumbnails, charts and sparklines as shown |
+| Other | Sheets selected together and edited together, sparklines, pictures, shapes, links, named ranges, trace precedents and dependents, find and replace with wildcards, dark mode, touch |
 
 Where it deliberately differs from Excel:
 
 - Pasting, filling, formatting, clearing and deleting in a filtered list never touch the rows the filter hides. Excel overwrites hidden rows when you paste several rows.
 - Panes are not frozen when the frozen part would fill the window. Excel freezes it anyway and the rest cannot be scrolled.
 - Text that only looks like a formula, such as `- call back` or `+1-800-555-0100`, stays text.
+- Printing shrinks wide sheets to the width of the page unless you set a percentage. Excel prints the extra columns on further pages.
 - Find looks at both what a cell shows and what was typed.
 
 ## Formulas
@@ -51,10 +54,11 @@ Differences from Excel:
 | Choices | Single select, multiple select, checkbox, user |
 | Dates | Date, date and time |
 | Files | Attachments with thumbnails, full-window preview, drag and drop, paste, your own upload function |
-| Relations | Linked records, lookup, rollup, count |
+| Relations | Linked records, lookup, rollup, count. A link belongs to its record, so renaming a record or having two with the same name does not break it |
 | Computed | Formula, autonumber, created and modified time, created and modified by, button |
 | Views | Sheet, grouped grid, kanban, gallery, calendar, timeline, form |
 | View settings | Filters with and/or, sorts, groups up to several levels, hidden and reordered fields, colours, row height, summaries, search; saved with the workbook |
+| Protection | Autonumber, created, modified, lookup, rollup and count columns cannot be overwritten by typing, pasting, filling or clearing |
 | Records | Expanded editor, comments, duplicate, previous and next |
 
 All of this is the same data as the sheet: a formula can sum a kanban column, and a pasted range fills typed fields.
@@ -76,7 +80,7 @@ Use `toJSON` for your own storage. It keeps everything.
 
 ## Collaboration
 
-Edits are ordered by one host per document, and every copy ends up the same; a test makes random conflicting edits from three people and compares the results. When two people change the same cell or the same setting at once, the edit that reaches the host last wins. Values, formats and comments of one cell count separately.
+Edits are ordered by one host per document, and every copy ends up the same; a test makes random conflicting edits from three people and compares the results. When two people change the same cell or the same setting at once, the edit that reaches the host last wins. Values, formats and comments of one cell count separately. A row added to a table that has other content beside it can move that content; give shared tables their own sheet.
 
 ## Performance
 
@@ -111,9 +115,12 @@ On a Mac, Cmd works in place of Ctrl. Press the shortcut list button in the File
 |---|---|
 | Ctrl+Arrow, Shift+Arrow | Edge of the data, extend |
 | Ctrl+Home, Ctrl+End | First cell, last used cell |
-| Ctrl+A, Ctrl+Space, Shift+Space | Region then all, column, row |
+| Ctrl+A, Ctrl+Space, Shift+Space | Region then all, column, row; in a table, its own column or row first |
+| Shift+Backspace, Ctrl+. | Only the active cell, next corner of the selection |
+| F6, Shift+F6 | Leave the grid forwards, backwards |
 | Ctrl+G, Ctrl+F, Ctrl+H | Go to, find, replace |
 | Ctrl+PageUp, Ctrl+PageDown | Previous, next sheet |
+| Ctrl+click, Shift+click on tabs | Select several sheets |
 | F8, Alt+; | Extend mode, visible cells |
 
 | Formulas and data | |
@@ -124,7 +131,7 @@ On a Mac, Cmd works in place of Ctrl. Press the shortcut list button in the File
 | Ctrl+L, Ctrl+Shift+L, Alt+Down | Table, filter, open the list |
 | Ctrl+Shift+Plus, Ctrl+- | Insert, delete |
 | Ctrl+9, Ctrl+0 | Hide rows, hide columns |
-| F11, Ctrl+Q | Chart, quick analysis |
+| F11, Shift+F11, Ctrl+Q | Chart, new sheet, quick analysis |
 
 | Format and records | |
 |---|---|
