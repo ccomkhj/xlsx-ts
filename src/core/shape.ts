@@ -46,12 +46,12 @@ export const cleanExtra = (x: any): CellExtra | undefined => (extra(x) ? x : und
 const dimInfo = O({}, { size: (v) => N(v) && v >= 0 && v < 1e5, s: N, level: N });
 export const cleanDim = (d: any): DimInfo | null => (dimInfo(d) ? d : null);
 
-const value = or(nil(or(S, N, B)), O({ e: S })), at = A((v) => Array.isArray(v) && row(v[0]) && column(v[1]) && (v[2] === 0 || O({}, { v: value, f: S, cse: O({ rows: N, cols: N }), s: N, x: extra })(v[2])));
+const value = or(nil(or(S, N, B)), O({ e: S })), at = A((v) => Array.isArray(v) && row(v[0]) && column(v[1]) && (v[2] === 0 || O({}, { v: value, f: S, cse: O({ rows: N, cols: N }), s: N, x: obj })(v[2])));
 const ax: Check = (v) => v === 'row' || v === 'col', STEP: Record<string, Check> = {
   splice: (v) => Array.isArray(v.s) && N(v.s[0]) && ax(v.s[1]) && I(v.s[1] === 'row' ? MAX_ROWS : MAX_COLS)(v.s[2]) && Number.isInteger(v.s[3]) && v.s[3] !== 0 && Math.abs(v.s[3]) <= (v.s[1] === 'row' ? MAX_ROWS : MAX_COLS),
   dims: (v) => N(v.sheet) && ax(v.axis) && A((x) => Array.isArray(x) && I(MAX_ROWS)(x[0]) && nil(dimInfo)(x[1]))(v.ch), meta: (v) => nil(N)(v.sheet) && S(v.k) && obj(v.d), add: (v) => Number.isSafeInteger(v.id) && v.id > 0 && S(v.name) && v.name.length <= 31 && !!v.name.trim() && !/[\\/?*[\]:]/.test(v.name) && N(v.index) && v.index >= 0, move: (v) => N(v.id) && I(1e5)(v.to),
 };
-const change = O({ steps: A((v) => obj(v) && Object.hasOwn(STEP, v.t) && STEP[v.t](v)), cells: A((v) => Array.isArray(v) && N(v[0]) && at(v[1])), styles: A(obj) }, { del: A(N) });
+const change = O({ steps: A((v) => obj(v) && Object.hasOwn(STEP, v.t) && STEP[v.t](v)), cells: A((v) => Array.isArray(v) && N(v[0]) && at(v[1])), styles: A(obj) }, { del: A(N), into: A((v) => Array.isArray(v) && N(v[0]) && S(v[1]) && ax(v[2]) && row(v[3]) && Number.isInteger(v[4]) && v[4] > 0 && v[4] < MAX_ROWS) });
 export const isChange = (v: unknown) => change(v);
 const text = (max: number): Check => (v) => S(v) && v.length <= max;
 export const isPeer = O({ id: text(64), name: text(200), color: (v) => S(v) && /^#[0-9a-f]{3,8}$/i.test(v) }, { sheet: N, ranges });

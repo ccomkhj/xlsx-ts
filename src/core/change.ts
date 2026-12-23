@@ -2,7 +2,8 @@ import { MAX_COLS, MAX_ROWS, quoteSheet, shiftRange, type Axis, type Range } fro
 import { CellError, errorFromCode, ERR, type ErrorCode } from './errors.js';
 import { compile, type Formula } from './formula/formula.js';
 import type { Cell, CellExtra, DimInfo, SheetMeta, Table, WorkbookMeta } from './model.js';
-import { cleanStyle, isChange, validSetting } from './shape.js';
+import { cleanExtra, cleanStyle, isChange, validSetting } from './shape.js';
+import type { Sheet } from './sheet.js';
 import type { Style } from './style.js';
 import { invert, type Op, type Workbook } from './workbook.js';
 
@@ -10,8 +11,8 @@ import { invert, type Op, type Workbook } from './workbook.js';
 export type Splice = [sheet: number, axis: Axis, at: number, n: number];
 type JV = string | number | boolean | null | { e: ErrorCode };
 /** Changed parts of a cell; 0 removes the cell. */
-type Part = 0 | { v?: JV; f?: string; cse?: { rows: number; cols: number }; /** Index into `styles`. */ s?: number; x?: CellExtra | null };
-type Diff = { r: unknown } | { o: Record<string, Diff>; x?: string[] } | { l: [id: string, d: Diff][]; add?: any[]; del?: string[]; ord?: string[] };
+type Part = 0 | { v?: JV; f?: string; cse?: { rows: number; cols: number }; /** Index into `styles`. */ s?: number; /** Changes to notes, comments, files... */ x?: Diff };
+type Diff = { r: unknown } | /** A range before and after: only the sides that moved are taken over. `cut`: the rows and columns it gave up at its end. */ { g: [Range, Range]; cut?: (Range | null)[] } | { o: Record<string, Diff>; x?: string[] } | { l: [id: string, d: Diff][]; add?: any[]; del?: string[]; ord?: string[] };
 type Step =
   | { t: 'splice'; s: Splice }
   | { t: 'dims'; sheet: number; axis: Axis; ch: [number, DimInfo | null][] }
@@ -19,7 +20,7 @@ type Step =
   | { t: 'add'; id: number; name: string; index: number }
   | { t: 'move'; id: number; to: number };
 /** JSON form of an edit: what changed, without what was there before. It can be moved past other people's inserts and deletes. */
-export interface Change { steps: Step[]; cells: [sheet: number, ch: [number, number, Part][]][]; del?: number[]; styles: Style[] }
+export interface Change { steps: Step[]; cells: [sheet: number, ch: [number, number, Part][]][]; del?: number[]; styles: Style[]; /** Lines inserted into a table: they belong to it even when its last line went at the same moment. */ into?: [sheet: number, table: string, axis: Axis, at: number, n: number][] }
 
 /** `all`: references were rewritten in between, so the formula is sent even when it ends up as before. */
 interface Touch { old?: Cell; now?: Cell; all?: boolean }
@@ -28,8 +29,9 @@ const obj = (v: any): v is Record<string, any> => !!v && typeof v === 'object' &
 /** Positions move as a unit. */
 const atomic = (v: any) => obj(v) && ('r1' in v || 'dx' in v || ('r' in v && 'c' in v && !('id' in v)));
 const listed = (v: any): v is { id: string }[] => Array.isArray(v) && v.every((x) => obj(x) && typeof x.id === 'string') && new Set(v.map((x) => x.id)).size === v.length;
+const rect = (v: any): v is Range => obj(v) && Object.keys(v).length === 4 && ['r1', 'c1', 'r2', 'c2'].every((k) => typeof v[k] === 'number');
 function diff(a: any, b: any): Diff | null {
-  if (same(a, b)) return null;
+  if (same(a, b)) return null; if (rect(a) && rect(b)) return { g: [a, b], ...(b.r2 < a.r2 || b.c2 < a.c2 ? { cut: [b.r2 < a.r2 ? { ...a, r1: Math.max(0, b.r2 + 1) } : null, b.c2 < a.c2 ? { ...a, c1: Math.max(0, b.c2 + 1) } : null] } : {}) };
   if (listed(a) && listed(b) && (a.length || b.length)) {
     const old = new Map(a.map((x) => [x.id, x])), now = new Set(b.map((x) => x.id)), l: [string, Diff][] = [], add: any[] = [];
     for (const x of b) { const o = old.get(x.id); if (!o) add.push(x); else { const d = diff(o, x); if (d) l.push([x.id, d]); } }
@@ -43,7 +45,14 @@ function diff(a: any, b: any): Diff | null {
   }
   return { r: b === undefined ? null : b };
 }
+/** Lists that several people add to at once start out empty rather than missing. */
+const open = (x: CellExtra | undefined): any => ({ ...x, files: x?.files ?? [], thread: { ...x?.thread, entries: x?.thread?.entries ?? [] } });
+const shut = (x: any): CellExtra | undefined => { const o = { ...x }; if (!o.files?.length) delete o.files; if (!o.thread?.entries?.length) delete o.thread; for (const k of Object.keys(o)) if (o[k] === undefined || o[k] === null) delete o[k]; return Object.keys(o).length ? o : undefined; };
 function patch(v: any, d: Diff): any {
+  if ('g' in d) { const [a, b] = d.g; if (!rect(a) || !rect(b)) return null; if (!rect(v)) return b; const f = (k: keyof Range, up: boolean) => (a[k] === b[k] ? v[k] : b[k] > a[k] === up ? (up ? Math.max(v[k], b[k]) : Math.min(v[k], b[k])) : b[k]); 
+    // lines that someone else added after the ones given up stay in the range
+    const end = (k: 'r2' | 'c2', i: 0 | 1, s: 'r1' | 'c1') => { if (b[k] >= a[k] || !d.cut) return f(k, true); const q = d.cut[i]; return rect(q) && q[k] >= v[k] ? Math.min(v[k], q[s] - 1) : v[k]; };
+    return { r1: f('r1', false), c1: f('c1', false), r2: end('r2', 0, 'r1'), c2: end('c2', 1, 'c1') }; }
   if ('r' in d) return d.r;
   if ('o' in d) { if (!obj(v)) return v; const n = { ...v }; for (const k of d.x ?? []) delete n[k]; for (const k of Object.keys(d.o)) { if (k === '__proto__') continue; n[k] = patch(n[k], d.o[k]); if (n[k] === undefined) delete n[k]; } return n; }
   if (!Array.isArray(v)) v = [];
@@ -59,8 +68,8 @@ const print = (f: Formula, r: number, c: number) => f.text({ r, c, sheetName: pr
 const read = (t: string, r: number, c: number) => compile(t, { r, c, sheetId: readAs });
 void quoteSheet;
 
-/** Encode operations as a change. With `undo`, the change that takes them back. */
-export function encode(wb: Workbook, ops: readonly Op[], undo = false): Change {
+/** Encode operations as a change. With `undo`, the change that takes them back. `now`: they have just been made. */
+export function encode(wb: Workbook, ops: readonly Op[], undo = false, now = true): Change {
   if (undo) ops = ops.slice().reverse().map(invert);
   const styles: Style[] = [], ix = new Map<number, number>(), sid = (s: number) => { let k = ix.get(s); if (k === undefined) { k = styles.length; ix.set(s, k); styles.push(wb.styles.get(s)); } return k; };
   const steps: Step[] = [], del: number[] = [], cells = new Map<number, Map<number, Touch>>(), of = (s: number) => { let m = cells.get(s); if (!m) cells.set(s, (m = new Map())); return m; };
@@ -91,10 +100,14 @@ export function encode(wb: Workbook, ops: readonly Op[], undo = false): Change {
     for (const [k, { old, now, all }] of m) {
       const r = Math.floor(k / W), c = k % W; if (!now) { if (old) ch.push([r, c, 0]); continue; } const p: Exclude<Part, 0> = {};
       if (now.f) { if (all || now.f !== old?.f) { p.f = print(now.f, r, c); if (now.f.cse) p.cse = now.f.cse; } } else if (old?.f || !same(now.v, old?.v ?? null)) p.v = now.v instanceof CellError ? { e: now.v.code } : now.v;
-      if (now.s !== (old?.s ?? 0)) p.s = sid(now.s); if (now.x !== old?.x && !same(now.x, old?.x)) p.x = now.x ?? null;
+      if (now.s !== (old?.s ?? 0)) p.s = sid(now.s); if (now.x !== old?.x && !same(now.x, old?.x)) { const d = diff(open(old?.x), open(now.x)); if (d) p.x = d; }
       if (Object.keys(p).length) ch.push([r, c, p]);
     }
     if (ch.length) out.cells.push([sheet, ch]);
+  }
+  if (!undo && now) {
+    const into: NonNullable<Change['into']> = [], ins: Splice[] = []; for (const st of steps) if (st.t === 'splice') { const [sh, ax, at, n] = st.s; for (let i = ins.length - 1; i >= 0; i--) if (ins[i][0] === sh && ins[i][1] === ax) { const k = move(ins[i][2], at, n); if (k === null) ins.splice(i, 1); else ins[i][2] = k; } if (n > 0) ins.push([sh, ax, at, n]); }
+    for (const [sh, ax, at, n] of ins) for (const t of wb.sheetById(sh)?.meta.tables ?? []) if (ax === 'row' ? at > t.ref.r1 && at <= t.ref.r2 : at >= t.ref.c1 && at <= t.ref.c2) into.push([sh, t.id, ax, at, n]); if (into.length) out.into = into.sort((a, b) => a[3] - b[3]);
   }
   return out;
 }
@@ -125,12 +138,34 @@ export function applyChange(wb: Workbook, ch: Change) {
       const cur = s.cell(r, c), n: Cell = cur?.p ? { v: null, s: cur.s, x: cur.x } : { v: cur?.v ?? null, s: cur?.s ?? 0, ...(cur?.f ? { f: cur.f } : {}), x: cur?.x };
       if (p.f !== undefined) { try { let f = read(p.f, r, c).mapOps((o) => ('sheet' in o && o.t === 'ref' && ((o.sheet === -1 && SHEET.test(o.sheetName ?? '')) || (typeof o.sheet === 'number' && o.sheet >= 0 && !wb.sheetById(o.sheet))) ? { ...o, dead: true } : o)); if (p.cse) f = f.withCse(p.cse); n.f = f; n.v = null; } catch { delete n.f; n.v = ERR.NAME; } }
       else if (p.v !== undefined) { delete n.f; n.v = p.v !== null && typeof p.v === 'object' ? errorFromCode(p.v.e) ?? ERR.VALUE : p.v; }
-      if (p.s !== undefined) n.s = sm[p.s] ?? 0; if (p.x !== undefined) n.x = p.x ?? undefined; if (n.x === undefined) delete n.x;
+      if (p.s !== undefined) n.s = sm[p.s] ?? 0; if (p.x !== undefined) { n.x = shut(patch(open(cur?.x), p.x)); if (n.x && !cleanExtra(n.x)) throw new Error('The edit is damaged.'); if (!n.f && p.v !== undefined && n.x?.files) n.v = n.x.files.map((f) => f.name).join(', '); } if (n.x === undefined) delete n.x;
       wb.putCell(s, r, c, n.v === null && !n.f && !n.s && !n.x ? undefined : n);
     }
   }
+  for (const [id, table, ax, at, n] of ch.into ?? []) { const s = wb.sheetById(id), t = s?.meta.tables.find((x) => x.id === table); if (!s || !t || at !== (ax === 'row' ? t.ref.r2 : t.ref.c2) + 1) continue; const ref = ax === 'row' ? { ...t.ref, r2: t.ref.r2 + n } : { ...t.ref, c2: t.ref.c2 + n }; wb.setMeta(s, 'tables', s.meta.tables.map((x) => (x === t ? { ...t, ref, filter: t.filter && { ...t.filter, ref } } : x))); }
+  distinctFields(wb, ch);
   for (const id of ch.del ?? []) { const s = wb.sheetById(id); if (s && wb.sheets.length > 1) { if (wb.sheets.every((x) => x === s || x.meta.hidden)) wb.setMeta(wb.sheets.find((x) => x !== s)!, 'hidden', undefined); wb.removeSheet(s); } }
 }
+/** Fields added at once get different names, and records added at once different numbers. Every copy comes to the same result. */
+function distinctFields(wb: Workbook, ch: Change) {
+  for (const id of new Set(ch.steps.flatMap((x) => (x.t === 'meta' && x.k === 'tables' && x.sheet !== null ? [x.sheet] : x.t === 'splice' && x.s[1] === 'col' ? [x.s[0]] : [])))) {
+    const s = wb.sheetById(id); if (!s) continue; const now = s.meta.tables.map((t0) => { const t = fitted(s, t0); const seen = new Set<string>(); let hit = false; const columns = t.columns.map((c, i) => { let n = c.name; for (let k = 2; seen.has(n.toLowerCase()); k++) n = `${c.name} ${k}`; seen.add(n.toLowerCase()); if (n === c.name) return c; hit = true; if (t.header) wb.putCell(s, t.ref.r1, t.ref.c1 + i, { ...pure(s.cell(t.ref.r1, t.ref.c1 + i)), v: n }); return { ...c, name: n }; }); return hit ? { ...t, columns } : t; });
+    if (now.some((t, i) => t !== s.meta.tables[i])) wb.setMeta(s, 'tables', now);
+  }
+  for (const [id, l] of ch.cells) {
+    const s = wb.sheetById(id); if (!s) continue; for (const t of s.meta.tables) t.columns.forEach((c, i) => {
+      if (c.type !== 'autoNumber') return; const k = t.ref.c1 + i, r1 = t.ref.r1 + (t.header ? 1 : 0), r2 = t.ref.r2 - (t.totals ? 1 : 0), mine = l.filter((x) => x[1] === k && x[0] >= r1 && x[0] <= r2 && x[2] !== 0 && typeof x[2].v === 'number').map((x) => x[0]).sort((a, b) => a - b); if (!mine.length) return;
+      const own = new Set(mine), used = new Set<unknown>(); let max = 0; for (let r = r1; r <= r2; r++) { const v = s.value(r, k); if (typeof v === 'number' && v > max) max = v; if (!own.has(r)) used.add(v); }
+      for (const r of mine) { const v = s.value(r, k); if (used.has(v)) wb.putCell(s, r, k, { ...pure(s.cell(r, k)), v: ++max }); else used.add(v); }
+    });
+  }
+}
+/** One field per column, also when a field was deleted and changed at the same moment. The header cells decide. */
+function fitted(s: Sheet, t: Table): Table {
+  const n = t.ref.c2 - t.ref.c1 + 1; if (t.columns.length === n) return t; const left = t.columns.slice(), out: (Table['columns'][number] | undefined)[] = Array.from({ length: n }, (_, i) => { const h = t.header ? s.value(t.ref.r1, t.ref.c1 + i) : null, k = left.findIndex((c) => c.name === h); return k < 0 ? undefined : left.splice(k, 1)[0]; });
+  return { ...t, columns: out.map((c, i) => c ?? { id: `${t.id}-${i}`, name: String((t.header && s.value(t.ref.r1, t.ref.c1 + i)) || `Column${i + 1}`) }) };
+}
+const pure = (x: Cell | undefined): Cell => ({ v: x?.v ?? null, s: x?.s ?? 0, ...(x?.x ? { x: x.x } : {}) });
 const NULLISH = new Set<string>(['tabColor', 'hidden', 'print', 'showFormulas', 'showZeros', 'defaultRowHeight', 'defaultColWidth']);
 /** Two people may create tables at once: names stay unique and tables don't overlap. */
 function distinctTables(wb: Workbook, sheet: number, was: Table[], now: Table[]): Table[] {
@@ -175,6 +210,7 @@ function shiftJson(v: any, sheet: number, l: Splice[]): any {
 const shiftText = (t: string, sheet: number, l: Splice[]) => { if (!/\d/.test(t) || t.includes('!')) return t; try { return moveFormula(compile(t, { r: 0, c: 0 }), sheet, 0, 0, 0, 0, l).text({ r: 0, c: 0, sheetName: () => undefined }); } catch { return t; } };
 const shiftDiff = (d: Diff, sheet: number, l: Splice[]): Diff | null => {
   if ('r' in d) { const r = shiftJson(d.r, sheet, l); return r === undefined ? null : { r }; }
+  if ('g' in d) { const a = shiftJson(d.g[0], sheet, l), b = shiftJson(d.g[1], sheet, l); return b === undefined ? null : a === undefined ? { r: b } : { g: [a, b], ...(d.cut ? { cut: d.cut.map((q) => (q ? shiftJson(q, sheet, l) ?? null : null)) } : {}) }; }
   if ('o' in d) { const o: Record<string, Diff> = {}; for (const k of Object.keys(d.o)) { const q = d.o[k], n = 'r' in q && typeof q.r === 'string' && REFS.has(k) ? { r: shiftText(q.r, sheet, l) } : shiftDiff(q, sheet, l); if (n) o[k] = n; } return { ...d, o }; }
   return { ...d, l: d.l.flatMap(([id, q]) => { const n = shiftDiff(q, sheet, l); return n ? [[id, n] as [string, Diff]] : []; }), ...(d.add ? { add: d.add.map((x) => shiftJson(x, sheet, l)).filter((x) => x !== undefined) } : {}) };
 };
@@ -199,6 +235,7 @@ export function transform(ch: Change, first: Splice[]): [Change, Splice[]] {
     let r: number | null = r0, c: number | null = c0; for (const [s, ax, at, n] of l) if (s === sheet) { if (ax === 'row' && r !== null) r = move(r, at, n); else if (ax === 'col' && c !== null) c = move(c, at, n); } if (r === null || c === null) return [];
     if (p === 0 || p.f === undefined) return [[r, c, p] as [number, number, Part]]; try { return [[r, c, { ...p, f: print(moveFormula(read(p.f, r0, c0), sheet, r0, c0, r, c, l), r, c) }] as [number, number, Part]]; } catch { return [[r, c, p] as [number, number, Part]]; }
   })]);
-  return [{ ...ch, steps, cells }, l];
+  const into = ch.into?.flatMap(([sh, t, ax, at, n]): NonNullable<Change['into']> => { let k: number | null = at; for (const [s, x, a, m] of l) if (k !== null && s === sh && x === ax) k = move(k, a, m); return k === null ? [] : [[sh, t, ax, k, n]]; });
+  return [{ ...ch, steps, cells, ...(into ? { into } : {}) }, l];
 }
 export const splicesOf = (ch: Change): Splice[] => ch.steps.flatMap((s) => (s.t === 'splice' ? [s.s] : []));

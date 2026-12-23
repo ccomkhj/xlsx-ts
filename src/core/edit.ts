@@ -364,6 +364,7 @@ export function shiftCells(s: Sheet, g: Range, dir: 'down' | 'right' | 'up' | 'l
     const movedTo = new Set(moved.filter(([, r, c]) => ins || !inRange(g, r, c)).map(([, r, c]) => (vert ? r + n : r) * MAX_COLS + (vert ? c : c + n)));
     s.wb.rewriteFormulas((sh, r, c, f) => (sh === s && movedTo.has(r * MAX_COLS + c) ? f : s.wb.moveRefs(f, sh.id, r, c, r, c, map)));
     s.wb.rewriteMeta(s, map);
+    s.wb.moved(s, (r, c) => { if (!inRange(zone, r, c)) return [r, c]; if (!ins && inRange(g, r, c)) return null; return vert ? [r + n, c] : [r, c + n]; });
   });
 }
 /** Cut/paste or drag-move: references follow the moved cells everywhere. */

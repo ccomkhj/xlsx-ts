@@ -33,7 +33,7 @@ export class Collab {
   constructor(readonly workbook: Workbook, private o: CollabOptions) {
     const id = secret();
     this.peer = { id, name: o.name ?? (workbook.user || 'Guest'), color: o.color ?? COLORS[parseInt(id.slice(0, 4), 36) % COLORS.length] };
-    this.off = workbook.on('change', (e) => this.local(e)); this.seed();
+    this.off = workbook.on('change', (e) => this.local(e)); this.seed(); workbook.shared = true;
   }
   private seed() { this.workbook.seedSheetIds(1e6 + Math.floor(Math.random() * 2 ** 44) * 256); }
   /** Edits not yet confirmed by the host. */ get unsaved() { return this.pending.length > 0; }
@@ -42,7 +42,7 @@ export class Collab {
   private post(m: ToHost) { this.o.send(JSON.stringify(m)); }
   open() { this.status = 'connecting'; this.post({ t: 'hello', peer: this.peer, key: this.key, seq: this.seq, doc: this.doc }); this.tell(); }
   close() { this.status = 'offline'; this.peers = []; this.tell(); }
-  dispose() { this.off(); clearTimeout(this.timer); this.subs.clear(); }
+  dispose() { this.off(); this.workbook.shared = false; clearTimeout(this.timer); this.subs.clear(); }
   /** Show others where you are. Sent at most every 60 ms. */
   select(sheet: number, ranges: Range[]) {
     this.peer.sheet = sheet; this.peer.ranges = ranges; this.wanted = true; if (this.timer) return;
@@ -103,7 +103,7 @@ export class Collab {
   }
   private steps = new WeakMap<HistoryEntry, { ops: Op[]; len: number; c: Change }>();
   private step(h: HistoryEntry, undo: boolean, l: Splice[]): Splice[] {
-    const wb = this.workbook, known = this.steps.get(h), c0 = (h.undoWith || h.redoWith) && known && known.ops === h.ops && known.len === h.ops.length ? known.c : encode(wb, h.ops, undo), [c, k] = transform(c0, l);
+    const wb = this.workbook, known = this.steps.get(h), c0 = (h.undoWith || h.redoWith) && known && known.ops === h.ops && known.len === h.ops.length ? known.c : encode(wb, h.ops, undo, false), [c, k] = transform(c0, l);
     this.steps.set(h, { ops: h.ops, len: h.ops.length, c }); const run = () => applyChange(wb, c); if (undo) h.undoWith = run; else h.redoWith = run; return k;
   }
 }

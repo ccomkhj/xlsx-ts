@@ -51,6 +51,7 @@ export function sortRange(s: Sheet, g0: Range, keys: SortKey[], o: SortOptions =
     const snap = new Map<number, (Cell | undefined)[]>();
     const lo = o.byColumns ? g.r1 : g.c1, hi = o.byColumns ? Math.min(g.r2, s.rowCount - 1) : Math.min(g.c2, Math.max(s.colCount - 1, g.c1));
     for (const l of lines) { const row: (Cell | undefined)[] = []; for (let k = lo; k <= hi; k++) { const [r, c] = at(l, k); const x = s.cell(r, c); row.push(x?.p ? { v: null, s: x.s, x: x.x } : x); } snap.set(l, row); }
+    const went = new Map(order.map((x, i) => [x.line, lines[i]])); wb.moved(s, (r, c) => { const l = o.byColumns ? c : r, k = o.byColumns ? r : c, n = k >= lo && k <= hi ? went.get(l) ?? l : l; return o.byColumns ? [r, n] : [n, c]; });
     order.forEach(({ line: from }, i) => {
       const to = lines[i];
       if (from === to) return;

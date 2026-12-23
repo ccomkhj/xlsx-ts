@@ -152,8 +152,9 @@ export function afterTableEdit(s: Sheet, g: Range, typed = false, inserted = fal
     const single = g.r1 === g.r2 && g.c1 === g.c2;
     if (typed && single && s.cell(g.r1, g.c1) && (s.value(g.r1, g.c1) !== null || s.cell(g.r1, g.c1)!.f)) {
       if (!t.totals && g.r1 === t.ref.r2 + 1 && g.c1 >= t.ref.c1 && g.c1 <= t.ref.c2 && g.r1 < MAX_ROWS && rowEmpty(s, t, g.r1, g.c1) && !s.meta.tables.some((q) => q !== t && inRange(q.ref, g.r1, g.c1))) {
-        const old = t.ref;
-        updateTable(s, t.id, { ref: { ...t.ref, r2: g.r1 }, filter: t.filter && { ...t.filter, ref: { ...t.ref, r2: g.r1 } } });
+        const old = t.ref; let used = false; s.deps.query(g.r1, g.c1, (e) => { if (e.r1 >= g.r1) used = true; });
+        if (s.wb.shared && !used && roomy(s, t, 'row', g.r1)) { const x = s.cell(g.r1, g.c1)!; s.wb.putCell(s, g.r1, g.c1, undefined); growRow(s, t.id, g.r1, 1); s.wb.putCell(s, g.r1, g.c1, { v: x.p ? null : x.v, f: x.f, s: x.s, x: x.x }); }
+        else updateTable(s, t.id, { ref: { ...t.ref, r2: g.r1 }, filter: t.filter && { ...t.filter, ref: { ...t.ref, r2: g.r1 } } });
         t = getTable(s, t.id)!;
         extendRow(s, t, g.r1, old.r2);
       } else if (g.c1 === t.ref.c2 + 1 && t.header && g.r1 >= t.ref.r1 && g.r1 <= t.ref.r2 && g.c1 < MAX_COLS && colEmpty(s, t, g.c1, g.r1) && !s.meta.tables.some((q) => q !== t && inRange(q.ref, g.r1, g.c1))) {
@@ -294,6 +295,11 @@ const outsideEmpty = (s: Sheet, t: Table, axis: 'row' | 'col', i: number) => {
   if (axis === 'row') { const row = s.rows[i]; return !row || !row.some((x, c) => x && (x.v !== null || x.f) && (c < t.ref.c1 || c > t.ref.c2)); }
   return !s.rows.some((row, r) => { const x = row?.[i]; return x && (x.v !== null || x.f) && (r < t.ref.r1 || r > t.ref.r2); });
 };
+/** Whether a whole line can be inserted or deleted at `i` without moving anything beside the table. */
+const roomy = (s: Sheet, t: Table, axis: 'row' | 'col', i: number) => {
+  if (axis === 'row') { for (let r = i; r < s.rows.length; r++) if (!outsideEmpty(s, t, 'row', r)) return false; return !s.meta.merges.some((m) => m.r2 >= i && (m.c2 < t.ref.c1 || m.c1 > t.ref.c2)); }
+  for (let c = i; c < s.colCount; c++) if (!outsideEmpty(s, t, 'col', c)) return false; return !s.meta.merges.some((m) => m.c2 >= i && (m.r2 < t.ref.r1 || m.r1 > t.ref.r2));
+};
 /** Append (or insert at `row`) a record; returns its sheet row. */
 export function addRecord(s: Sheet, id: string, values: Record<string, Scalar> = {}, row?: number): number {
   let at = 0;
@@ -302,7 +308,10 @@ export function addRecord(s: Sheet, id: string, values: Record<string, Scalar> =
     const d = dataRange(t);
     // reuse the single blank starter row
     const blank = d.r1 === d.r2 && row === undefined && t.columns.every((c, i) => c.formula || s.value(d.r1, d.c1 + i) === null || s.value(d.r1, d.c1 + i) === false);
-    if (blank) at = d.r1;
+    const first = blank ? d.r1 : row ?? d.r2 + 1;
+    if (s.wb.shared && first >= d.r1 && first <= d.r2 + 1 && roomy(s, t, 'row', first)) { // a line of its own, so that records added by others at the same moment stay apart
+      at = first; growRow(s, id, blank ? at + 1 : at, 1); if (blank) s.wb.spliceAxis(s, 'row', at, -1);
+    } else if (blank) at = d.r1;
     else {
       at = row ?? d.r2 + 1;
       const strip: Range = { r1: at, r2: at, c1: t.ref.c1, c2: t.ref.c2 };
@@ -320,6 +329,10 @@ export function addRecord(s: Sheet, id: string, values: Record<string, Scalar> =
     extendRow(s, t, at, at - 1, given);
   });
   return at;
+}
+function growRow(s: Sheet, id: string, at: number, n: number) {
+  const was = getTable(s, id)!.ref; s.wb.spliceAxis(s, 'row', at, n); const t = getTable(s, id)!;
+  if (t.ref.r2 - t.ref.r1 === was.r2 - was.r1) { const ref = { ...t.ref, r1: was.r1, r2: was.r2 + n }; updateTable(s, id, { ref, filter: t.filter && { ...t.filter, ref } }); }
 }
 /** Take records that are about to go out of the fields that link to them. */
 function unlinkRecords(s: Sheet, t: Table, rows: number[]) {
@@ -360,7 +373,7 @@ export function addColumn(s: Sheet, id: string, col: { name?: string; type?: Fie
     } else {
       let free = !s.meta.tables.some((q) => q.id !== id && q.ref.c1 <= c && q.ref.c2 >= c && intersects(q.ref, { ...t.ref, c1: c, c2: c }));
       for (let r = t.ref.r1; r <= t.ref.r2 && free; r++) if (s.value(r, c) !== null) free = false;
-      if (!free) { s.wb.spliceAxis(s, 'col', c, 1); t = getTable(s, id)!; }
+      if (!free || (s.wb.shared && roomy(s, t, 'col', c))) { s.wb.spliceAxis(s, 'col', c, 1); t = getTable(s, id)!; }
       const ref = { ...t.ref, c2: c };
       updateTable(s, id, { ref, columns: [...t.columns, { id: cid, name }], filter: t.filter && { ...t.filter, ref } });
     }

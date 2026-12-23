@@ -32,6 +32,9 @@ export type Op =
 
 export type ChangeSource = 'user' | 'undo' | 'redo' | 'remote' | 'load';
 export interface ChangeEvent { ops: Op[]; label: string; source: ChangeSource }
+/** A cell followed through changes. `gone`: it was deleted. */
+export interface Place { sheet: Sheet; r: number; c: number; gone: boolean; release: () => void }
+interface Move { /** Operations before it. */ at: number; sheet: number; to: (r: number, c: number) => [number, number] | null }
 export interface HistoryEntry { label: string; ops: Op[]; /** Opaque UI state (selection) captured around the change. */ before?: unknown; after?: unknown; /** Replace the recorded operations once other people's changes were merged in between. */ undoWith?: () => void; redoWith?: () => void }
 type Events = { change: ChangeEvent; calc: { cells: number } };
 
@@ -60,7 +63,9 @@ export class Workbook {
   private evals = 0;
   private cycle: Set<CalcNode> | null = null;
   private cache = new Map<string, unknown>();
-  private txn: { ops: Op[]; label: string; before: unknown; structural: boolean } | null = null;
+  private txn: { ops: Op[]; label: string; before: unknown; structural: boolean; moves?: Move[] } | null = null;
+  /** @internal Other people may edit at the same time: tables then grow by inserting lines, which can be merged. */ shared = false;
+  private places = new Set<Place>();
   private listeners: { [K in keyof Events]: Set<(e: Events[K]) => void> } = { change: new Set(), calc: new Set() };
   private nameIx: { src: DefinedName[]; map: Map<string, DefinedName[]>; compiled: Map<DefinedName, Formula | null> } | null = null;
 
@@ -72,6 +77,17 @@ export class Workbook {
   // ---- events -------------------------------------------------------------------------------------------------
   on<K extends keyof Events>(ev: K, cb: (e: Events[K]) => void): () => void { this.listeners[ev].add(cb); return () => { this.listeners[ev].delete(cb); }; }
   private emit<K extends keyof Events>(ev: K, e: Events[K]) { for (const l of [...this.listeners[ev]]) l(e); }
+
+  /** A cell that keeps its content when lines are inserted, deleted, sorted or shifted, e.g. while an upload is running. Call `release` when done. */
+  place(sheet: Sheet, r: number, c: number): Place { const p: Place = { sheet, r, c, gone: false, release: () => { this.places.delete(p); } }; this.places.add(p); return p; }
+  /** @internal Cells of a sheet were moved without inserting or deleting lines. */
+  moved(sheet: Sheet, to: Move['to']) { if (this.txn && !this.loading && this.places.size) (this.txn.moves ??= []).push({ at: this.txn.ops.length, sheet: sheet.id, to }); }
+  private follow(ops: readonly Op[], moves: Move[] = []) {
+    if (!this.places.size) return; let k = 0;
+    const go = (sheet: number, to: Move['to']) => { for (const p of this.places) if (p.sheet.id === sheet && !p.gone) { const n = to(p.r, p.c); if (n) { p.r = n[0]; p.c = n[1]; } else p.gone = true; } };
+    ops.forEach((o, i) => { while (k < moves.length && moves[k].at <= i) { go(moves[k].sheet, moves[k].to); k++; } if (o.t === 'splice') { const at = (x: number) => (o.n > 0 ? (x >= o.at ? x + o.n : x) : x < o.at ? x : x < o.at - o.n ? -1 : x + o.n); go(o.sheet, (r, c) => { const n = at(o.axis === 'row' ? r : c); return n < 0 ? null : o.axis === 'row' ? [n, c] : [r, n]; }); } else if (o.t === 'delSheet') go(o.sheet.id, () => null); });
+    for (; k < moves.length; k++) go(moves[k].sheet, moves[k].to);
+  }
 
   // ---- lookup -------------------------------------------------------------------------------------------------
   sheetById(id: number): Sheet | undefined { return this.sheets.find((s) => s.id === id); }
@@ -417,9 +433,9 @@ export class Workbook {
       this.recalc();
       throw e;
     }
-    const { ops, before, structural } = this.txn;
+    const { ops, before, structural, moves } = this.txn;
     this.txn = null;
-    if (!ops.length) return out;
+    if (!ops.length) return out; this.moves = moves;
     if (structural) this.rebuild(true);
     this.undoStack.push({ label, ops, before, after: undefined });
     if (this.undoStack.length > this.historyLimit) this.undoStack.shift();
@@ -436,7 +452,9 @@ export class Workbook {
     const top = this.undoStack[this.undoStack.length - 1];
     if (last && top !== last) { this.undoStack.pop(); last.ops.push(...top.ops); last.after = top.after; }
   }
+  private moves: Move[] | undefined;
   private finish(ops: Op[], label: string, source: ChangeSource) {
+    const mv = this.moves; this.moves = undefined; this.follow(ops, mv);
     if (this.meta.calc.mode === 'auto') this.recalc();
     this.version++;
     this.emit('change', { ops, label, source });
