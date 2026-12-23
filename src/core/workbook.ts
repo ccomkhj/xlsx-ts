@@ -12,6 +12,8 @@ import { EN, type Locale } from './locale.js';
 import type { Cell, DefinedName, DimInfo, SheetMeta, Table, WorkbookMeta } from './model.js';
 import { useLocale } from './parseInput.js';
 import { Sheet } from './sheet.js';
+import { settleFilters } from './sortfilter.js';
+import { settleHeaders } from './tables.js';
 import { StyleTable } from './style.js';
 
 export type CellChange = [r: number, c: number, old: Cell | undefined, now: Cell | undefined];
@@ -350,7 +352,9 @@ export class Workbook {
     const g: Range = { r1: r, c1: c, r2: r + R - 1, c2: c + C - 1 };
     let ok = g.r2 < MAX_ROWS && g.c2 < MAX_COLS && !sheet.meta.merges.some((x) => intersects(x, g));
     if (ok && !n.cell.f!.cse && sheet.meta.tables.some((t) => intersects(t.ref, g))) ok = false;
-    if (ok) sheet.each(g, (x, i, j) => { if (!(i === r && j === c) && (x.f || (x.p ? x.p !== n : x.v !== null))) ok = false; });
+    const out = new Set<CalcNode>(); // a Ctrl+Shift+Enter array has a fixed place, so results that spilled there give way
+    if (ok) sheet.each(g, (x, i, j) => { if (i === r && j === c) return; if (n.cell.f!.cse && !x.f && x.p && x.p !== n && !x.p.cell.f?.cse) out.add(x.p); else if (x.f || (x.p ? x.p !== n : x.v !== null)) ok = false; });
+    if (ok) for (const q of out) { q.blocked = { r1: q.r, c1: q.c, r2: q.r + q.spill!.rows - 1, c2: q.c + q.spill!.cols - 1 }; this.clearSpill(q); q.cell.v = ERR.SPILL; sheet.blocked.add(q); this.spillChanged(sheet, [[q.r, q.c]]); }
     if (!ok) {
       this.clearSpill(n);
       n.cell.v = ERR.SPILL; n.blocked = g; sheet.blocked.add(n);
@@ -426,7 +430,7 @@ export class Workbook {
     if (this.txn) return fn();
     this.txn = { ops: [], label, before: this.captureState?.(), structural: false };
     let out: T;
-    try { out = fn(); if (this.txn.ops.length) for (const f of this.checks) f(this.txn.ops); } catch (e) {
+    try { out = fn(); settleHeaders(this, this.txn.ops); settleFilters(this, this.txn.ops); if (this.txn.ops.length) for (const f of this.checks) f(this.txn.ops); } catch (e) {
       const ops = this.txn.ops, st = this.txn.structural; this.txn = null;
       for (let i = ops.length - 1; i >= 0; i--) this.applyOp(invert(ops[i]));
       if (st) this.rebuild(true);
@@ -548,6 +552,7 @@ export class Workbook {
         s.meta = { ...s.meta, [op.k]: op.b };
         if (op.k === 'defaultRowHeight' || op.k === 'defaultColWidth') s.invalidateGeometry();
         if (op.k === 'merges' && s.blocked.size) for (const n of [...s.blocked]) this.markNode(n);
+        if (op.k === 'name') { this.nameIx = null; if (this.meta.names.length) this.relinkSymbolic(); } // names are read again: they may use the sheet's name
         if (op.k === 'tables') { this.relinkSymbolic(); if (s.blocked.size) for (const n of [...s.blocked]) this.markNode(n); }
         return false;
       }
@@ -702,7 +707,7 @@ export class Workbook {
     } catch { return text; }
   }
   /** Send all range-like metadata through a mapping after cells moved on sheet `s`. */
-  rewriteMeta(s: Sheet, map: (sheet: number, g: Range) => (Range & { sheet?: number }) | null, textOnly = false) {
+  rewriteMeta(s: Sheet, map: (sheet: number, g: Range) => (Range & { sheet?: number }) | null, textOnly = false, texts = map) {
     const own = (g: Range): Range | null => { if (textOnly) return g; const m = map(s.id, g); return m && { r1: m.r1, c1: m.c1, r2: m.r2, c2: m.c2 }; };
     const list = <T extends { ranges: Range[] }>(l: T[], fx: (t: T, from: Range, to: Range) => T): T[] => {
       let ch = false;
@@ -716,7 +721,7 @@ export class Workbook {
       }
       return ch ? out : l;
     };
-    const text = (t: string, sid: number, from?: Range, to?: Range) => this.mapText(t, sid, map, from?.r1, from?.c1, to?.r1, to?.c1);
+    const text = (t: string, sid: number, from?: Range, to?: Range) => this.mapText(t, sid, texts, from?.r1, from?.c1, to?.r1, to?.c1);
     const m = s.meta;
     const merges = m.merges.map(own).filter((g): g is Range => !!g && (g.r1 !== g.r2 || g.c1 !== g.c2));
     if (merges.length !== m.merges.length || merges.some((g, i) => !contains(g, m.merges[i]) || !contains(m.merges[i], g))) this.setMeta(s, 'merges', merges);
@@ -727,13 +732,12 @@ export class Workbook {
     };
     this.setMeta(s, 'cf', list(m.cf, (r, a, b) => cfText(r, a, b, s.id)));
     this.setMeta(s, 'dv', list(m.dv, (r, a, b) => cfText(r, a, b, s.id)));
+    const criteria = (cols: Record<number, any>, ref: Range, g: Range) => { const o: Record<number, any> = {}; for (const k in cols) { const x = ref.c1 + +k, q = own({ r1: ref.r1, r2: ref.r2, c1: x, c2: x }); if (q) o[q.c1 - g.c1] = cols[k]; } return o; };
     if (m.filter) {
       const g = own(m.filter.ref);
       if (!g) this.setMeta(s, 'filter', null);
       else if (g.c1 !== m.filter.ref.c1 || g.r1 !== m.filter.ref.r1 || g.r2 !== m.filter.ref.r2 || g.c2 !== m.filter.ref.c2) {
-        const cols: Record<number, any> = {};
-        for (const k in m.filter.cols) { const x = m.filter.ref.c1 + +k, q = own({ r1: m.filter.ref.r1, r2: m.filter.ref.r2, c1: x, c2: x }); if (q) cols[q.c1 - g.c1] = m.filter.cols[k]; }
-        this.setMeta(s, 'filter', { ...m.filter, ref: g, cols });
+        this.setMeta(s, 'filter', { ...m.filter, ref: g, cols: criteria(m.filter.cols, m.filter.ref, g) });
       }
     }
     if (m.tables.length) {
@@ -750,9 +754,17 @@ export class Workbook {
         for (let i = 0; i < cols.length; i++) if (!cols[i]) { let k = 1; while (used.has(`column${k}`)) k++; used.add(`column${k}`); /* same id for everyone applying this insert */ let n = k; while (cols.some((x) => x?.id === `${t.id}-${n}`) || t.columns.some((x) => x.id === `${t.id}-${n}`)) n++; cols[i] = { id: `${t.id}-${n}`, name: `Column${k}` }; }
         const headerLost = t.header && !own({ ...t.ref, r2: t.ref.r1 });
         const totalsLost = t.totals && !own({ ...t.ref, r1: t.ref.r2 });
-        tables.push({ ...t, ref: g, columns: cols, header: t.header && !headerLost, totals: t.totals && !totalsLost, filter: t.filter ? { ...t.filter, ref: g } : t.filter });
+        tables.push({ ...t, ref: g, columns: cols, header: t.header && !headerLost, totals: t.totals && !totalsLost, filter: t.filter && headerLost ? null : t.filter ? { ...t.filter, ref: g, cols: criteria(t.filter.cols, t.ref, g) } : t.filter });
       }
       if (ch) this.setMeta(s, 'tables', tables);
+    }
+    if (m.print && !textOnly) { // the print area, repeated lines and page breaks stay with their cells
+      const p = m.print, n = { ...p }, line = (a: number, b: number) => own({ r1: a, r2: b, c1: 0, c2: MAX_COLS - 1 }), side = (a: number, b: number) => own({ r1: 0, r2: MAX_ROWS - 1, c1: a, c2: b });
+      if (p.area) { const g = own(p.area); if (g) n.area = g; else delete n.area; }
+      if (p.titleRows) { const g = line(...p.titleRows); if (g) n.titleRows = [g.r1, g.r2]; else delete n.titleRows; }
+      if (p.titleCols) { const g = side(...p.titleCols); if (g) n.titleCols = [g.c1, g.c2]; else delete n.titleCols; }
+      if (p.breaks) { n.breaks = [...new Set(p.breaks.flatMap((b) => { const g = line(b, b); return g && g.r1 > 0 ? [g.r1] : []; }))]; if (!n.breaks.length) delete n.breaks; }
+      if (JSON.stringify(n) !== JSON.stringify(p)) this.setMeta(s, 'print', n);
     }
     const pt = (r: number, c: number) => own(cellRange(r, c));
     if (m.sparklines.length) this.setMeta(s, 'sparklines', m.sparklines.flatMap((k) => { const g = pt(k.r, k.c); return g ? [{ ...k, r: g.r1, c: g.c1 }] : []; }));

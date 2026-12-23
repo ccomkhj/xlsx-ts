@@ -168,7 +168,7 @@ add({
   autoSum: (c, fn = 'SUM') => {
     if (!c.guard()) return; const { r, c: k } = c.sel.active;
     if (c.single) { // show the guess in the editor, as Excel does
-      const s = c.sheet, g = E.sumGuess(s, r, k) ?? '', q = parseRange(g), hid = !!q && q.c1 === k && q.r2 === r - 1 && q.r1 < q.r2 && [...s.rowInfo].some(([i, d]) => d.filtered && i >= q.r1 && i < r), sub = hid ? ({ SUM: 9, AVERAGE: 1, COUNT: 2, COUNTA: 3, MAX: 4, MIN: 5 } as Record<string, number>)[fn] : 0, text = sub ? `=SUBTOTAL(${sub},${g})` : `=${fn}(${g})`; // under a filtered list only the rows shown are added up
+      const s = c.sheet, g = E.sumGuess(s, r, k) ?? '', text = '=' + E.sumText(s, g, fn);
       const t = s.tableAt(r, k); if (t?.totals && t.ref.r2 === r) { const m: Record<string, any> = { SUM: 'sum', AVERAGE: 'average', COUNT: 'countNums', MAX: 'max', MIN: 'min' }; c.run(() => T.setTotal(s, t.id, t.columns[k - t.ref.c1].id, m[fn] ?? 'sum')); return; }
       c.startEdit({ text, caret: text.length - 1, mode: 'edit' }); return;
     }
@@ -191,7 +191,7 @@ add({
   },
   sortDialog: (c) => { if (!need(c, 'sort')) return; const t = tableOf(c); if (t) COMMANDS.sortDialogFor(c, T.dataRange(t)); else sortArea(c, (g) => COMMANDS.sortDialogFor(c, g)); },
   sortDialogFor: (c, g: Range) => { const s = c.sheet, t = tableOf(c); const header = t ? false : guessHeader(s, g); if (!t) c.selectRange(g); c.openDialog('sort', { range: g, header, table: t?.id }); },
-  toggleFilter: (c) => { if (!need(c, 'filter')) return; c.run(() => { const t = tableOf(c); if (t) T.updateTable(c.sheet, t.id, { filter: t.filter ? null : { ref: t.ref, cols: {} } }); else toggleSheetFilter(c.sheet, c.range); }); },
+  toggleFilter: (c) => { if (!need(c, 'filter')) return; c.run(() => { const t = tableOf(c); if (t) toggleSheetFilter(c.sheet, t.ref); else toggleSheetFilter(c.sheet, c.range); }); },
   /** Keep the records that match the active cell's value, fill or font color. */
   filterByCell: (c, by: 'value' | 'bg' | 'font' = 'value') => {
     if (!need(c, 'filter')) return; const s = c.sheet, { r, c: k } = c.sel.active;

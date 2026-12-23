@@ -45,6 +45,8 @@ function diff(a: any, b: any): Diff | null {
   }
   return { r: b === undefined ? null : b };
 }
+/** A setting as an insert or delete leaves it: every range in it has moved. */
+function along(v: any, by: Splice): any { const [, axis, at, n] = by; if (rect(v)) return shiftRange(v, axis, at, n) ?? v; if (Array.isArray(v)) return v.map((x) => along(x, by)); if (!obj(v)) return v; const o: any = {}; for (const k of Object.keys(v)) o[k] = along(v[k], by); return o; }
 /** Lists that several people add to at once start out empty rather than missing. */
 const open = (x: CellExtra | undefined): any => ({ ...x, files: x?.files ?? [], thread: { ...x?.thread, entries: x?.thread?.entries ?? [] } });
 const shut = (x: any): CellExtra | undefined => { const o = { ...x }; if (!o.files?.length) delete o.files; if (!o.thread?.entries?.length) delete o.thread; for (const k of Object.keys(o)) if (o[k] === undefined || o[k] === null) delete o[k]; return Object.keys(o).length ? o : undefined; };
@@ -74,13 +76,14 @@ export function encode(wb: Workbook, ops: readonly Op[], undo = false, now = tru
   const styles: Style[] = [], ix = new Map<number, number>(), sid = (s: number) => { let k = ix.get(s); if (k === undefined) { k = styles.length; ix.set(s, k); styles.push(wb.styles.get(s)); } return k; };
   const steps: Step[] = [], del: number[] = [], cells = new Map<number, Map<number, Touch>>(), of = (s: number) => { let m = cells.get(s); if (!m) cells.set(s, (m = new Map())); return m; };
   const dim = (d?: DimInfo): DimInfo | null => (d ? { ...d, ...(d.s ? { s: sid(d.s) } : {}) } : null), W = MAX_COLS;
-  let late: Step[] = []; // settings restored after the splice they belong to
+  let late: Extract<Op, { t: 'meta' | 'wb' }>[] = []; // settings restored after the splice they belong to
+  const setting = (op: Extract<Op, { t: 'meta' | 'wb' }>, by?: Splice) => { const d = diff(by && op.t === 'meta' && op.sheet === by[0] ? along(op.a, by) : op.a, op.b); if (d) steps.push({ t: 'meta', sheet: op.t === 'meta' ? op.sheet : null, k: op.k, d }); };
   for (const op of ops) switch (op.t) {
     case 'cells': { const m = of(op.sheet); for (const [r, c, a, b] of op.ch) { const k = r * W + c, e = m.get(k); if (e) { e.now = b; if (op.auto) e.all = true; } else if (!op.auto) m.set(k, { old: a, now: b }); } break; }
     case 'dims': steps.push({ t: 'dims', sheet: op.sheet, axis: op.axis, ch: op.ch.map(([i, , b]) => [i, dim(b)]) }); break;
-    case 'meta': case 'wb': { if (op.auto) break; const d = diff(op.a, op.b); if (d) (op.late ? late : steps).push({ t: 'meta', sheet: op.t === 'meta' ? op.sheet : null, k: op.k, d }); break; }
+    case 'meta': case 'wb': if (op.auto) break; if (op.late) { const i = late.findIndex((o) => o.t === op.t && o.k === op.k && (o as { sheet?: number }).sheet === (op as { sheet?: number }).sheet); if (i < 0) late.push(op); else late[i] = { ...late[i], b: op.b }; } else setting(op); break;
     case 'splice': {
-      const { axis, at, n } = op, m = of(op.sheet), next = new Map<number, Touch>(); steps.push({ t: 'splice', s: [op.sheet, axis, at, n] }, ...late); late = [];
+      const { axis, at, n } = op, m = of(op.sheet), next = new Map<number, Touch>(); const by: Splice = [op.sheet, axis, at, n]; steps.push({ t: 'splice', s: by }); for (const o of late) setting(o, by); late = [];
       for (const [k, e] of m) { const r = Math.floor(k / W), c = k % W, i = move(axis === 'row' ? r : c, at, n); if (i !== null) next.set(axis === 'row' ? i * W + c : r * W + i, e); }
       if (n > 0 && op.data) { op.data.cells.forEach((row, i) => row?.forEach((x, j) => { if (x) next.set(axis === 'row' ? (at + i) * W + j : i * W + at + j, { now: x }); })); if (op.data.info.length) steps.push({ t: 'dims', sheet: op.sheet, axis, ch: op.data.info.map(([i, d]) => [i, dim(d)]) }); }
       cells.set(op.sheet, next); break;
@@ -94,13 +97,13 @@ export function encode(wb: Workbook, ops: readonly Op[], undo = false, now = tru
     case 'delSheet': del.push(op.sheet.id); break;
     case 'moveSheet': { const id = op.id ?? wb.sheets[op.to]?.id; if (id !== undefined) steps.push({ t: 'move', id, to: op.to }); break; }
   }
-  steps.push(...late); const out: Change = { steps, cells: [], styles }; if (del.length) out.del = del;
+  for (const o of late) setting(o); const out: Change = { steps, cells: [], styles }; if (del.length) out.del = del;
   for (const [sheet, m] of cells) {
     if (del.includes(sheet)) continue; const ch: [number, number, Part][] = [];
     for (const [k, { old, now, all }] of m) {
       const r = Math.floor(k / W), c = k % W; if (!now) { if (old) ch.push([r, c, 0]); continue; } const p: Exclude<Part, 0> = {};
-      if (now.f) { if (all || now.f !== old?.f) { p.f = print(now.f, r, c); if (now.f.cse) p.cse = now.f.cse; } } else if (old?.f || !same(now.v, old?.v ?? null)) p.v = now.v instanceof CellError ? { e: now.v.code } : now.v;
-      if (now.s !== (old?.s ?? 0)) p.s = sid(now.s); if (now.x !== old?.x && !same(now.x, old?.x)) { const d = diff(open(old?.x), open(now.x)); if (d) p.x = d; }
+      if (now.f) { if (all || now.f !== old?.f) { p.f = print(now.f, r, c); if (now.f.cse) p.cse = now.f.cse; } } else { const v = now.p ? null : now.v; /* what an array put there isn't an entry */ if (old?.f || !same(v, old?.v ?? null)) p.v = v instanceof CellError ? { e: v.code } : v; }
+      if (now.s !== (old?.s ?? 0) || (!old && !now.s && now.v === null && !now.f && !now.x)) p.s = sid(now.s); /* a cell left plain in a formatted column */ if (now.x !== old?.x && !same(now.x, old?.x)) { const d = diff(open(old?.x), open(now.x)); if (d) p.x = d; }
       if (Object.keys(p).length) ch.push([r, c, p]);
     }
     if (ch.length) out.cells.push([sheet, ch]);
@@ -139,7 +142,7 @@ export function applyChange(wb: Workbook, ch: Change) {
       if (p.f !== undefined) { try { let f = read(p.f, r, c).mapOps((o) => ('sheet' in o && o.t === 'ref' && ((o.sheet === -1 && SHEET.test(o.sheetName ?? '')) || (typeof o.sheet === 'number' && o.sheet >= 0 && !wb.sheetById(o.sheet))) ? { ...o, dead: true } : o)); if (p.cse) f = f.withCse(p.cse); n.f = f; n.v = null; } catch { delete n.f; n.v = ERR.NAME; } }
       else if (p.v !== undefined) { delete n.f; n.v = p.v !== null && typeof p.v === 'object' ? errorFromCode(p.v.e) ?? ERR.VALUE : p.v; }
       if (p.s !== undefined) n.s = sm[p.s] ?? 0; if (p.x !== undefined) { n.x = shut(patch(open(cur?.x), p.x)); if (n.x && !cleanExtra(n.x)) throw new Error('The edit is damaged.'); if (!n.f && p.v !== undefined && n.x?.files) n.v = n.x.files.map((f) => f.name).join(', '); } if (n.x === undefined) delete n.x;
-      wb.putCell(s, r, c, n.v === null && !n.f && !n.s && !n.x ? undefined : n);
+      wb.putCell(s, r, c, n.v === null && !n.f && !n.s && !n.x && (p.s === undefined || !(s.rowInfo.get(r)?.s || s.colInfo.get(c)?.s)) ? undefined : n);
     }
   }
   for (const [id, table, ax, at, n] of ch.into ?? []) { const s = wb.sheetById(id), t = s?.meta.tables.find((x) => x.id === table); if (!s || !t || at !== (ax === 'row' ? t.ref.r2 : t.ref.c2) + 1) continue; const ref = ax === 'row' ? { ...t.ref, r2: t.ref.r2 + n } : { ...t.ref, c2: t.ref.c2 + n }; wb.setMeta(s, 'tables', s.meta.tables.map((x) => (x === t ? { ...t, ref, filter: t.filter && { ...t.filter, ref } } : x))); }

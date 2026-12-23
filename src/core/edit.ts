@@ -12,7 +12,7 @@ import { CellError } from './errors.js';
 import { removePivot } from './pivot.js';
 import { afterTableEdit, dataRange, renameRecordKey } from './tables.js';
 import { coerceField, isReadOnlyField, isTextField } from './fields.js';
-import type { Workbook } from './workbook.js';
+import { uid, type Workbook } from './workbook.js';
 
 export const isFullCols = (g: Range) => g.r1 === 0 && g.r2 === MAX_ROWS - 1;
 export const isFullRows = (g: Range) => g.c1 === 0 && g.c2 === MAX_COLS - 1;
@@ -181,7 +181,9 @@ export function fillInput(s: Sheet, ranges: Range[], active: { r: number; c: num
   const arr = opts.cse ? arrayAt(s, ranges[0].r1, ranges[0].c1) : null; if (arr && contains(arr, clipToUsed(s, ranges[0]))) ranges = [arr]; // an array is entered again as a whole
   refuseParts(s, ranges, !!opts.cse); s.wb.transact('Typing', () => {
     if (opts.cse && text[0] === '=') {
-      const g = clipToUsed(s, ranges[0]);
+      const g = clipToUsed(s, ranges[0]), many = g.r1 !== g.r2 || g.c1 !== g.c2;
+      if (many && s.meta.merges.some((m) => intersects(m, g))) throw new EditError("Array formulas can't be in merged cells.");
+      if (many && s.meta.tables.some((t) => intersects(t.ref, g))) throw new EditError("Array formulas for several cells can't be used in a table.");
       const f = s.wb.compile(text.slice(1), g.r1, g.c1).withCse({ rows: g.r2 - g.r1 + 1, cols: g.c2 - g.c1 + 1 });
       for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) setValue(s, r, c, null);
       setFormula(s, g.r1, g.c1, f);
@@ -191,11 +193,13 @@ export function fillInput(s: Sheet, ranges: Range[], active: { r: number; c: num
     if (text.length > 1 && text[0] === '=') f = s.wb.compile(text.slice(1), active.r, active.c);
     for (const g0 of ranges) {
       const g = clipToUsed(s, g0);
-      for (let r = g.r1; r <= g.r2; r++) { if (s.isRowHidden(r) && g.r1 !== g.r2) continue; for (let c = g.c1; c <= g.c2; c++) if (f && !isTextField(fieldAt(s, r, c)?.type)) setFormula(s, r, c, f, cellFormat(s, r, c) ? undefined : inferFormat(s, f, r, c)); else writeInput(s, r, c, text); }
+      for (let r = g.r1; r <= g.r2; r++) { if (s.isRowHidden(r) && g.r1 !== g.r2) continue; for (let c = g.c1; c <= g.c2; c++) if (covered(s, r, c)) continue; else if (f && !isTextField(fieldAt(s, r, c)?.type)) setFormula(s, r, c, f, cellFormat(s, r, c) ? undefined : inferFormat(s, f, r, c)); else writeInput(s, r, c, text); }
       afterTableEdit(s, g);
     }
   });
 }
+/** Hidden behind a merged cell. */
+export const covered = (s: Sheet, r: number, c: number) => { if (!s.meta.merges.length) return false; const m = s.mergeAt(r, c); return !!m && (m.r1 !== r || m.c1 !== c); };
 /** Visit stored cells of ranges; `visible` skips filtered rows. */
 function eachCell(s: Sheet, ranges: Range[], cb: (cell: Cell, r: number, c: number) => void, visible = false) {
   for (const g of ranges) s.each(g, (x, r, c) => { if (!visible || !s.rowInfo.get(r)?.filtered) cb(x, r, c); });
@@ -342,6 +346,7 @@ export function mergeCells(s: Sheet, ranges: Range[], mode: 'all' | 'center' | '
     for (const g0 of ranges) {
       const g = clipToUsed(s, g0);
       if (s.meta.tables.some((t) => intersects(t.ref, g))) throw new EditError("Cells inside a table can't be merged.");
+      if (g.r1 !== g.r2 || g.c1 !== g.c2) s.each(g, (x) => { const k = (x.p ?? x.node)?.cell.f?.cse; if (k && k.rows * k.cols > 1) throw new EditError("Array formulas can't be in merged cells."); });
       if (mode === 'across') { for (let r = g.r1; r <= g.r2; r++) if (g.c1 < g.c2) add.push({ ...g, r1: r, r2: r }); } else if (g.r1 !== g.r2 || g.c1 !== g.c2) add.push(g);
     }
     if (!add.length) return;
@@ -373,7 +378,7 @@ export function expandToMerges(s: Sheet, g: Range): Range {
 
 // ---- rows, columns, cells -----------------------------------------------------------------------------------------
 /** Refuse to insert or delete lines through a part of a PivotTable. */
-function splits(s: Sheet, axis: Axis, spans: [number, number][]) {
+export function splits(s: Sheet, axis: Axis, spans: [number, number][]) {
   for (const { extent: e } of s.meta.pivots) if (e) { const [a, b] = axis === 'row' ? [e.r1, e.r2] : [e.c1, e.c2]; for (const [x, y] of spans) if (x <= b && y >= a && !(x <= a && y >= b)) throw new EditError("You can't change this part of a PivotTable. Change its fields or its source data instead."); }
   const row = axis === 'row';
   for (const [x, y] of spans) { const a = Math.ceil(x), b = Math.max(a, Math.floor(y)); s.each(row ? { r1: a, r2: b, c1: 0, c2: MAX_COLS - 1 } : { r1: 0, r2: MAX_ROWS - 1, c1: a, c2: b }, (q, r, c) => { if (!q.p && !q.f?.cse) return; const g = arrayAt(s, r, c); if (!g) return; const [i, j] = row ? [g.r1, g.r2] : [g.c1, g.c2]; if (x <= j && y >= i && !(x <= i && y >= j)) throw new EditError("You can't change part of an array. Select all of it first."); }); }
@@ -444,20 +449,31 @@ export function shiftCells(s: Sheet, g: Range, dir: 'down' | 'right' | 'up' | 'l
     s.wb.moved(s, (r, c) => { if (!inRange(zone, r, c)) return [r, c]; if (!ins && inRange(g, r, c)) return null; return vert ? [r + n, c] : [r, c + n]; });
   });
 }
-/** Cut/paste or drag-move: references follow the moved cells everywhere. */
-export function moveRange(from: Sheet, g: Range, to: Sheet, r0: number, c0: number) {
+/** Cut/paste or drag-move: references follow the moved cells everywhere. `first` can decide for references on the sheet itself. */
+export function moveRange(from: Sheet, g: Range, to: Sheet, r0: number, c0: number, first?: (g: Range) => Range | null | undefined) {
   const dr = r0 - g.r1, dc = c0 - g.c1, wb = from.wb;
   if (from === to && !dr && !dc) return;
   const dest: Range = { r1: r0, c1: c0, r2: g.r2 + dr, c2: g.c2 + dc };
   if (r0 < 0 || c0 < 0 || dest.r2 >= MAX_ROWS || dest.c2 >= MAX_COLS) throw new EditError('The selection would extend past the edge of the worksheet.');
   refuseParts(from, [g], true); if (from !== to || !to.meta.pivots.some((p) => p.extent && contains(g, p.extent))) refuseParts(to, [dest], true);
   if (from.meta.merges.some((m) => intersects(m, g) && !contains(g, m)) || to.meta.merges.some((m) => intersects(m, dest) && !contains(dest, m) && !(from === to && contains(g, m)))) throw new EditError("We can't do that to a merged cell.");
+  const goes = from.meta.tables.filter((t) => contains(g, t.ref)), hit = goes.length ? to.meta.tables.filter((t) => !(from === to && goes.includes(t)) && intersects(t.ref, dest)) : [];
+  if (hit.some((t) => !contains(dest, t.ref))) throw new EditError("A table can't overlap another table.");
   wb.transact('Move', () => {
+    if (hit.length) wb.setMeta(to, 'tables', to.meta.tables.filter((t) => !hit.includes(t)));
+    if (goes.length && to.meta.filter && intersects(to.meta.filter.ref, dest) && !(from === to && contains(g, to.meta.filter.ref))) wb.setMeta(to, 'filter', null);
     dropPivots(to, [dest], (e) => from === to && contains(g, e));
+    /** Moving the end of a range further out makes the range longer, so a total keeps everything it added up. */
+    const stretch = (q: Range): Range => {
+      if (!dc && g.c1 <= q.c1 && g.c2 >= q.c2) { if (dr > 0 && g.r1 > q.r1 && g.r1 <= q.r2 && g.r2 >= q.r2) return { ...q, r2: q.r2 + dr }; if (dr < 0 && g.r2 < q.r2 && g.r2 >= q.r1 && g.r1 <= q.r1) return { ...q, r1: q.r1 + dr }; }
+      if (!dr && g.r1 <= q.r1 && g.r2 >= q.r2) { if (dc > 0 && g.c1 > q.c1 && g.c1 <= q.c2 && g.c2 >= q.c2) return { ...q, c2: q.c2 + dc }; if (dc < 0 && g.c2 < q.c2 && g.c2 >= q.c1 && g.c1 <= q.c1) return { ...q, c1: q.c1 + dc }; }
+      return q;
+    };
     const map = (sid: number, q: Range): (Range & { sheet?: number }) | null => {
+      const own = first && sid === from.id ? first(q) : undefined; if (own !== undefined) return own;
       if (sid === from.id && contains(g, q)) return { r1: q.r1 + dr, c1: q.c1 + dc, r2: q.r2 + dr, c2: q.c2 + dc, sheet: to.id };
       if (sid === to.id && contains(dest, q) && !(from === to && intersects(q, g))) return null;
-      return q;
+      return from === to && sid === from.id ? stretch(q) : q;
     };
     const moved: [Cell, number, number][] = [];
     from.each(g, (x, r, c) => { moved.push([x.p ? { v: null, s: x.s, x: x.x } : x, r, c]); });
@@ -474,9 +490,17 @@ export function moveRange(from: Sheet, g: Range, to: Sheet, r0: number, c0: numb
     wb.rewriteFormulas((sh, r, c, f) => (sh === to && placed.has(r * MAX_COLS + c) ? f : wb.moveRefs(f, sh.id, r, c, r, c, map)));
     if (from === to) {
       if (to.meta.merges.some((m) => contains(dest, m) && !contains(g, m))) wb.setMeta(to, 'merges', to.meta.merges.filter((m) => !contains(dest, m) || contains(g, m)));
-      // overwritten CF/validation areas are dropped rather than becoming #REF!
+      // formats and rules go with the cells: split off the part of each rule that moves, and clear what was at the destination
+      for (const key of ['cf', 'dv'] as const) {
+        const l = to.meta[key] as { id: string; ranges: Range[] }[], out = l.flatMap((k) => {
+          const inside = k.ranges.flatMap((q) => intersect(q, g) ?? []); if (inside.length === k.ranges.length && k.ranges.every((q) => contains(g, q))) return [k];
+          const rest = withoutRules(wb, [k], [g, dest]); if (rest[0] === k) return [k]; return inside.length ? [...rest, { ...placeRule(wb, k, inside), ...(rest.length ? { id: uid() } : {}) }] : rest;
+        });
+        if (out.length !== l.length || out.some((k, i) => k !== l[i])) wb.setMeta(to, key, out as any);
+      }
+      // references in rules and charts to overwritten cells stay rather than becoming #REF!
       const own = (sid: number, q: Range) => (sid === from.id && contains(g, q) ? map(sid, q) : q);
-      wb.rewriteMeta(from, own);
+      wb.rewriteMeta(from, own, false, (sid, q) => (sid === from.id && !contains(dest, q) ? map(sid, q) : own(sid, q)));
     } else {
       const mv = (m: Range) => ({ r1: m.r1 + dr, c1: m.c1 + dc, r2: m.r2 + dr, c2: m.c2 + dc });
       const mine = from.meta.merges.filter((m) => contains(g, m));
@@ -556,30 +580,36 @@ export function sumGuess(s: Sheet, r: number, c: number, only?: 'up' | 'left'): 
   };
   const up = only === 'left' ? null : look(true), left = only === 'up' ? null : look(false); return (up && (!up.gap || !left || left.gap) ? up : left)?.text ?? null;
 }
+/** The formula for a total. Under a filtered list only the rows shown are added up. */
+export function sumText(s: Sheet, args: string, fn = 'SUM'): string {
+  const q = parseRange(args), n = q && q.c1 === q.c2 && q.r1 < q.r2 ? ({ SUM: 9, AVERAGE: 1, COUNT: 2, COUNTA: 3, MAX: 4, MIN: 5 } as Record<string, number>)[fn] : 0;
+  return n && [...s.rowInfo].some(([i, d]) => d.filtered && i >= q!.r1 && i <= q!.r2) ? `SUBTOTAL(${n},${args})` : `${fn}(${args})`;
+}
 export function autoSum(s: Sheet, sel: Range, fn = 'SUM'): Range | null {
   const isNum = (r: number, c: number) => typeof s.value(r, c) === 'number';
-  const put = (r: number, c: number, text: string) => setFormula(s, r, c, text, cellFormat(s, r, c) ? undefined : undefined);
+  const put = (r: number, c: number, args: string) => { refuseParts(s, [cellRange(r, c)]); setFormula(s, r, c, sumText(s, args, fn), undefined); }, free = (r: number, c: number) => { const x = s.cell(r, c); return !x || (x.v === null && !x.f && !x.p); };
   let out: Range | null = null;
   s.wb.transact('AutoSum', () => {
     const g = clipToUsed(s, sel);
     if (g.r1 === g.r2 && g.c1 === g.c2) {
       const { r1: r, c1: c } = g;
-      const t = sumGuess(s, r, c); if (t) { put(r, c, `${fn}(${t})`); out = cellRange(r, c); } return;
+      const t = sumGuess(s, r, c); if (t) { put(r, c, t); out = cellRange(r, c); } return;
     }
     if ((g.r1 === g.r2 || g.c1 === g.c2) && every(g.r1, g.r2, (r) => every(g.c1, g.c2, (c) => s.value(r, c) === null))) { // empty cells under or beside the numbers
       const row = g.r1 === g.r2, block = (r: number, c: number, up: boolean) => sumGuess(s, r, c, up ? 'up' : 'left');
       const cells: [number, number][] = []; for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) cells.push([r, c]);
       let todo = cells.map(([r, c]) => block(r, c, row)), some = todo.some(Boolean); if (!some) { todo = cells.map(([r, c], i) => (i ? null : block(r, c, !row))); some = !!todo[0]; }
-      todo.forEach((b, i) => { if (b) put(cells[i][0], cells[i][1], `${fn}(${b})`); }); if (some) out = g; return;
+      todo.forEach((b, i) => { if (b) put(cells[i][0], cells[i][1], b); }); if (some) out = g; return;
     }
     const lastRowEmpty = every(g.c1, g.c2, (c) => s.value(g.r2, c) === null), lastColEmpty = every(g.r1, g.r2, (r) => s.value(r, g.c2) === null);
     const across = g.r1 === g.r2 && !lastRowEmpty;
     if (!across || lastColEmpty) {
-      const row = lastRowEmpty && g.r2 > g.r1 ? g.r2 : g.r2 + 1;
-      if (!(across && lastColEmpty)) for (let c = g.c1; c <= (lastColEmpty && g.c2 > g.c1 ? g.c2 - 1 : g.c2); c++) put(row, c, `${fn}(${(/,|^[A-Z]+\d+$/.test(sumGuess(s, row, c, 'up') ?? '') && row - g.r1 > 1 ? sumGuess(s, row, c, 'up')!.split(',').filter((a) => +a.replace(/\D/g, '') > g.r1).join(',') : '') || `${addr(g.r1, c)}:${addr(row - 1, c)}`})`);
+      let row = lastRowEmpty && g.r2 > g.r1 ? g.r2 : g.r2 + 1; if (row > g.r2 && !(across && lastColEmpty)) { while (row < MAX_ROWS && !every(g.c1, g.c2, (c) => free(row, c))) row++; if (row >= MAX_ROWS) throw new EditError('There is no empty cell for the total.'); } // the first empty row: what is there stays
+      const last = Math.min(row - 1, g.r2);
+      if (!(across && lastColEmpty)) for (let c = g.c1; c <= (lastColEmpty && g.c2 > g.c1 ? g.c2 - 1 : g.c2); c++) put(row, c, (/,|^[A-Z]+\d+$/.test(sumGuess(s, last + 1, c, 'up') ?? '') && last > g.r1 ? sumGuess(s, last + 1, c, 'up')!.split(',').filter((a) => +a.replace(/\D/g, '') > g.r1).join(',') : '') || `${addr(g.r1, c)}:${addr(last, c)}`);
       out = { r1: g.r1, c1: g.c1, r2: across ? g.r2 : row, c2: g.c2 };
-      if (lastColEmpty && g.c2 > g.c1) for (let r = g.r1; r <= (across ? g.r2 : row); r++) put(r, g.c2, `${fn}(${addr(r, g.c1)}:${addr(r, g.c2 - 1)})`);
-    } else { put(g.r1, g.c2 + 1, `${fn}(${addr(g.r1, g.c1)}:${addr(g.r1, g.c2)})`); out = { ...g, c2: g.c2 + 1 }; }
+      if (lastColEmpty && g.c2 > g.c1) for (let r = g.r1; r <= (across ? g.r2 : row); r++) if (r <= last || r === row || across) put(r, g.c2, `${addr(r, g.c1)}:${addr(r, g.c2 - 1)}`);
+    } else { let c = g.c2 + 1; while (c < MAX_COLS && !free(g.r1, c)) c++; if (c >= MAX_COLS) throw new EditError('There is no empty cell for the total.'); put(g.r1, c, `${addr(g.r1, g.c1)}:${addr(g.r1, g.c2)}`); out = c === g.c2 + 1 ? { ...g, c2: c } : cellRange(g.r1, c); }
   });
   return out;
 }

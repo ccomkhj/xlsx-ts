@@ -1,6 +1,6 @@
-import { cellRange, type Range } from './address.js';
+import { cellRange, intersects, type Range } from './address.js';
 import { displayText, editText } from './display.js';
-import { deleteAxis, EditError, refuseParts, setFormula, setInput, setValue } from './edit.js';
+import { deleteAxis, EditError, refuseParts, setFormula, setInput, setValue, splits } from './edit.js';
 import { CellError } from './errors.js';
 import type { Scalar } from './formula/values.js';
 import { parseInput } from './parseInput.js';
@@ -142,6 +142,9 @@ export function goalSeek(s: Sheet, target: { r: number; c: number }, want: numbe
 }
 /** Data > Subtotal: insert SUBTOTAL rows at each change in a column, with outline groups. */
 export function insertSubtotals(s: Sheet, g: Range, groupCol: number, fn: number, cols: number[]) {
+  if (s.meta.tables.some((t) => intersects(t.ref, g))) throw new EditError('Subtotals can\'t be added inside a table. Convert it to a range first.');
+  if (s.meta.merges.some((m) => m.r1 < m.r2 && m.r1 <= g.r2 && m.r2 > g.r1)) throw new EditError("We can't do that to a merged cell.");
+  splits(s, 'row', Array.from({ length: Math.max(1, Math.min(g.r2, s.rowCount - 1) - g.r1) }, (_, i): [number, number] => [g.r1 + i + 1.5, g.r1 + i + 1.5]));
   s.wb.transact('Subtotal', () => {
     const wb = s.wb, L = (c: number) => { let n = c + 1, t = ''; while (n > 0) { t = String.fromCharCode(65 + ((n - 1) % 26)) + t; n = Math.floor((n - 1) / 26); } return t; };
     let r = g.r1 + 1, end = Math.min(g.r2, s.rowCount - 1), start = r;
@@ -151,7 +154,7 @@ export function insertSubtotals(s: Sheet, g: Range, groupCol: number, fn: number
       const last = r === end || displayText(s, r + 1, groupCol) !== displayText(s, r, groupCol);
       if (last) { const label = displayText(s, r, groupCol); wb.spliceAxis(s, 'row', r + 1, 1); put(r + 1, start, r, `${label} ${names[fn] ?? 'Total'}`); for (let i = start; i <= r; i++) wb.putDim(s, 'row', i, { level: 2 }); wb.putDim(s, 'row', r + 1, { level: 1 }); end++; r += 2; start = r; } else r++;
     }
-    put(end + 1, g.r1 + 1, end, `Grand ${names[fn] ?? 'Total'}`);
+    wb.spliceAxis(s, 'row', end + 1, 1); put(end + 1, g.r1 + 1, end, `Grand ${names[fn] ?? 'Total'}`);
   });
 }
 export function deleteBlankRows(s: Sheet, g: Range) { const spans: [number, number][] = []; for (let r = g.r1; r <= Math.min(g.r2, s.rowCount - 1); r++) if (!s.rows[r]?.some((x) => x && (x.v !== null || x.f))) spans.push([r, r]); deleteAxis(s, 'row', spans); return spans.length; }

@@ -1,7 +1,7 @@
-import { type Range } from './address.js';
+import { contains, inRange, type Range } from './address.js';
 import { daysInMonth, serialToParts, ymdToSerial } from './dates.js';
 import { cellFormat, displayText } from './display.js';
-import { computedCells, computedError, dropPivots, EditError, refuseParts, setValue } from './edit.js';
+import { computedCells, computedError, covered, dropPivots, EditError, refuseParts, setValue } from './edit.js';
 import type { Scalar } from './formula/values.js';
 import type { Cell, TableColumn } from './model.js';
 import { formatKind, isDateFormat } from './numfmt.js';
@@ -79,9 +79,10 @@ export function autoFill(s: Sheet, src: Range, dst: Range, mode: FillMode = 'aut
   s.wb.transact('AutoFill', () => {
     const fixed = mode === 'formats' ? null : computedCells(s, dst); let kept: TableColumn | null = null, wrote = false;
     const skipHidden = vert && [...s.rowInfo].some(([r, d]) => d.filtered && r >= dst.r1 && r <= dst.r2);
+    const repeats = s.meta.merges.some((m) => contains(src, m)), hid = (r: number, c: number) => !repeats && mode !== 'formats' && covered(s, r, c);
     for (let line = 0; line < cross; line++) {
       const cells: (Cell | undefined)[] = [];
-      for (let i = 0; i < n; i++) { const [r, c] = pos(line, i); const x = s.cell(r, c); cells.push(x?.p ? { v: x.v, s: x.s, x: x.x } : x); }
+      for (let i = 0; i < n; i++) { const [r, c] = pos(line, i); const x = s.cell(r, c); cells.push(x?.p ? { v: inRange(src, x.p.r, x.p.c) ? null : x.v, s: x.s, x: x.x } : x); } // results come with their array formula
       // split into runs of like cells; each run continues its own series, repeating with the source period
       const gens: { g: ((i: number) => Scalar) | null; at: number; len: number; k: number }[] = [];
       const kind = (x: Cell | undefined, r: number, c: number) => (!x || (x.v === null && !x.f) ? 'blank' : x.f ? 'formula' : typeof x.v === 'number' ? (isDateFormat(cellFormat(s, r, c)) ? 'date' : 'num') : typeof x.v === 'string' ? (/\d+$|^\d+\D/.test(x.v) ? 'textnum' : 'text') : 'other');
@@ -101,10 +102,11 @@ export function autoFill(s: Sheet, src: Range, dst: Range, mode: FillMode = 'aut
       for (let t = 1; t <= total; t++) {
         const i = back ? -t : n - 1 + t; // position relative to source start
         const [r, c] = pos(line, i);
-        if (skipHidden && s.rowInfo.get(r)?.filtered) continue; const q0 = fixed?.(r, c); if (q0) { kept = q0; continue; } wrote = true;
+        if ((skipHidden && s.rowInfo.get(r)?.filtered) || hid(r, c)) continue; const q0 = fixed?.(r, c); if (q0) { kept = q0; continue; } wrote = true;
         const si = ((i % n) + n) % n, x = cells[si], q = genOf[si], period = Math.floor(i / n);
         const st = mode === 'values' ? s.styleId(r, c) : x ? x.s : s.styleId(...pos(line, si));
         if (mode === 'formats') { const o = s.cell(r, c); s.wb.putCell(s, r, c, { v: o?.p ? null : o?.v ?? null, f: o?.f, s: st, x: o?.x }); continue; }
+        if (x?.f?.cse && !contains(dst, { r1: r, c1: c, r2: r + x.f.cse.rows - 1, c2: c + x.f.cse.cols - 1 })) throw new EditError('There is no room for the whole array. Fill a multiple of its size.');
         if (x?.f) { s.wb.putCell(s, r, c, { v: null, f: x.f, s: st }); continue; }
         const v = q.g ? q.g(period * q.len + (si - q.at)) : x?.v ?? null;
         const old = s.cell(r, c);
@@ -152,7 +154,7 @@ export function fillSeries(s: Sheet, g: Range, o: { by: 'rows' | 'cols'; type: '
         else if (o.type === 'date' && (o.unit === 'month' || o.unit === 'year')) { const a = serialToParts(v0), m = a.m - 1 + i * o.step * (o.unit === 'year' ? 12 : 1), y = a.y + Math.floor(m / 12), mm = (((m % 12) + 12) % 12) + 1; v = ymdToSerial(y, mm, Math.min(a.d, daysInMonth(y, mm))); }
         else v = +(v0 + o.step * i).toPrecision(15);
         if (o.stop !== undefined && (o.step >= 0 ? v > o.stop : v < o.stop)) break;
-        const [r, c] = p(i);
+        const [r, c] = p(i); if (covered(s, r, c)) continue;
         s.wb.putCell(s, r, c, { v, s: st });
       }
     }

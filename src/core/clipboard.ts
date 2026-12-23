@@ -65,7 +65,7 @@ export const styleCss = (st: Style): string => {
 /** HTML for other apps. A JSON payload lets another instance of this library paste formulas and formats losslessly. */
 export function clipToHtml(c: Clip): string {
   const small = c.cells.length * (c.cells[0]?.length ?? 0) <= 20000;
-  const payload = small ? encodeURIComponent(JSON.stringify({ id: c.id, rows: c.rows, cols: c.cols, widths: c.widths, merges: c.merges, cells: c.cells.map((r) => r.map((x) => x && { v: x.v instanceof CellError ? { e: x.v.code } : x.v, f: x.f, s: x.s, x: x.x?.files?.some((f) => f.url.length > 5000) ? { ...x.x, files: undefined } : x.x, t: x.t })) })) : encodeURIComponent(JSON.stringify({ id: c.id }));
+  const payload = small ? encodeURIComponent(JSON.stringify({ id: c.id, rows: c.rows, cols: c.cols, widths: c.widths, merges: c.merges, cells: c.cells.map((r) => r.map((x) => x && { v: x.v instanceof CellError ? { e: x.v.code } : x.v, f: x.f, p: x.p, cse: x.cse, s: x.s, x: x.x?.files?.some((f) => f.url.length > 5000) ? { ...x.x, files: undefined } : x.x, t: x.t })) })) : encodeURIComponent(JSON.stringify({ id: c.id }));
   const skip = new Set<string>(), span = new Map<string, string>();
   for (const m of c.merges) { span.set(`${m.r1},${m.c1}`, ` rowspan="${m.r2 - m.r1 + 1}" colspan="${m.c2 - m.c1 + 1}"`); for (let r = m.r1; r <= m.r2; r++) for (let k = m.c1; k <= m.c2; k++) if (r !== m.r1 || k !== m.c1) skip.add(`${r},${k}`); }
   let h = `<meta charset="utf-8"><table data-xlsxts="${payload}" style="border-collapse:collapse">`;
@@ -262,6 +262,7 @@ export function pasteText(s: Sheet, target: Range, rows: string[][], raw = false
   });
   return { range: out };
 }
+const isSize = (k: any) => !!k && [k.rows, k.cols].every((n) => Number.isInteger(n) && n > 0 && n <= 20000);
 /** Read a clip that another instance of the library put on the system clipboard. */
 export function clipFromHtml(html: string, wb: Workbook, sheet: Sheet): Clip | { id: string } | null {
   const m = /data-xlsxts="([^"]+)"/.exec(html);
@@ -271,7 +272,7 @@ export function clipFromHtml(html: string, wb: Workbook, sheet: Sheet): Clip | {
     if (!Array.isArray(p.cells)) return typeof p.id === 'string' ? { id: p.id } : null;
     const revive = (v: any): Scalar => (v && typeof v === 'object' ? new CellError(v.e) : v ?? null);
     const safe = (x: any) => { if (x?.link && !/^(https?:|mailto:|tel:|#)/i.test(x.link.url)) { const { link, ...r } = x; void link; return r; } return x; };
-    const cells = p.cells.map((r: any[]) => r.map((x) => x && { v: revive(x.v), f: typeof x.f === 'string' ? x.f : undefined, s: x.s, x: safe(x.x), t: String(x.t ?? '') }));
+    const cells = p.cells.map((r: any[]) => r.map((x) => x && { v: revive(x.v), f: typeof x.f === 'string' ? x.f : undefined, ...(x.p === true && { p: true }), ...(typeof x.f === 'string' && isSize(x.cse) && { cse: { rows: x.cse.rows, cols: x.cse.cols } }), s: x.s, x: safe(x.x), t: String(x.t ?? '') }));
     return { id: String(p.id), wb, sheet, cut: false, ranges: [cellRange(p.rows[0], p.cols[0])], rows: p.rows.map(Number), cols: p.cols.map(Number), cells, merges: p.merges ?? [], widths: p.widths ?? [], cf: [], dv: [] };
   } catch { return null; }
 }

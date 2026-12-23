@@ -498,10 +498,10 @@ export class Controller {
   /** F4: cycle the reference at the caret through $A$1, A$1, $A1, A1. */
   cycleRef() {
     const e = this.edit; if (!e || e.text[0] !== '=') return;
-    const re = /(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})|(\$?)([A-Za-z]{1,3})(?=:\$?[A-Za-z]{1,3}\b)|(?<=:)(\$?)([A-Za-z]{1,3})\b/g;
+    const re = /(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})|(\$?)([A-Za-z]{1,3})(?=:\$?[A-Za-z]{1,3}\b)|(?<=:)(\$?)([A-Za-z]{1,3})\b|(\$?)(\d{1,7}):(\$?)(\d{1,7})(?![\w.])/g;
     const hits: { from: number; to: number; m: RegExpExecArray }[] = [];
     let m: RegExpExecArray | null;
-    while ((m = re.exec(e.text))) { const p = e.text[m.index - 1]; if ((p && /[\w.]/.test(p)) || e.text[m.index + m[0].length] === '!' || (e.text.slice(0, m.index).split("'").length % 2 === 0) || (e.text.slice(0, m.index).split('"').length % 2 === 0)) continue; hits.push({ from: m.index, to: m.index + m[0].length, m }); }
+    while ((m = re.exec(e.text))) { const p = e.text[m.index - 1]; if ((p && (/[\w.$]/.test(p) || (m[10] && p === ':'))) || e.text[m.index + m[0].length] === '!' || (e.text.slice(0, m.index).split("'").length % 2 === 0) || (e.text.slice(0, m.index).split('"').length % 2 === 0)) continue; const to = m.index + m[0].length; hits.push({ from: m.index, to: m[2] && e.text[to] === '#' ? to + 1 : to, m }); }
     const pt = e.point, lo = pt ? pt.from : Math.min(e.caret, e.selEnd), hi = pt ? pt.to : Math.max(e.caret, e.selEnd); // a range just pointed at changes as a whole
     let sel = hits.filter((h) => h.to >= lo && h.from <= hi);
     if (sel.length === 1) { // include the other end of an adjoining range
@@ -511,7 +511,8 @@ export class Controller {
     }
     if (!sel.length) return;
     const next = (h: (typeof hits)[number]) => {
-      if (h.m[2]) { const st = (h.m[1] ? 2 : 0) + (h.m[3] ? 1 : 0), to = ({ 0: ['$', '$'], 3: ['', '$'], 1: ['$', ''], 2: ['', ''] } as Record<number, string[]>)[st]; return to[0] + h.m[2].toUpperCase() + to[1] + h.m[4]; }
+      if (h.m[2]) { const st = (h.m[1] ? 2 : 0) + (h.m[3] ? 1 : 0), to = ({ 0: ['$', '$'], 3: ['', '$'], 1: ['$', ''], 2: ['', ''] } as Record<number, string[]>)[st]; return to[0] + h.m[2].toUpperCase() + to[1] + h.m[4] + (e.text[h.to - 1] === '#' ? '#' : ''); }
+      if (h.m[10]) { const d = h.m[9] ? '' : '$'; return `${d}${h.m[10]}:${d}${h.m[12]}`; }
       const d = h.m[5] ?? h.m[7], n = (h.m[6] ?? h.m[8]).toUpperCase(); return (d ? '' : '$') + n;
     };
     let text = e.text, shift = 0;

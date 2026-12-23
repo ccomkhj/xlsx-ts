@@ -8,6 +8,7 @@ import { splitMulti } from './fields.js';
 import type { AutoFilter, Cell, ColumnFilter, FilterCondition, SortKey, Table, ViewFilter, ViewFilterGroup } from './model.js';
 import { textToNumber } from './parseInput.js';
 import type { Sheet } from './sheet.js';
+import type { Op, Workbook } from './workbook.js';
 import { dataRange, getTable, updateTable } from './tables.js';
 import { arrayAt, EditError, refuseParts } from './edit.js';
 
@@ -116,6 +117,24 @@ export function testCondition(c: FilterCondition, v: Scalar, text: string): bool
   }
 }
 export const isFilterActive = (f: AutoFilter | null | undefined) => !!f && Object.keys(f.cols).length > 0;
+/** At the end of a change: show the rows of filters that are gone, and filter again where a filter moved or lost one of its columns. */
+export function settleFilters(wb: Workbook, ops: readonly Op[]) {
+  const first = new Map<number, { filter?: AutoFilter | null; tables?: Table[]; auto?: boolean; cut?: boolean }>();
+  for (const op of ops) {
+    if (op.t === 'splice') { const e = first.get(op.sheet) ?? {}; e.cut = true; first.set(op.sheet, e); }
+    if (op.t !== 'meta' || (op.k !== 'filter' && op.k !== 'tables')) continue;
+    const e = first.get(op.sheet) ?? {}; if (!(op.k in e)) (e as any)[op.k] = op.a; if (op.auto) e.auto = true; first.set(op.sheet, e);
+  }
+  const list = (f: AutoFilter | null | undefined) => (f ? Object.values(f.cols).map((x) => JSON.stringify(x)) : []);
+  for (const [id, was] of first) {
+    const s = wb.sheetById(id); if (!s || !('filter' in was || 'tables' in was)) continue;
+    const now: { f: AutoFilter; body: Range; old?: AutoFilter | null; had: boolean }[] = [];
+    if (isFilterActive(s.meta.filter)) { const f = s.meta.filter!; now.push({ f, body: { ...f.ref, r1: f.ref.r1 + 1 }, old: 'filter' in was ? was.filter : f, had: true }); }
+    for (const t of s.meta.tables) if (isFilterActive(t.filter)) { const o = was.tables ? was.tables.find((x) => x.id === t.id) : t; now.push({ f: { ...t.filter!, ref: t.ref }, body: dataRange(t), old: o?.filter && { ...o.filter, ref: o.ref }, had: !!o }); }
+    for (const [r, d] of [...s.rowInfo]) if (d.filtered && !now.some((x) => r >= x.body.r1 && r <= x.body.r2)) wb.putDim(s, 'row', r, { filtered: undefined });
+    for (const { f, body, old, had } of now) { const left = list(f); if (!had || (!was.cut && old && old.ref.r1 !== f.ref.r1) || (was.auto && list(old).some((x) => !left.includes(x)))) applyFilter(s, f, body); }
+  }
+}
 /** Recompute which rows of a filter range are hidden. */
 export function applyFilter(s: Sheet, f: AutoFilter, body: Range) {
   s.wb.transact('Filter', () => {

@@ -1,12 +1,12 @@
-import { inRange, intersects, MAX_COLS, MAX_ROWS, type Range } from './address.js';
+import { contains, inRange, intersects, MAX_COLS, MAX_ROWS, shiftRange, type Range } from './address.js';
 import { displayText } from './display.js';
 import { EditError, deleteAxis, moveRange, setFormula, setValue, shiftCells } from './edit.js';
 import type { Formula } from './formula/formula.js';
 import type { Scalar } from './formula/values.js';
 import { coerceField, isTextField, linkKey, linkName, linksOf, nowSerial, relationFormula, setLinks, splitMulti, splitLinks } from './fields.js';
-import type { FieldOptions, FieldType, Table, TableColumn, TableView } from './model.js';
+import type { AutoFilter, FieldOptions, FieldType, Table, TableColumn, TableView } from './model.js';
 import type { Sheet } from './sheet.js';
-import { uid } from './workbook.js';
+import { uid, type Op, type Workbook } from './workbook.js';
 
 export const dataRange = (t: Table): Range => ({ r1: t.ref.r1 + (t.header ? 1 : 0), r2: t.ref.r2 - (t.totals ? 1 : 0), c1: t.ref.c1, c2: t.ref.c2 });
 export const getTable = (s: Sheet, id: string) => s.meta.tables.find((t) => t.id === id);
@@ -29,6 +29,7 @@ export function createTable(s: Sheet, ref: Range, o: CreateTableOptions = {}): T
   if (s.meta.tables.some((t) => intersects(t.ref, ref))) throw new EditError("A table can't overlap another table.");
   if (o.name && (!validName(o.name) || s.wb.tableByName(o.name))) throw new EditError(`"${o.name}" is not a valid, unused table name.`);
   let out!: Table;
+  s.each(ref, (x) => { const k = (x.p ?? x.node)?.cell.f?.cse; if (k && k.rows * k.cols > 1) throw new EditError("Array formulas for several cells can't be used in a table."); });
   s.wb.transact('Create Table', () => {
     if (s.meta.merges.some((m) => intersects(m, ref))) s.wb.setMeta(s, 'merges', s.meta.merges.filter((m) => !intersects(m, ref)));
     if (o.header === false) { shiftCells(s, { ...ref, r2: ref.r1 }, 'down'); ref = { ...ref, r2: ref.r2 + 1 }; }
@@ -119,12 +120,12 @@ export function joinTables(s: Sheet, g: Range): () => void {
     const t = getTable(s, id)!, ref = t.ref, below = { ...ref, r1: g.r1, r2: g.r2 }, side = { ...ref, c1: g.c1, c2: g.c2 };
     if (!t.totals && g.r1 === ref.r2 + 1 && g.c1 >= ref.c1 && g.c2 <= ref.c2 && free(t, below)) jobs.push(() => {
       let last = -1; s.each(g, (x, r) => { if ((x.v !== null || x.f) && r > last) last = r; }); const now = getTable(s, id); if (last < 0 || !now) return;
-      const to = { ...now.ref, r2: last }; updateTable(s, id, { ref: to, filter: now.filter && { ...now.filter, ref: to } });
+      const to = { ...now.ref, r2: Math.max(now.ref.r2, last) }; updateTable(s, id, { ref: to, filter: now.filter && { ...now.filter, ref: to } });
       const n = getTable(s, id)!; for (let r = g.r1; r <= last; r++) extendRow(s, n, r, ref.r2);
     }); else if (t.header && g.c1 === ref.c2 + 1 && g.r1 >= ref.r1 && g.r2 <= ref.r2 && free(t, side)) jobs.push(() => {
-      const now = getTable(s, id); if (!now || empty(g)) return; const cols = [...now.columns], heads: string[] = [];
-      for (let c = g.c1; c <= g.c2; c++) { const h = displayText(s, ref.r1, c).trim() || `Column${cols.length + 1}`, name = uniqueCol(h, new Set(cols.map((x) => x.name.toLowerCase()))); cols.push({ id: uid(), name }); heads.push(name); }
-      const to = { ...now.ref, c2: g.c2 }; updateTable(s, id, { ref: to, columns: cols, filter: now.filter && { ...now.filter, ref: to } }); heads.forEach((h, i) => { if (s.value(ref.r1, g.c1 + i) !== h) setValue(s, ref.r1, g.c1 + i, h); });
+      const now = getTable(s, id); if (!now || empty(g) || now.ref.c2 >= g.c2) return; const from = now.ref.c2 + 1, cols = [...now.columns], heads: string[] = []; // typing headers may have added some already
+      for (let c = from; c <= g.c2; c++) { const h = displayText(s, ref.r1, c).trim() || `Column${cols.length + 1}`, name = uniqueCol(h, new Set(cols.map((x) => x.name.toLowerCase()))); cols.push({ id: uid(), name }); heads.push(name); }
+      const to = { ...now.ref, c2: g.c2 }; updateTable(s, id, { ref: to, columns: cols, filter: now.filter && { ...now.filter, ref: to } }); heads.forEach((h, i) => { if (s.value(ref.r1, from + i) !== h) setValue(s, ref.r1, from + i, h); });
     });
   }
   return () => { for (const j of jobs) j(); };
@@ -133,6 +134,11 @@ export function joinTables(s: Sheet, g: Range): () => void {
 export function growFilter(s: Sheet, g: Range) {
   const f = s.meta.filter; if (!f || g.r1 !== f.ref.r2 + 1 || g.c2 < f.ref.c1 || g.c1 > f.ref.c2) return;
   let ok = false; s.each(g, (x) => { if (x.v !== null && !x.f) ok = true; }); if (ok) s.wb.setMeta(s, 'filter', { ...f, ref: { ...f.ref, r2: g.r2 } });
+}
+/** At the end of a change: a table always has its column names in its header, whatever happened to the cells. */
+export function settleHeaders(wb: Workbook, ops: readonly Op[]) {
+  const on = new Set<number>(); for (const op of ops) if (op.t === 'cells' || op.t === 'splice') on.add(op.sheet);
+  for (const id of on) { const s = wb.sheetById(id); for (const t of s?.meta.tables ?? []) if (t.header) t.columns.forEach((q, i) => { const c = t.ref.c1 + i, x = s!.cell(t.ref.r1, c); if (!x || x.f || x.v !== q.name) afterTableEdit(s!, { r1: t.ref.r1, c1: c, r2: t.ref.r1, c2: c }); }); }
 }
 /** Keep tables consistent after cells changed: header names, auto-expansion, calculated columns, system fields. */
 export function afterTableEdit(s: Sheet, g: Range, typed = false, inserted = false) {
@@ -158,7 +164,7 @@ export function afterTableEdit(s: Sheet, g: Range, typed = false, inserted = fal
         t = getTable(s, t.id)!;
         extendRow(s, t, g.r1, old.r2);
       } else if (g.c1 === t.ref.c2 + 1 && t.header && g.r1 >= t.ref.r1 && g.r1 <= t.ref.r2 && g.c1 < MAX_COLS && colEmpty(s, t, g.c1, g.r1) && !s.meta.tables.some((q) => q !== t && inRange(q.ref, g.r1, g.c1))) {
-        const hdr = g.r1 === t.ref.r1 ? displayText(s, g.r1, g.c1) : `Column${t.columns.length + 1}`;
+        const hdr = g.r1 === t.ref.r1 ? displayText(s, g.r1, g.c1).trim() || `Column${t.columns.length + 1}` : `Column${t.columns.length + 1}`;
         const name = uniqueCol(hdr, new Set(t.columns.map((c) => c.name.toLowerCase())));
         const ref = { ...t.ref, c2: g.c1 };
         updateTable(s, t.id, { ref, columns: [...t.columns, { id: uid(), name }], filter: t.filter && { ...t.filter, ref } });
@@ -191,8 +197,8 @@ function colFormulaText(s: Sheet, t: Table, col: TableColumn, r: number): string
   const d = dataRange(t), c = d.c1 + t.columns.indexOf(col);
   try { return s.wb.compile(col.formula, d.r1, c).text({ r, c, sheetName: s.wb.sheetNameOf }); } catch { return null; }
 }
-const rowEmpty = (s: Sheet, t: Table, r: number, except: number) => { for (let c = t.ref.c1; c <= t.ref.c2; c++) if (c !== except && s.value(r, c) !== null) return false; return true; };
-const colEmpty = (s: Sheet, t: Table, c: number, except: number) => { for (let r = t.ref.r1; r <= t.ref.r2; r++) if (r !== except && s.value(r, c) !== null) return false; return true; };
+const rowEmpty = (s: Sheet, t: Table, r: number, except: number) => { for (let c = t.ref.c1; c <= t.ref.c2; c++) if ((c !== except && s.value(r, c) !== null) || s.mergeAt(r, c)) return false; return true; };
+const colEmpty = (s: Sheet, t: Table, c: number, except: number) => { for (let r = t.ref.r1; r <= t.ref.r2; r++) if ((r !== except && s.value(r, c) !== null) || s.mergeAt(r, c)) return false; return true; };
 /** Value a new record gets in a field. */
 export function defaultOf(s: Sheet, col: TableColumn): Scalar {
   const d = col.options?.defaultValue; if (d === undefined || d === '') return null;
@@ -395,9 +401,9 @@ export function deleteColumn(s: Sheet, id: string, colId: string) {
     if (t.columns.length === 1) throw new EditError('A table needs at least one column.');
     if (outsideEmpty(s, t, 'col', c)) { deleteAxis(s, 'col', [[c, c]]); return; }
     for (let r = t.ref.r1; r <= t.ref.r2; r++) s.wb.putCell(s, r, c, undefined);
-    const columns = t.columns.filter((x) => x.id !== colId);
-    if (c < t.ref.c2) moveRange(s, { ...t.ref, c1: c + 1 }, s, t.ref.r1, c);
-    updateTable(s, id, { ref: { ...t.ref, c2: t.ref.c2 - 1 }, columns });
+    const columns = t.columns.filter((x) => x.id !== colId), ref = { ...t.ref, c2: t.ref.c2 - 1 }, cols: AutoFilter['cols'] = {}; for (const k of Object.keys(t.filter?.cols ?? {})) if (+k !== i) cols[+k > i ? +k - 1 : +k] = t.filter!.cols[+k];
+    updateTable(s, id, { ref, columns, filter: t.filter && { ...t.filter, ref, cols } });
+    if (c < t.ref.c2) moveRange(s, { ...t.ref, c1: c + 1 }, s, t.ref.r1, c, (q) => (contains(t.ref, q) ? shiftRange(q, 'col', c, -1) : undefined));
   });
 }
 /** Change a column's field type, converting existing values where possible. */
