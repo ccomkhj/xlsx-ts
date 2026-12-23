@@ -14,6 +14,11 @@ function Bound() {
   const [rows, setRows] = useState<Item[]>(() => Array.from({ length: 20 }, (_, i) => ({ id: i + 1, name: `Item ${i + 1}`, price: 10 + i, qty: i % 5, due: '2026-03-0' + ((i % 9) + 1), done: i % 3 === 0 }))); (window as any).rows = rows; (window as any).setRows = setRows;
   return <div style={{ height: '100%', display: 'grid', gridTemplateRows: '1fr 160px' }}><Spreadsheet<Item> ref={(r: SpreadsheetRef | null) => { (window as any).sheet = r; }} rows={rows} columns={[{ field: 'id', header: 'ID', width: 50, readOnly: q.has('rules') }, { field: 'name', header: 'Name', width: 140 }, { field: 'price', header: 'Price', type: 'currency', options: { symbol: '$' }, validate: q.has('rules') ? (v) => (typeof v === 'number' && v > 0 ? null : 'Enter a positive price.') : undefined }, { field: 'qty', header: 'Qty' }, { field: 'total', header: 'Total', formula: '[@Price]*[@Qty]', format: '#,##0.00' }, { field: 'due', header: 'Due', type: 'date' }, { field: 'done', header: 'Done', type: 'checkbox' }]} onRowsChange={(r, ch) => { (window as any).lastChange = ch; setRows(r); }} chrome="compact" /><pre style={{ margin: 0, overflow: 'auto', fontSize: 11 }}>{JSON.stringify(rows.slice(0, 6))}</pre></div>;
 }
+/** Two people in one page, joined by an in-memory host with some delay. */
+function Pair() {
+  const [pair] = useState(() => { const host = new api.CollabHost(demo()); return ['Sam Rivera', 'Priya Nair'].map((name) => { let c!: api.Collab; const link = host.connect((m) => setTimeout(() => c.receive(m), 40)); c = new api.Collab(new Workbook(), { name, send: (m) => setTimeout(() => link.receive(m), 40) }); c.open(); return c; }); }); (window as any).pair = pair;
+  return <div style={{ display: 'grid', gridTemplateRows: '1fr 1fr', height: '100%', gap: 6 }}>{pair.map((c, i) => <Spreadsheet key={i} collab={c} user={c.peer.name} chrome={i ? 'compact' : 'full'} ref={(r: SpreadsheetRef | null) => { (window as any)['sheet' + (i || '')] = r; }} />)}</div>;
+}
 (window as any).api = api;
 (window as any).fieldLabel = (t: string) => FIELD_TYPES.find((f) => f.type === t)?.label;
-createRoot(document.getElementById('root')!).render(<StrictMode>{q.has('rows') ? <Bound /> : <App />}</StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode>{q.has('pair') ? <Pair /> : q.has('rows') ? <Bound /> : <App />}</StrictMode>);

@@ -2,12 +2,14 @@ import { Component, forwardRef, useEffect, useImperativeHandle, useLayoutEffect,
 import type { Range } from '../core/address.js';
 import type { Scalar } from '../core/formula/values.js';
 import { sheetToCsv } from '../core/io/csv.js';
+import type { Collab } from '../core/collab.js';
 import { fromJSON, toJSON, type WorkbookJSON } from '../core/io/json.js';
 import { readXlsx } from '../core/io/xlsxRead.js';
 import { writeXlsx } from '../core/io/xlsxWrite.js';
 import type { Attachment, Table, UserInfo } from '../core/model.js';
 import type { Sheet } from '../core/sheet.js';
 import { Workbook, type ChangeEvent, type ChangeSource } from '../core/workbook.js';
+import { importWorkbook } from '../core/sheets.js';
 import './commands.js';
 import { bindRows, type Column, type RowBinding, type RowsChange } from './binding.js';
 import { Controller, type ControllerOptions, type MenuState, type RemoteCursor } from './controller.js';
@@ -48,7 +50,9 @@ export interface SpreadsheetProps<Row extends object = any> {
   /** `full` shows everything, `compact` drops the ribbon, `minimal` shows the grid alone. */
   chrome?: 'full' | 'compact' | 'minimal'; ribbon?: boolean; formulaBar?: boolean; sheetTabs?: boolean; statusBar?: boolean;
   toolbarLeft?: ReactNode; toolbarRight?: ReactNode; menuItems?: (m: MenuState, c: Controller) => Items;
-  /** Selections of other people, drawn in the grid. */
+  /** Real-time editing: a `Collab` or the result of `connectCollab`. Its workbook is shown, with other people's selections. */
+  collab?: Collab;
+  /** Selections of other people, drawn in the grid. Filled in for you with `collab`. */
   cursors?: RemoteCursor[];
   fileName?: string; autoFocus?: boolean; className?: string; style?: CSSProperties; height?: number | string; width?: number | string;
 }
@@ -77,23 +81,29 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
   useEffect(() => { if (props.theme !== 'auto') return; const m = matchMedia('(prefers-color-scheme: dark)'), f = () => setSysDark(m.matches); f(); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, [props.theme]);
   useLayoutEffect(() => { injectCss(root.current!); }, []);
   // one controller per workbook; made in an effect so StrictMode and SSR are safe
-  const fresh = useRef<Workbook | null>(null), wbOf = () => live.current.workbook ?? own ?? (fresh.current ??= live.current.rows || live.current.columns ? new Workbook() : toWorkbook(live.current.defaultValue));
+  const fresh = useRef<Workbook | null>(null), wbOf = () => live.current.workbook ?? live.current.collab?.workbook ?? own ?? (fresh.current ??= live.current.rows || live.current.columns ? new Workbook() : toWorkbook(live.current.defaultValue));
   useEffect(() => {
     const wb = wbOf(), P = () => live.current, opts: ControllerOptions = {
       get readOnly() { return P().readOnly; }, get uploadFile() { return P().uploadFile; }, get maxFileSize() { return P().maxFileSize; }, get printTitle() { return P().fileName; },
       onButton: (e) => P().onButton?.(e), onError: (m) => P().onError?.(m), get onSave() { return P().onSave ? () => P().onSave!(wb) : undefined; },
-      onOpen: (w, name) => { opened.current = name.replace(/\.\w+$/, ''); P().onOpen?.(w, name); if (!P().workbook) setOwn(w); },
+      onOpen: (w, name) => { opened.current = name.replace(/\.\w+$/, ''); P().onOpen?.(w, name); if (P().collab) importWorkbook(wb, w); else if (!P().workbook) setOwn(w); },
     };
     if (props.user) wb.user = props.user; if (props.users && !wb.meta.users.length) wb.load(() => wb.setWb('users', props.users!));
     if ((P().rows || P().columns) && !own) binding.current = bindRows(wb, () => live.current as any);
     const c = new Controller(wb, opts); c.fileName = P().fileName ?? opened.current; const act = wb.meta.active !== undefined && wb.sheetById(wb.meta.active); if (act && !act.meta.hidden) c.sheet = act; if (binding.current) binding.current.home(c);
     let last = c.sel, sheet = c.sheet; const offs = [wb.on('change', (e) => { if (e.ops.length || e.source !== 'load') P().onChange?.({ ...e, workbook: wb }); }), c.subscribe(() => { if (c.sel !== last || c.sheet !== sheet) { last = c.sel; sheet = c.sheet; P().onSelectionChange?.({ sheet: c.sheet.name, ranges: c.sel.ranges, active: { row: c.sel.active.r, column: c.sel.active.c } }); } })];
     c.root = root.current; setCtl(c); return () => { offs.forEach((f) => f()); binding.current?.dispose(); binding.current = null; c.dispose(); setCtl((x) => (x === c ? null : x)); };
-  }, [props.workbook, own]);
+  }, [props.workbook, props.collab, own]);
   useEffect(() => { const el = document.createElement('div'); const host = root.current!.getRootNode(); (host instanceof ShadowRoot ? host : document.body).appendChild(el); setPortal(el); return () => el.remove(); }, []);
   useLayoutEffect(() => { if (portal) { portal.className = cx('xts-root xts-portal', dark && 'xts-dark'); portal.style.setProperty('--xa', accent); } }, [portal, dark, accent]);
   useEffect(() => { binding.current?.sync(); }, [props.rows, props.columns, ctl]);
-  useEffect(() => { if (ctl) { ctl.cursors = props.cursors ?? []; ctl.notify(); } }, [ctl, props.cursors, props.readOnly]);
+  useEffect(() => { if (ctl && !props.collab) { ctl.cursors = props.cursors ?? []; ctl.notify(); } }, [ctl, props.cursors, props.collab, props.readOnly]);
+  useEffect(() => {
+    const k = props.collab; if (!ctl || !k) return; let last: unknown = null, at: unknown = null;
+    const peers = () => { ctl.collab = k; ctl.cursors = k.peers.flatMap((p) => { const s = p.sheet !== undefined && ctl.wb.sheetById(p.sheet); return s && p.ranges?.length ? [{ id: p.id, name: p.name, color: p.color, sheet: s.name, ranges: p.ranges }] : []; }); ctl.notify(); };
+    const sel = () => { if (ctl.sel === last && ctl.sheet === at) return; last = ctl.sel; at = ctl.sheet; k.select(ctl.sheet.id, ctl.sel.ranges); };
+    const offs = [k.subscribe(peers), ctl.subscribe(sel)]; peers(); sel(); return () => { offs.forEach((f) => f()); ctl.collab = null; ctl.cursors = []; };
+  }, [ctl, props.collab]);
   useEffect(() => { if (ctl && props.user) ctl.wb.user = props.user; if (ctl && props.fileName) ctl.fileName = props.fileName; }, [ctl, props.user, props.fileName]);
   useEffect(() => { if (ctl && props.autoFocus) ctl.focus(); }, [ctl, portal]);
   useImperativeHandle(ref, () => {

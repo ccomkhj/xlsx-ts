@@ -17,19 +17,20 @@ export type DimChange = [i: number, old: DimInfo | undefined, now: DimInfo | und
 interface Splice { cells: (Cell | undefined)[][]; info: [number, DimInfo][] }
 /** Primitive, invertible state change. A transaction is a list of these. */
 export type Op =
-  | { t: 'cells'; sheet: number; ch: CellChange[] }
+  /** `auto` marks changes that follow from another operation in the list (references rewritten by an insert or delete). */
+  | { t: 'cells'; sheet: number; ch: CellChange[]; auto?: boolean }
   | { t: 'dims'; sheet: number; axis: Axis; ch: DimChange[] }
-  | { t: 'meta'; sheet: number; k: keyof SheetMeta; a: any; b: any }
-  | { t: 'wb'; k: keyof WorkbookMeta; a: any; b: any }
+  | { t: 'meta'; sheet: number; k: keyof SheetMeta; a: any; b: any; auto?: boolean; /** Inverse of an automatic change: holds positions from before the insert or delete that is taken back next. */ late?: boolean }
+  | { t: 'wb'; k: keyof WorkbookMeta; a: any; b: any; auto?: boolean; /** Inverse of an automatic change: holds positions from before the insert or delete that is taken back next. */ late?: boolean }
   /** n > 0 inserts, n < 0 deletes; `data` holds deleted content so the inverse can restore it. */
   | { t: 'splice'; sheet: number; axis: Axis; at: number; n: number; data?: Splice }
-  | { t: 'addSheet'; index: number; sheet: Sheet }
+  | { t: 'addSheet'; index: number; sheet: Sheet; /** Restores a deleted sheet with its content. */ full?: boolean }
   | { t: 'delSheet'; index: number; sheet: Sheet }
-  | { t: 'moveSheet'; from: number; to: number };
+  | { t: 'moveSheet'; from: number; to: number; id?: number };
 
 export type ChangeSource = 'user' | 'undo' | 'redo' | 'remote' | 'load';
 export interface ChangeEvent { ops: Op[]; label: string; source: ChangeSource }
-export interface HistoryEntry { label: string; ops: Op[]; /** Opaque UI state (selection) captured around the change. */ before?: unknown; after?: unknown }
+export interface HistoryEntry { label: string; ops: Op[]; /** Opaque UI state (selection) captured around the change. */ before?: unknown; after?: unknown; /** Replace the recorded operations once other people's changes were merged in between. */ undoWith?: () => void; redoWith?: () => void }
 type Events = { change: ChangeEvent; calc: { cells: number } };
 
 /** A spreadsheet document: sheets, formulas, calculation, undo history. No DOM dependencies. */
@@ -443,8 +444,8 @@ export class Workbook {
   undo(): boolean {
     const h = this.undoStack.pop();
     if (!h) return false;
-    const ops = h.ops.slice().reverse().map(invert);
-    this.replay(ops);
+    const swap = h.undoWith, ops = swap ? this.capture(swap) : h.ops.slice().reverse().map(invert);
+    if (swap) { h.ops = ops.slice().reverse().map(invert); h.undoWith = h.redoWith = undefined; } else this.replay(ops);
     this.redoStack.push(h);
     this.finish(ops, h.label, 'undo');
     this.restoreState?.(h.before);
@@ -453,7 +454,7 @@ export class Workbook {
   redo(): boolean {
     const h = this.redoStack.pop();
     if (!h) return false;
-    this.replay(h.ops);
+    if (h.redoWith) { h.ops = this.capture(h.redoWith); h.undoWith = h.redoWith = undefined; } else this.replay(h.ops);
     this.undoStack.push(h);
     this.finish(h.ops, h.label, 'redo');
     this.restoreState?.(h.after);
@@ -464,6 +465,15 @@ export class Workbook {
     for (const o of ops) if (this.applyOp(o)) structural = true;
     if (structural) this.rebuild(true);
   }
+  /** @internal Run changes and return their operations without touching history or notifying. */
+  capture(fn: () => void): Op[] {
+    this.txn = { ops: [], label: '', before: undefined, structural: false };
+    try { fn(); } catch (e) { const { ops, structural } = this.txn; this.txn = null; for (let i = ops.length - 1; i >= 0; i--) this.applyOp(invert(ops[i])); if (structural) this.rebuild(true); throw e; }
+    const { ops, structural } = this.txn; this.txn = null; if (structural) this.rebuild(true); return ops;
+  }
+  /** @internal */ rollback(ops: Op[]) { this.replay(ops.slice().reverse().map(invert)); }
+  /** @internal */ announce(ops: Op[], label: string, source: ChangeSource) { this.finish(ops, label, source); }
+  /** @internal */ insertSheet(id: number, name: string, index: number): Sheet { const s = new Sheet(this, id, name); this.transact('Insert Sheet', () => this.push({ t: 'addSheet', index: Math.min(index, this.sheets.length), sheet: s })); return s; }
   /** Apply operations from elsewhere (a collaborator) without adding them to local history. */
   applyOps(ops: Op[], source: ChangeSource = 'remote') { this.replay(ops); this.finish(ops, 'Remote change', source); }
   clearHistory() { this.undoStack = []; this.redoStack = []; }
@@ -480,11 +490,13 @@ export class Workbook {
   }
   private loading = false;
 
+  private deriving = 0;
   private push(op: Op) {
     if (!this.txn) throw new Error('Mutations must run inside workbook.transact()');
     if (!this.loading) {
+      if (this.deriving && (op.t === 'cells' || op.t === 'meta' || op.t === 'wb')) op.auto = true;
       const last = this.txn.ops[this.txn.ops.length - 1];
-      if (op.t === 'cells' && last?.t === 'cells' && last.sheet === op.sheet) { for (const c of op.ch) last.ch.push(c); }
+      if (op.t === 'cells' && last?.t === 'cells' && last.sheet === op.sheet && last.auto === op.auto) { for (const c of op.ch) last.ch.push(c); }
       else if (op.t === 'dims' && last?.t === 'dims' && last.sheet === op.sheet && last.axis === op.axis) { for (const c of op.ch) last.ch.push(c); }
       else this.txn.ops.push(op);
     }
@@ -599,6 +611,7 @@ export class Workbook {
     if (this.loading) { this.store(s, r, c, now); return; }
     const old = s.cell(r, c);
     if (!old && !now) return;
+    if (now?.f) { const f = now.f.mapRefs((o) => (o.dead || refRange(o, r, c) ? o : { ...o, dead: true })); if (f !== now.f) now = { ...now, f }; } // pushed off the sheet by a copy or sort: #REF! for good
     const keep = old?.p ? (old.s || old.x ? { v: null, s: old.s, x: old.x } : undefined) : old;
     this.push({ t: 'cells', sheet: s.id, ch: [[r, c, keep, now]] });
   }
@@ -624,11 +637,14 @@ export class Workbook {
     this.push({ t: 'splice', sheet: s.id, axis, at, n });
     // hosts are already in their new position; recover the old one to resolve relative references
     const back = (i: number) => (n > 0 ? (i >= at + n ? i - n : i) : i >= at ? i - n : i);
+    this.deriving++;
+    try {
     this.rewriteFormulas((sheet, r, c, f) => {
       const or = sheet === s && axis === 'row' ? back(r) : r, oc = sheet === s && axis === 'col' ? back(c) : c;
       return this.moveRefs(f, sheet.id, or, oc, r, c, (sid, g) => (sid === s.id ? shiftRange(g, axis, at, n) : g));
     });
     this.rewriteMeta(s, (sid, g) => (sid === s.id ? shiftRange(g, axis, at, n) : g));
+    } finally { this.deriving--; }
   }
   /** Apply `fn` to every stored formula; differing results are written back. */
   rewriteFormulas(fn: (sheet: Sheet, r: number, c: number, f: Formula) => Formula) {
@@ -706,7 +722,7 @@ export class Workbook {
         const cols: Table['columns'] = new Array(g.c2 - g.c1 + 1);
         t.columns.forEach((col, i) => { const x = own({ r1: t.ref.r1, r2: t.ref.r2, c1: t.ref.c1 + i, c2: t.ref.c1 + i }); if (x && x.c1 >= g.c1 && x.c1 <= g.c2 && !cols[x.c1 - g.c1]) cols[x.c1 - g.c1] = col; });
         const used = new Set(cols.filter(Boolean).map((x) => x.name.toLowerCase()));
-        for (let i = 0; i < cols.length; i++) if (!cols[i]) { let k = 1; while (used.has(`column${k}`)) k++; used.add(`column${k}`); cols[i] = { id: uid(), name: `Column${k}` }; }
+        for (let i = 0; i < cols.length; i++) if (!cols[i]) { let k = 1; while (used.has(`column${k}`)) k++; used.add(`column${k}`); /* same id for everyone applying this insert */ let n = k; while (cols.some((x) => x?.id === `${t.id}-${n}`) || t.columns.some((x) => x.id === `${t.id}-${n}`)) n++; cols[i] = { id: `${t.id}-${n}`, name: `Column${k}` }; }
         const headerLost = t.header && !own({ ...t.ref, r2: t.ref.r1 });
         const totalsLost = t.totals && !own({ ...t.ref, r1: t.ref.r2 });
         tables.push({ ...t, ref: g, columns: cols, header: t.header && !headerLost, totals: t.totals && !totalsLost, filter: t.filter ? { ...t.filter, ref: g } : t.filter });
@@ -771,9 +787,12 @@ export class Workbook {
   removeSheet(s: Sheet) {
     if (this.sheets.filter((x) => !x.meta.hidden && x !== s).length === 0) throw new Error('A workbook must contain at least one visible sheet.');
     this.transact('Delete Sheet', () => {
+      this.deriving++;
+      try {
       this.rewriteFormulas((_h, _r, _c, f) => f.mapOps((o) => (o.t === 'ref' && (o.sheet === s.id || o.sheet2 === s.id) ? { ...o, dead: true } : o)));
       const names = this.meta.names.filter((n) => n.scope !== s.id);
       if (names.length !== this.meta.names.length) this.setWb('names', names);
+      } finally { this.deriving--; }
       this.push({ t: 'delSheet', index: this.sheets.indexOf(s), sheet: s });
     });
   }
@@ -807,10 +826,11 @@ export class Workbook {
       this.rewriteFormulas((_h, _r, _c, f) => f.mapOps((o) => (o.t === 'ref' && o.sheet === -1 && o.sheetName?.toLowerCase() === name.toLowerCase() ? { ...o, sheet: s.id, sheetName: undefined } : o)));
     });
   }
-  moveSheet(from: number, to: number) { if (from !== to) this.transact('Move Sheet', () => this.push({ t: 'moveSheet', from, to })); }
+  moveSheet(from: number, to: number) { if (from !== to) this.transact('Move Sheet', () => this.push({ t: 'moveSheet', from, to, id: this.sheets[from].id })); }
   /** Mark every formula dirty, e.g. after registering custom functions. */
   invalidateAll() { this.rebuild(true); this.recalc(); this.emit('change', { ops: [], label: 'Recalculate', source: 'load' }); }
   /** @internal */ reserveSheetId(id: number) { if (id >= this.nextSheetId) this.nextSheetId = id + 1; }
+  /** @internal Separate number ranges keep sheets added by different people apart. */ seedSheetIds(id: number) { this.nextSheetId = id; }
   /** @internal Create a sheet with a given id while loading. */
   loadSheet(name: string, id = this.nextSheetId): Sheet { this.reserveSheetId(id); const s = new Sheet(this, id, name); this.sheets.push(s); return s; }
 }
@@ -845,13 +865,13 @@ function calledNames(f: Formula): string[] {
 }
 export function invert(op: Op): Op {
   switch (op.t) {
-    case 'cells': return { ...op, ch: op.ch.slice().reverse().map(([r, c, a, b]) => [r, c, b, a] as CellChange) };
+    case 'cells': return { ...op, auto: undefined, ch: op.ch.slice().reverse().map(([r, c, a, b]) => [r, c, b, a] as CellChange) };
     case 'dims': return { ...op, ch: op.ch.slice().reverse().map(([i, a, b]) => [i, b, a] as DimChange) };
-    case 'meta': return { ...op, a: op.b, b: op.a };
-    case 'wb': return { ...op, a: op.b, b: op.a };
+    case 'meta': return { ...op, auto: op.late, late: op.auto, a: op.b, b: op.a };
+    case 'wb': return { ...op, auto: op.late, late: op.auto, a: op.b, b: op.a };
     case 'splice': return { ...op, n: -op.n, data: op.n < 0 ? op.data : undefined };
     case 'addSheet': return { ...op, t: 'delSheet' };
-    case 'delSheet': return { ...op, t: 'addSheet' };
+    case 'delSheet': return { ...op, t: 'addSheet', full: true };
     case 'moveSheet': return { ...op, from: op.to, to: op.from };
   }
 }

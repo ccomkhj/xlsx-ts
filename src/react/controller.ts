@@ -1,4 +1,5 @@
-import { cellRange, colName, contains, inRange, intersects, MAX_COLS, MAX_ROWS, normRange, parseRange, quoteSheet, rangeName, sameRange, type Range } from '../core/address.js';
+import { cellRange, colName, contains, inRange, intersects, MAX_COLS, MAX_ROWS, normRange, parseRange, quoteSheet, rangeName, sameRange, shiftRange, type Axis, type Range } from '../core/address.js';
+import type { Collab } from '../core/collab.js';
 import { clipFromHtml, clipToHtml, clipToText, copy as copyClip, parseTsv, paste as pasteClip, pasteText, type Clip, type PasteOptions } from '../core/clipboard.js';
 import { CfEngine } from '../core/cf.js';
 import { cellFormat, displayText, editText, fieldAt } from '../core/display.js';
@@ -66,7 +67,7 @@ export class Controller {
   traces: { from: { sheet: Sheet; g: Range }; to: { sheet: Sheet; g: Range } }[] = [];
   extend: 'off' | 'extend' | 'add' = 'off';
   endMode = false;
-  cursors: RemoteCursor[] = [];
+  cursors: RemoteCursor[] = []; collab: Collab | null = null;
   /** Table views chosen per sheet: null shows the spreadsheet grid. */
   viewOf = new Map<number, { table: string; view: string } | null>();
   record: { sheet: Sheet; table: string; row: number } | null = null;
@@ -95,17 +96,26 @@ export class Controller {
 
   constructor(readonly wb: Workbook, public options: ControllerOptions = {}) {
     this.sheet = wb.sheets.find((s) => !s.meta.hidden) ?? wb.sheets[0];
-    { const m = this.sheet.mergeAt(0, 0); if (m) this.sel = { ...this.sel, ranges: [m] }; }
+    this.sel = this.home();
     wb.captureState = () => ({ sheet: this.sheet.id, sel: this.sel });
     wb.restoreState = (s) => {
       const st = s as { sheet: number; sel: Selection } | undefined, sh = st && wb.sheetById(st.sheet);
       if (st && sh) { if (sh !== this.sheet) this.activate(sh); this.sel = st.sel; this.reveal(this.sel.active); }
     };
-    this.off = wb.on('change', () => {
-      if (!wb.sheets.includes(this.sheet) || (this.sheet.meta.hidden && wb.sheets.some((s) => !s.meta.hidden))) { this.sheet = wb.sheets.find((s) => !s.meta.hidden) ?? wb.sheets[0]; this.edit = null; }
+    this.off = wb.on('change', (e) => {
+      if (e.source === 'remote') for (const o of e.ops) if (o.t === 'splice' && o.sheet === this.sheet.id) this.follow(o.axis, o.at, o.n);
+      if (!wb.sheets.includes(this.sheet) || (this.sheet.meta.hidden && wb.sheets.some((s) => !s.meta.hidden))) { this.sheet = wb.sheets.find((s) => !s.meta.hidden) ?? wb.sheets[0]; this.edit = null; this.sel = this.home(); this.scrolls.clear(); }
       if (this.drawing && !this.sheet.meta.drawings.some((d) => d.id === this.drawing)) this.drawing = null;
       this.notify();
     });
+  }
+  private home(): Selection { return { ranges: [this.sheet.mergeAt(0, 0) ?? cellRange(0, 0)], active: { r: 0, c: 0 }, anchor: { r: 0, c: 0 } }; }
+  /** Keep the selection and an open editor on the same content when someone else inserts or deletes lines. */
+  private follow(axis: Axis, at: number, n: number) {
+    const mv = (p: Pos): Pos => { const i = axis === 'row' ? p.r : p.c, k = n > 0 ? (i >= at ? i + n : i) : i < at ? i : Math.max(at, i + n); return axis === 'row' ? { r: k, c: p.c } : { r: p.r, c: k }; };
+    const active = mv(this.sel.active), ranges = this.sel.ranges.map((g) => shiftRange(g, axis, at, n) ?? cellRange(active.r, active.c));
+    this.sel = { ...this.sel, ranges: ranges.some((g) => inRange(g, active.r, active.c)) ? ranges : [cellRange(active.r, active.c)], active, anchor: mv(this.sel.anchor) };
+    if (this.edit && this.edit.sheet === this.sheet) this.edit = { ...this.edit, ...mv(this.edit) }; this.clip = null;
   }
   dispose() { this.off(); this.wb.captureState = undefined; this.wb.restoreState = undefined; this.listeners.clear(); }
   subscribe = (f: () => void) => { this.listeners.add(f); return () => { this.listeners.delete(f); }; };
@@ -158,7 +168,7 @@ export class Controller {
   private saveScroll() { if (this.view) this.scrolls.set(this.sheet.id, { x: this.view.scrollX, y: this.view.scrollY, sel: this.sel }); }
   private loadScroll() {
     const m = this.scrolls.get(this.sheet.id);
-    this.sel = m?.sel ?? { ranges: [cellRange(0, 0)], active: { r: 0, c: 0 }, anchor: { r: 0, c: 0 } };
+    this.sel = m?.sel ?? this.home();
     this.view?.scrollTo(m?.x ?? 0, m?.y ?? 0);
   }
   nextSheet(d: 1 | -1) { const v = this.wb.sheets.filter((s) => !s.meta.hidden), i = v.indexOf(this.sheet) + d; if (v[i]) this.activate(v[i]); }

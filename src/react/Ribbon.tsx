@@ -37,7 +37,7 @@ export function Ribbon({ left, right }: { left?: ReactNode; right?: ReactNode })
         {!c.readOnly && <><Btn icon="undo-2" title={c.wb.canUndo ? `Undo ${c.wb.undoStack[c.wb.undoStack.length - 1].label}` : 'Undo'} hint="Ctrl+Z" disabled={!c.wb.canUndo} onClick={x('undo')} /><Btn icon="redo-2" title="Redo" hint="Ctrl+Y" disabled={!c.wb.canRedo} onClick={x('redo')} /></>}
         {chart && !c.readOnly && <Btn icon="chart-column" label="Edit chart" title="Edit chart" onClick={x('editChart')} />}
         <Btn icon="search" title="Find" hint="Ctrl+F" onClick={x('find')} /><Btn icon="message-square" title="Comments" on={c.panel?.type === 'comments'} onClick={x('comments')} />
-        {right}
+        {c.collab && <Presence c={c} />}{right}
         <Btn icon={c.ribbonOpen ? 'chevron-up' : 'chevron-down'} title={c.ribbonOpen ? 'Collapse the ribbon' : 'Show the ribbon'} hint="Ctrl+F1" onClick={x('toggleRibbon')} />
       </div>
       {c.ribbonOpen && <div className="xts-ribbon-body" role="tabpanel" aria-label={tab} data-own-scroll>{tab === 'Home' ? <Home /> : tab === 'Insert' ? <Insert /> : tab === 'Formulas' ? <Formulas /> : tab === 'Data' ? <Data /> : tab === 'Review' ? <Review /> : tab === 'View' ? <View /> : <TableTab />}</div>}
@@ -185,4 +185,10 @@ function TableTab() {
     <Group label="Style options"><Rows><Row><Btn icon={t.totals ? 'square-check' : 'square'} label="Total row" title="Total row" on={t.totals} onClick={x('totalsRow')} /></Row><Row>{o('banded', 'Banded rows', true)}</Row><Row><Btn icon={t.filter ? 'square-check' : 'square'} label="Filter button" title="Filter button" on={!!t.filter} onClick={x('toggleFilter')} /></Row></Rows><Rows><Row>{o('firstCol', 'First column')}</Row><Row>{o('lastCol', 'Last column')}</Row><Row>{o('bandedCols', 'Banded columns')}</Row></Rows></Group>
     <Group label="Tools"><Drop big icon="palette" label="Table style" title="Table style" width={336}>{(close: () => void) => <TableStyles onPick={(s) => { close(); c.exec('tableStyle', s); }} />}</Drop><Btn big icon="table-properties" label="PivotTable" title="Summarize with PivotTable" onClick={x('insertPivot')} /><Btn big icon="copy-plus" label="Remove duplicates" title="Remove duplicates" onClick={x('removeDuplicates')} /><Btn big icon="arrow-right-left" label="Convert to range" title="Convert to range" onClick={x('convertToRange')} /></Group>
   </>);
+}
+
+/** People editing the same workbook. Choose one to go to their selection. */
+function Presence({ c }: { c: Controller }) {
+  const k = c.collab!, go = (p: (typeof k.peers)[number]) => { const s = p.sheet !== undefined && c.wb.sheetById(p.sheet); if (!s || s.meta.hidden) return; if (s !== c.sheet) c.activate(s); if (p.ranges?.length) { c.selectRanges(p.ranges); c.reveal({ r: p.ranges[0].r1, c: p.ranges[0].c1 }); } c.focus(); };
+  return <span className="xts-peers">{k.status !== 'online' && <span className="xts-hint" role="status">{k.status === 'offline' ? 'Offline' : 'Connecting…'}</span>}{k.peers.slice(0, 5).map((p) => <button key={p.id} type="button" className="xts-peer" style={{ background: p.color }} title={`Go to ${p.name}`} aria-label={`Go to ${p.name}`} onClick={() => go(p)}>{p.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase()}</button>)}{k.peers.length > 5 && <span className="xts-hint">+{k.peers.length - 5}</span>}</span>;
 }

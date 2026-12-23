@@ -29,3 +29,4 @@ export { writeXlsx } from './io/xlsxWrite.js';
 export { parseCsv, toCsv, sheetToCsv, csvToSheet, type CsvOptions, type CsvParseOptions } from './io/csv.js';
 export { toJSON, fromJSON, type WorkbookJSON } from './io/json.js';
 export { filePasswordHash, verifyFilePassword } from './io/password.js';
+export { Collab, CollabHost, connectCollab, type CollabOptions, type Peer } from './collab.js';
