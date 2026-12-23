@@ -30,7 +30,7 @@ Where it deliberately differs from Excel:
 - Panes are not frozen when the frozen part would fill the window. Excel freezes it anyway and the rest cannot be scrolled.
 - Text that only looks like a formula, such as `- call back` or `+1-800-555-0100`, stays text.
 - Printing shrinks wide sheets to the width of the page unless you set a percentage. Excel prints the extra columns on further pages.
-- With several sheets selected, typing, pasting, filling, formatting, inserting, deleting and page setup change all of them, or none when one refuses. Sorting, filters, tables, charts, PivotTables and other single-sheet commands ask you to ungroup first. Going to a sheet outside the group ends it.
+- With several sheets selected, typing, pasting, filling, formatting, inserting, deleting and page setup change all of them, or none when one refuses. Printing prints all of them, and Replace all searches all of them. Sorting, filters, tables, charts, PivotTables, moving cells and other single-sheet commands ask you to ungroup first. Going to a sheet outside the group ends it.
 - At most 50,000 rows are printed at once; a print area picks others.
 - Find looks at both what a cell shows and what was typed.
 

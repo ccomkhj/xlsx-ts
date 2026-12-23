@@ -1,6 +1,6 @@
 import { cellRange, contains, inRange, intersects, MAX_COLS, MAX_ROWS, sameRange, type Axis, type Range } from './address.js';
 import { displayText, editText } from './display.js';
-import { clipToUsed, computedCells, computedError, dropPivots, EditError, isFullCols, isFullRows, moveRange, refuseParts, setInput, setValue } from './edit.js';
+import { clipToUsed, computedCells, computedError, dropPivots, EditError, isFullCols, isFullRows, moveRange, placeRule, refuseParts, setInput, setValue } from './edit.js';
 import { CellError } from './errors.js';
 import { binScalar } from './formula/evaluate.js';
 import type { BinOp } from './formula/ast.js';
@@ -13,7 +13,7 @@ import { afterTableEdit, joinTables } from './tables.js';
 import { uid, type Workbook } from './workbook.js';
 
 /** One copied cell. Formulas travel as text plus their origin so they can be pasted into any workbook. */
-export interface ClipCell { v: Scalar; f?: string; s?: Style; x?: CellExtra; t: string }
+export interface ClipCell { /** Part of an array whose formula is copied too. */ p?: boolean; /** Size of a Ctrl+Shift+Enter array. */ cse?: { rows: number; cols: number }; v: Scalar; f?: string; s?: Style; x?: CellExtra; t: string }
 export interface Clip {
   id: string; wb: Workbook; sheet: Sheet; ranges: Range[]; cut: boolean;
   /** Origin row/column of every copied row and column (hidden filtered rows are left out). */
@@ -37,10 +37,10 @@ export function copy(s: Sheet, ranges0: Range[], cut = false): Clip {
   const cols = uniq(sameRows ? ranges.flatMap((g) => span(g.c1, g.c2)) : span(ranges[0].c1, ranges[0].c2));
   if (rows.length * cols.length > 4_000_000) throw new EditError('That selection is too large to copy.');
   if (!cut && rows.length > 1) { const vis = rows.filter((r) => !s.rowInfo.get(r)?.filtered); if (vis.length) rows = vis; }
-  const cells = rows.map((r) => cols.map((c): ClipCell | null => {
+  const atRow = new Set(rows), atCol = new Set(cols), cells = rows.map((r) => cols.map((c): ClipCell | null => {
     const x = s.cell(r, c), st = s.styleId(r, c);
-    if (!x && !st) return null;
-    return { v: x?.v ?? null, f: x?.f ? s.wb.formulaText(s, r, c)!.slice(1) : undefined, s: st ? s.wb.styles.get(st) : undefined, x: x?.x, t: displayText(s, r, c) };
+    if (!x && !st) return null; const k = x?.f?.cse, whole = !!k && atRow.has(r + k.rows - 1) && atCol.has(c + k.cols - 1);
+    return { ...(x?.p && atRow.has(x.p.r) && atCol.has(x.p.c) && (!x.p.cell.f?.cse || (atRow.has(x.p.r + x.p.cell.f.cse.rows - 1) && atCol.has(x.p.c + x.p.cell.f.cse.cols - 1))) && { p: true }), ...(whole && { cse: k }), v: x?.v ?? null, f: x?.f ? s.wb.formulaText(s, r, c)!.slice(1) : undefined, s: st ? s.wb.styles.get(st) : undefined, x: x?.x, t: displayText(s, r, c) };
   }));
   const box = { r1: rows[0], r2: rows[rows.length - 1], c1: cols[0], c2: cols[cols.length - 1] };
   const full: Axis | undefined = ranges0.every(isFullCols) ? 'col' : ranges0.every(isFullRows) ? 'row' : undefined, info = full === 'col' ? s.colInfo : s.rowInfo;
@@ -151,6 +151,7 @@ export function paste(s: Sheet, target: Range, clip: Clip, o: PasteOptions = {})
         try { f = wb.compile(x.f!, r, c); } catch { return null; }
         if (clip.wb === wb && clip.sheet !== s) { /* unqualified references follow the destination sheet, as in Excel */ }
         if (o.transpose) f = f.mapRefs((q) => ({ ...q, r1: q.ar1 && q.ac1 ? q.r1 : q.ac1 ? q.r1 : q.c1, c1: q.ar1 && q.ac1 ? q.c1 : q.ar1 ? q.c1 : q.r1, r2: q.ar2 && q.ac2 ? q.r2 : q.ac2 ? q.r2 : q.c2, c2: q.ar2 && q.ac2 ? q.c2 : q.ar2 ? q.c2 : q.r2, ...(q.kind === 'area' || q.kind === 'cell' ? {} : {}) }));
+        if (x.cse) f = f.withCse(o.transpose ? { rows: x.cse.cols, cols: x.cse.rows } : x.cse);
         compiled.set(k, f);
       }
       return f;
@@ -172,7 +173,7 @@ export function paste(s: Sheet, target: Range, clip: Clip, o: PasteOptions = {})
       } else if (mode === 'valuesFormats' || mode === 'formulasFormats') st = wb.styles.patch(oldId, { nf: x?.s?.nf ?? null } as StylePatch);
       if (mode === 'formats') { if (old || st) wb.putCell(s, r, c, { v: old?.p ? null : old?.v ?? null, f: old?.f, s: st, x: old?.x }); continue; }
       const withF = mode !== 'values' && mode !== 'valuesFormats';
-      let v: Scalar = x?.v ?? null, f = withF && x?.f ? formulaFor(x, i % H, j % W) ?? undefined : undefined;
+      let v: Scalar = withF && x?.p && (!o.op || o.op === 'none') ? null : x?.v ?? null, f = withF && x?.f ? formulaFor(x, i % H, j % W) ?? undefined : undefined;
       if (o.op && o.op !== 'none') {
         const sym = ({ add: '+', subtract: '-', multiply: '*', divide: '/' } as const)[o.op];
         if (f || old?.f) { const a = old?.f ? `(${wb.formulaText(s, r, c)!.slice(1)})` : lit(old?.v ?? null), b = f ? `(${f.text({ r, c, sheetName: wb.sheetNameOf })})` : lit(v); f = wb.compile(`${a}${sym}${b}`, r, c); v = null; }
@@ -221,7 +222,7 @@ function pasteRules(s: Sheet, clip: Clip, out: Range, H: number, W: number, reps
   };
   const sub = (a: Range[], b: Range) => a.flatMap((g) => (intersects(g, b) ? cutOut(g, b) : [g]));
   const merge = <T extends { id: string; ranges: Range[] }>(own: T[], add: T[]): T[] => {
-    const next = own.map((k) => (k.ranges.some((g) => intersects(g, out)) ? { ...k, ranges: sub(k.ranges, out) } : k)).filter((k) => k.ranges.length);
+    const next = own.map((k) => (k.ranges.some((g) => intersects(g, out)) ? { ...k, ranges: sub(k.ranges, out), was: k } : k)).filter((k) => k.ranges.length).map((k: any) => { if (!k.was) return k; return placeRule(s.wb, k.was, k.ranges); });
     for (const k of add) {
       const rs = k.ranges.flatMap(place);
       if (!rs.length) continue;

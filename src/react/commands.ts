@@ -1,4 +1,4 @@
-import { cellRange, colName, contains, inRange, intersects, MAX_COLS, MAX_ROWS, quoteSheet, rangeName, sameRange, type Axis, type Range } from '../core/address.js';
+import { cellRange, colName, contains, inRange, intersects, MAX_COLS, MAX_ROWS, parseRange, quoteSheet, rangeName, sameRange, type Axis, type Range } from '../core/address.js';
 import { copy as copyClip, paste as pasteClip, putLines, type Clip } from '../core/clipboard.js';
 import { dateToSerial } from '../core/dates.js';
 import { cellFormat, fieldAt, valueToEdit } from '../core/display.js';
@@ -37,7 +37,7 @@ export const absRef = (s: Sheet, g: Range) => `${quoteSheet(s.name)}!${rangeName
 add({
   undo: (c) => { if (c.readOnly) return; if (!c.wb.undo()) return; c.clip = null; c.notify(); },
   redo: (c) => { if (c.readOnly) return; if (c.wb.redo()) { c.clip = null; c.notify(); } else COMMANDS.repeat(c); },
-  repeat: (c) => { if (c.lastCommand && c.guard()) c.run(c.lastCommand, true); },
+  repeat: (c) => { const f = c.lastCommand; if (f) c.together(() => { if (c.guard()) c.run(f, true); }); },
   cut: (c) => { const k = c.copy(true); if (k) c.writeClipboard(k); }, copy: (c) => { if (c.drawing) { copyDrawing(c); return; } const k = c.copy(); if (k) c.writeClipboard(k); },
   paste: (c) => { if (drawClip && !c.clip) pasteDrawing(c); else void c.readClipboard(); }, pasteValues: (c) => { if (c.clip) c.paste({ mode: 'values' }); else void c.readClipboard(true); },
   pasteAs: (c, o) => c.paste(o), pasteSpecial: (c) => { if (c.clip) c.openDialog('pasteSpecial'); else c.toast('Copy cells first, then choose Paste Special.'); },
@@ -65,11 +65,11 @@ add({
   decimals: (c, d) => { const { r, c: k } = c.sel.active, v = c.sheet.value(r, k); c.format({ nf: adjustDecimals(c.activeFormat, d, typeof v === 'number' ? v : undefined) }, 'Decimals'); },
   borders: (c, { kind, border }: { kind: E.BorderKind; border?: Border }) => { if (need(c, 'formatCells')) c.run(() => E.setBorders(c.sheet, c.sel.ranges, kind, border), true); },
   merge: (c, mode: 'all' | 'center' | 'across' | 'none' | 'toggle' = 'toggle') => {
-    if (!c.guard() || !need(c, 'formatCells')) return; const s = c.sheet, ranges = c.sel.ranges, on = s.meta.merges.some((m) => ranges.some((g) => intersects(g, m)));
-    if (mode === 'none' || (mode === 'toggle' && on)) { c.run(() => E.unmergeCells(s, ranges)); return; }
-    if (ranges.some((g) => T_over(s, g))) { c.toast("You can't merge cells inside a table.", 'error'); return; }
-    let extra = 0; for (const g of ranges) { let n = 0; s.each(g, (x) => { if (x.v !== null) n++; }); extra = Math.max(extra, n); }
-    const go = () => c.run(() => { E.mergeCells(s, ranges, mode === 'toggle' ? 'center' : mode); c.selectRange(c.range); });
+    if (!c.guard() || !need(c, 'formatCells')) return; const s = c.sheet, all = [s, ...c.grouped], ranges = c.sel.ranges, on = s.meta.merges.some((m) => ranges.some((g) => intersects(g, m)));
+    if (mode === 'none' || (mode === 'toggle' && on)) { c.together(() => { if (c.guard()) c.run(() => E.unmergeCells(c.sheet, ranges)); }); return; }
+    if (all.some((q) => ranges.some((g) => T_over(q, g)))) { c.toast("You can't merge cells inside a table.", 'error'); return; }
+    let extra = 0; for (const q of all) for (const g of ranges) { let n = 0; q.each(g, (x) => { if (x.v !== null) n++; }); extra = Math.max(extra, n); }
+    const go = () => c.together(() => { if (c.guard()) c.run(() => { E.mergeCells(c.sheet, ranges, mode === 'toggle' ? 'center' : mode); c.selectRange(c.range); }); });
     if (extra > 1 && mode !== 'across') c.openDialog('confirm', { title: 'Merge cells', text: 'Merging cells only keeps the upper-left value and discards the others.', ok: 'Merge', onOk: go }); else go();
   },
   clear: (c, what: 'contents' | 'formats' | 'comments' | 'links' | 'all' = 'contents') => {
@@ -168,8 +168,7 @@ add({
   autoSum: (c, fn = 'SUM') => {
     if (!c.guard()) return; const { r, c: k } = c.sel.active;
     if (c.single) { // show the guess in the editor, as Excel does
-      const s = c.sheet, num = (a: number, b: number) => a >= 0 && b >= 0 && typeof s.value(a, b) === 'number'; let a = r - 1; while (num(a, k)) a--; let b = k - 1; while (num(r, b)) b--;
-      const g = a < r - 1 ? rangeName({ r1: a + 1, c1: k, r2: r - 1, c2: k }) : b < k - 1 ? rangeName({ r1: r, c1: b + 1, r2: r, c2: k - 1 }) : '', hid = !!g && a < r - 1 && [...s.rowInfo].some(([i, d]) => d.filtered && i > a && i < r), sub = hid ? ({ SUM: 9, AVERAGE: 1, COUNT: 2, COUNTA: 3, MAX: 4, MIN: 5 } as Record<string, number>)[fn] : 0, text = sub ? `=SUBTOTAL(${sub},${g})` : `=${fn}(${g})`; // under a filtered list only the rows shown are added up
+      const s = c.sheet, g = E.sumGuess(s, r, k) ?? '', q = parseRange(g), hid = !!q && q.c1 === k && q.r2 === r - 1 && q.r1 < q.r2 && [...s.rowInfo].some(([i, d]) => d.filtered && i >= q.r1 && i < r), sub = hid ? ({ SUM: 9, AVERAGE: 1, COUNT: 2, COUNTA: 3, MAX: 4, MIN: 5 } as Record<string, number>)[fn] : 0, text = sub ? `=SUBTOTAL(${sub},${g})` : `=${fn}(${g})`; // under a filtered list only the rows shown are added up
       const t = s.tableAt(r, k); if (t?.totals && t.ref.r2 === r) { const m: Record<string, any> = { SUM: 'sum', AVERAGE: 'average', COUNT: 'countNums', MAX: 'max', MIN: 'min' }; c.run(() => T.setTotal(s, t.id, t.columns[k - t.ref.c1].id, m[fn] ?? 'sum')); return; }
       c.startEdit({ text, caret: text.length - 1, mode: 'edit' }); return;
     }

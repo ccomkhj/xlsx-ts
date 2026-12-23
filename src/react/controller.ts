@@ -378,14 +378,17 @@ export class Controller {
   /** Run a command on every grouped sheet, as one undo step: all sheets change or none. Stops after the first when a dialog opens; its answer applies to the group again. */
   together(fn: () => void) {
     const home = this.sheet, sel = this.sel, l = this.grouped, dialog = this.dialog; if (!l.length || this.within) { fn(); return; }
-    let done = sel; const pass = () => { this.within = true; try { for (const s of [home, ...l]) { this.sheet = s; this.sel = sel; this.refused = false; fn(); if (this.refused) throw new Refused(); if (s === home) done = this.sel; if (this.dialog !== dialog) return; } } finally { this.within = false; this.sheet = home; this.sel = done; } };
-    try { this.wb.transact('Edit Grouped Sheets', pass); this.lastCommand = pass; } catch (e) { if (!(e instanceof Refused)) throw e; } this.notify();
+    const clip = this.clip; let done = sel, kept = clip; const pass = () => { this.within = true; try { for (const s of [home, ...l]) { this.sheet = s; this.sel = sel; this.clip = clip; this.refused = false; fn(); if (this.refused) throw new Refused(); if (s === home) { done = this.sel; kept = this.clip; } if (this.dialog !== dialog) return; } } finally { this.within = false; this.sheet = home; this.sel = done; this.clip = kept; } };
+    try { this.wb.transact('Edit Grouped Sheets', pass); } catch (e) { if (!(e instanceof Refused)) throw e; } this.notify();
   }
   /** Run an edit on the active sheet and on the sheets grouped with it, as one undo step. */
-  onGroup(label: string, fn: (s: Sheet) => void) {
-    const l = this.within ? [] : this.grouped; if (!l.length) { fn(this.sheet); return; }
+  onGroup(label: string, fn: (s: Sheet) => void, home = this.sheet) {
+    const l = this.within || !this.group.has(home.id) ? [] : this.wb.sheets.filter((s) => s !== home && this.group.has(s.id) && !s.meta.hidden); if (!l.length) { fn(home); return; }
     for (const s of l) if (E.isLocked(s, this.sel.ranges)) throw new E.EditError(`"${s.name}" is protected. Ungroup the sheets or unprotect it first.`);
-    this.wb.transact(label, () => { fn(this.sheet); for (const s of l) fn(s); });
+    this.wb.transact(label, () => { fn(home); for (const s of l) fn(s); });
+  }
+  /** Say so when sheets are grouped and an action works on one sheet only. */
+  oneSheet(): boolean { if (!this.grouped.length || this.within) return true; this.toast(UNGROUP, 'error'); return false;
   }
   updateEdit(text: string, caret: number, selEnd = caret, auto?: string) {
     if (!this.edit) return;
@@ -416,7 +419,7 @@ export class Controller {
     const ranges = this.sel.ranges;
     const ok = (() => {
       try {
-        const each = (fn: (t: Sheet) => void) => (s === this.sheet ? this.onGroup('Typing', fn) : fn(s)), cap = how === 'normal' ? pivotCaption(s, r, c, e.text) : null;
+        const each = (fn: (t: Sheet) => void) => this.onGroup('Typing', fn, s), cap = how === 'normal' ? pivotCaption(s, r, c, e.text) : null;
         if (cap) this.wb.transact('Rename Field', () => savePivot(this.wb, s, cap));
         else if (how === 'array') each((t) => E.fillInput(t, [ranges[ranges.length - 1]], { r, c }, e!.text, { cse: true }));
         else if (how === 'fill') each((t) => E.fillInput(t, ranges, { r, c }, e!.text));
@@ -498,8 +501,8 @@ export class Controller {
     const re = /(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})|(\$?)([A-Za-z]{1,3})(?=:\$?[A-Za-z]{1,3}\b)|(?<=:)(\$?)([A-Za-z]{1,3})\b/g;
     const hits: { from: number; to: number; m: RegExpExecArray }[] = [];
     let m: RegExpExecArray | null;
-    while ((m = re.exec(e.text))) { const p = e.text[m.index - 1]; if (p && /[\w.]/.test(p)) continue; hits.push({ from: m.index, to: m.index + m[0].length, m }); }
-    const lo = Math.min(e.caret, e.selEnd), hi = Math.max(e.caret, e.selEnd);
+    while ((m = re.exec(e.text))) { const p = e.text[m.index - 1]; if ((p && /[\w.]/.test(p)) || e.text[m.index + m[0].length] === '!' || (e.text.slice(0, m.index).split("'").length % 2 === 0) || (e.text.slice(0, m.index).split('"').length % 2 === 0)) continue; hits.push({ from: m.index, to: m.index + m[0].length, m }); }
+    const pt = e.point, lo = pt ? pt.from : Math.min(e.caret, e.selEnd), hi = pt ? pt.to : Math.max(e.caret, e.selEnd); // a range just pointed at changes as a whole
     let sel = hits.filter((h) => h.to >= lo && h.from <= hi);
     if (sel.length === 1) { // include the other end of an adjoining range
       // with whole columns both ends move together; otherwise only the end at the caret does, as in Excel
@@ -674,8 +677,9 @@ export class Controller {
     if (!f) throw new Error(`Unknown command ${name}`);
     if (this.edit && !KEEP_EDIT.has(name) && !this.commit()) return;
     if (this.group.size && !this.within && this.grouped.length) {
-      if (SINGLE_SHEET.has(name)) { this.toast(UNGROUP, 'error'); return; }
-      if (GROUPED.has(name) && !(name === 'autoSum' && this.single)) { const to = name === 'merge' && (arg ?? 'toggle') === 'toggle' ? (this.sheet.meta.merges.some((m) => this.overlaps(m)) ? 'none' : 'center') : arg; this.together(() => f(this, to)); return; }
+      const cells = name === 'insertCells' || name === 'deleteCells', g = this.range, lines = E.isFullRows(g) || E.isFullCols(g); // tables would react differently from plain cells
+      if (SINGLE_SHEET.has(name) || (name === 'insertCells' && this.ants?.cut) || (cells && !lines && [this.sheet, ...this.grouped].some((s) => s.meta.tables.some((t) => intersects(t.ref, g))))) { this.toast(UNGROUP, 'error'); return; }
+      if (GROUPED.has(name) && !(name === 'autoSum' && this.single)) { this.together(() => f(this, arg)); return; }
     }
     f(this, arg);
   }
@@ -685,7 +689,7 @@ export class Controller {
 class Refused extends Error {}
 const UNGROUP = 'This works on one sheet at a time. Ungroup the sheets first: right-click a sheet tab.';
 /** Commands that change every sheet of a group. Typing, clearing, pasting, filling and formats do so by themselves. */
-const GROUPED = new Set('insertRows insertCols insertCells deleteRows deleteCols deleteCells setSize autofit hide unhide group ungroup outline merge borders setPage printArea pageBreak gridlines showFormulas freeze fill autoSum quickTotal insertCheckbox toggleCheck deleteBlankRows'.split(' '));
+const GROUPED = new Set('insertRows insertCols insertCells deleteRows deleteCols deleteCells setSize autofit hide unhide group ungroup outline borders setPage printArea pageBreak gridlines showFormulas freeze fill autoSum quickTotal insertCheckbox toggleCheck deleteBlankRows'.split(' '));
 /** Commands that Excel, too, offers for a single sheet only. */
 const SINGLE_SHEET = new Set('sort sortDialog sortDialogFor toggleFilter filterByCell insertTable createTable insertChart addChart recommendedCharts insertPivot insertSlicer addSlicers insertSparkline insertImage placeImage insertShape insertLink conditional manageRules validation removeDuplicates textToColumns flashFill quickAnalysis goalSeek whatIf subtotal protect deleteSheet duplicateSheet hideSheet comment dropCells insertMoved addField addRecord setCell attach'.split(' '));
 export const KEEP_EDIT = new Set<string>(['zoom', 'toggleFormulaBar']);

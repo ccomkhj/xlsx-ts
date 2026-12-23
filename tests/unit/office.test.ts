@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { Workbook } from '../../src/core/workbook.js';
-import { autoSum, clearAll, clearContents, continueFormat, continueList, deleteAxis, fillInput, insertAxis, mergeCells, moveRange, setInput, setStyle, shiftCells } from '../../src/core/edit.js';
+import { autoSum, sumGuess, clearAll, clearContents, continueFormat, continueList, deleteAxis, fillInput, insertAxis, mergeCells, moveRange, setInput, setStyle, shiftCells } from '../../src/core/edit.js';
 import { copy, paste, pasteText } from '../../src/core/clipboard.js';
 import { autoFill, fillSeries } from '../../src/core/fill.js';
-import { pivotCaption, savePivot } from '../../src/core/pivot.js';
+import { pivotCaption, refreshPivots, savePivot } from '../../src/core/pivot.js';
 import { fitNumber } from '../../src/core/numfmt.js';
 import { EN } from '../../src/core/locale.js';
 import { parseRange } from '../../src/core/address.js';
@@ -104,4 +104,36 @@ describe('lists and totals', () => {
     const { s } = book([[null]]); setStyle(s, [R('A1:A3')], { nf: '@' }); for (const a of ['A1', 'A2', 'A3']) setInput(s, R(a).r1, 0, '007'); type(s, 'A4', '012'); expect(s.value(3, 0)).toBe('012'); type(s, 'A5', '=1+1'); expect(s.value(4, 0)).toBe(2);
     for (const a of ['C1', 'C2', 'C3']) setInput(s, R(a).r1, 2, '1/5/2026'); type(s, 'C4', '5%'); expect([s.value(3, 2), s.style(3, 2).nf]).toEqual([0.05, '0%']);
   });
+});
+
+describe('fourth review', () => {
+  it('leaves totals alone that already use the new cell', () => {
+    const { s } = book([['850'], ['240'], ['360'], [null], ['=SUM(A1:A3)-A4']]); type(s, 'A4', '100'); expect([f(s, 'A5'), s.value(4, 0)]).toEqual(['=SUM(A1:A3)-A4', 1350]);
+    const b = book([['1'], ['2'], ['3'], [null], ['=SUM(A1:A3)*(1+$A$4)']]).s; type(b, 'A4', '0.5'); expect(b.value(4, 0)).toBe(9);
+  });
+  it('leaves other columns of formulas alone', () => {
+    const { s } = book([['a', '1'], ['b', '2'], ['c', '3'], ['d', '4']]); for (let r = 0; r < 8; r++) setInput(s, r, 4, `=SUMIF($A$1:$A$4,D${r + 1},$B$1:$B$4)`); setInput(s, 5, 6, '=SUM(B1:B4)'); type(s, 'A5', 'e'); type(s, 'B5', '50');
+    expect(new Set([...Array(8)].map((_, r) => (f(s, `E${r + 1}`) as string).replace(/D\d/, 'D')))).toEqual(new Set(['=SUMIF($A$1:$A$4,D,$B$1:$B$4)'])); expect(f(s, 'G6')).toBe('=SUM(B1:B4)');
+  });
+  it('AutoSum: gaps, errors, subtotals', () => {
+    const g = (rows: any[][], r: number, c = 0) => sumGuess(book(rows).s, r, c);
+    expect(g([['1'], ['2'], ['3']], 4)).toBe('A1:A4'); expect(g([['1'], ['2'], ['=1/0'], ['4']], 4)).toBe('A1:A4'); expect(g([['1'], ['2'], ['=SUM(A1:A2)'], ['3'], ['4'], ['=SUM(A4:A5)']], 6)).toBe('A6,A3'); expect(g([['1'], ['2'], ['=SUM(A1:A2)'], ['3'], ['4']], 5)).toBe('A4:A5');
+    expect(g([['1', '2', '=SUM(A1:B1)'], ['3', '4', '=SUM(A2:B2)']], 2, 2)).toBe('C1:C2'); expect(g([['x']], 1)).toBeNull(); expect(g([['5', '6']], 0, 2)).toBe('A1:B1');
+  });
+  it('sorting refuses arrays over several rows', () => {
+    for (const cse of [true, false]) { const { s } = book([['3'], ['1'], ['2']]); fillInput(s, [R(cse ? 'C1:C3' : 'C1')], { r: 0, c: 2 }, '=A1:A3*2', { cse }); expect(() => sortRange(s, R('A1:C3'), [{ col: 0 }])).toThrow(/array|several cells/); expect([0, 1, 2].map((r) => s.value(r, 2))).toEqual([6, 2, 4]); sortRange(s, R('A1:A3'), [{ col: 0 }]); expect(s.value(0, 2)).toBe(2); }
+  });
+  it('copies arrays with their formula', () => {
+    for (const cse of [true, false]) {
+      const { s } = book([['3'], ['1'], ['2']]); fillInput(s, [R(cse ? 'B1:B3' : 'B1')], { r: 0, c: 1 }, '=$A1:$A3*2', { cse }); paste(s, R('D1'), copy(s, [R('B1:B3')])); expect([0, 1, 2].map((r) => s.value(r, 3))).toEqual([6, 2, 4]); if (cse) expect(() => setInput(s, 1, 3, 'x')).toThrow(/part of an array/);
+      paste(s, R('F1'), copy(s, [R('B2:B3')])); expect([s.value(0, 5), s.value(1, 5)]).toEqual([2, 4]); paste(s, R('G1'), copy(s, [R('B1:B3')]), { mode: 'values' }); expect(s.value(2, 6)).toBe(4);
+    }
+  });
+  it('moves everything to another sheet', () => {
+    const { wb, s } = book([['Region', 'Amount'], ['North', '1'], ['South', '2']]), t = wb.addSheet('To'); savePivot(wb, s, { id: 'p', name: 'P', source: 'A1:B3', r: 0, c: 4, rows: [{ field: 'Region' }], cols: [], values: [{ field: 'Amount', agg: 'sum' }], filters: [] } as any);
+    wb.setMeta(s, 'cf', [{ id: 'c', type: 'formula', formula: 'E1>5', ranges: [R('E1:E9')] } as any]); wb.setMeta(s, 'sparklines', [{ id: 'q', r: 1, c: 5, data: 'A2:B2', type: 'line' }]); paste(t, R('B2'), copy(s, [R('E1:F5')], true));
+    expect([s.meta.pivots.length, s.meta.sparklines.length, t.meta.pivots.map((p) => [p.r, p.c, p.source]), t.meta.sparklines.map((p) => [p.r, p.c, p.data])]).toEqual([0, 0, [[1, 1, 'Data!A1:B3']], [[2, 2, 'Data!A2:B2']]]); expect([t.meta.cf.map((k: any) => [k.formula, k.ranges]), s.meta.cf.map((k: any) => [k.formula, k.ranges])]).toEqual([[['B2>5', [R('B2:B6')]]], [['E6>5', [R('E6:E9')]]]]);
+    setInput(s, 1, 1, '100'); refreshPivots(wb); let hit = 0; t.each(R('A1:H20'), (x) => { if (x.v === 102) hit++; }); expect(hit).toBeGreaterThan(0); setInput(s, 1, 4, 'free'); wb.undo(); wb.undo(); wb.undo(); wb.undo(); expect(s.meta.pivots.length).toBe(1);
+  });
+  it('rules keep their meaning when their first cells are cleared', () => { const { wb, s } = book([['1']]); wb.setMeta(s, 'cf', [{ id: 'c', type: 'formula', formula: 'A1>$C$1', ranges: [R('A1:A9')] } as any]); clearAll(s, [R('A1:A3')]); expect(s.meta.cf.map((k: any) => [k.formula, k.ranges])).toEqual([['A4>$C$1', [R('A4:A9')]]]); });
 });

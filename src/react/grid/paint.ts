@@ -149,7 +149,7 @@ export class Painter {
       } return undefined;
     };
     if (bar || sp.length || ic) out.under = draw((p) => { if (bar) p.bar(it, bar, t); for (const q of sp) drawSparkline(p.c, q, p.sparkValues(s, q), 2, 2, w - 4, h - 4); if (ic) { const sz = Math.min(13, h - 2); drawIcon(p.c, ic.set, ic.index, ic.count, 3, (h - sz) / 2, sz); } });
-    if (look.st.rotate || (cell?.x?.rich && !cell.f)) { const q = this.layout(it, t, 1, new Set()); if (q && (look.st.rotate || q.ow <= it.w)) out.over = draw((p) => p.text(q, t, 1)); }
+    if (look.st.rotate || (cell?.x?.rich && !cell.f)) { const q = this.layout(it, t, 1, new Set()); if (q && (look.st.rotate || q.lines)) out.over = draw((p) => p.text(q, t, 1)); }
     else if (cell?.x?.files || cell?.x?.checkbox || (ty && FIELD_PAINTED.has(ty) && !/^(url|email|phone)$/.test(ty) && !(cell?.v instanceof CellError) && (ty === 'checkbox' || (cell && cell.v !== null)))) { // the same chip or check box many times is drawn once
       const key = cell?.x ? '' : JSON.stringify([look.field?.id, look.field?.name, ty, cell?.v ?? null, w, h, look.bg, look.fg, look.st]); out.over = this.arts.get(key); if (!out.over) { out.over = draw((p) => p.content({ ...it, look: { ...look, cf: null } }, t, 1)); if (key && out.over) { if (this.arts.size > 3000) this.arts.clear(); this.arts.set(key, out.over); } }
     }

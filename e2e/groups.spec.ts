@@ -1,4 +1,4 @@
-import { expect, open, select, test, type } from './helpers';
+import { drag, expect, open, select, test, type } from './helpers';
 
 const S = (p: any, fn: string, a?: any) => p.evaluate(([f, x]: any) => new Function('s', 'c', 'x', 'return ' + f)((window as any).sheet, (window as any).sheet.controller, x), [fn, a]);
 const vals = (p: any, a: string) => S(p, 's.workbook.sheets.map((q) => { const [r, k] = x; return q.value(r, k); })', [+a.slice(1) - 1, a.charCodeAt(0) - 65]);
@@ -34,3 +34,25 @@ test('pages: titles, breaks, scale, long text, whole-column print areas', async 
 });
 test('text past the last column is printed whole', async ({ page: p }) => { await open(p); await S(p, "s.set('A1', 'A heading that is much longer than its column')"); const q = await pages(p); expect(q.l[0].text).toEqual(['A heading that is much longer than its column']); expect(q.l[0].w).toBeGreaterThan(280); });
 test('page setup keeps the columns to repeat', async ({ page: p }) => { await open(p); await S(p, "s.set('C3', 1)"); await S(p, "s.exec('pageSetup')"); const d = p.getByRole('dialog', { name: 'Page setup' }); await d.getByLabel('Columns to repeat').fill('a:b'); await d.getByRole('button', { name: 'OK' }).click(); expect(await S(p, 's.sheet.meta.print')).toEqual({ titleCols: [0, 1] }); await S(p, "s.exec('pageSetup')"); await expect(d.getByLabel('Columns to repeat')).toHaveValue('$A:$B'); await p.screenshot({ path: 'test-results/ps.png' }); });
+test('F4 repeats a grouped command at the new place, and only on grouped sheets', async ({ page: p }) => {
+  await three(p); await select(p, 'A1'); await S(p, "s.exec('insertRows')"); await select(p, 'A3'); await p.keyboard.press('F4'); expect([await vals(p, 'A2'), await vals(p, 'A3'), await vals(p, 'A4')]).toEqual([[10, 20, 31], [null, null, 32], [11, 21, 33]]);
+  await S(p, "s.exec('groupSheets', { none: true })"); await select(p, 'A2'); await p.keyboard.press('F4'); expect(await vals(p, 'A3')).toEqual([10, null, 32]); await p.keyboard.press('Control+z'); expect(await vals(p, 'A2')).toEqual([10, 20, 31]);
+});
+test('merging and inserting copied cells on grouped sheets', async ({ page: p }) => {
+  await three(p); await S(p, 's.workbook.transact("x", () => s.workbook.putCell(s.workbook.sheets[1], 0, 1, { v: 5, s: 0 }))'); await select(p, 'A1:B1'); await S(p, "s.exec('merge')"); expect(await S(p, 's.workbook.sheets.map((q) => q.meta.merges.length)')).toEqual([0, 0, 0]); await p.getByRole('button', { name: 'Merge', exact: true }).last().click(); expect(await S(p, 's.workbook.sheets.map((q) => q.meta.merges.length)')).toEqual([1, 1, 0]);
+  await S(p, 'c.focus()'); await p.keyboard.press('Control+z'); expect(await S(p, 's.workbook.sheets.map((q) => q.meta.merges.length)')).toEqual([0, 0, 0]);
+  await S(p, 'c.selectRange({ r1: 1, r2: 1, c1: 0, c2: 16383 })'); await p.keyboard.press('Control+c'); await S(p, 'c.selectRange({ r1: 3, r2: 3, c1: 0, c2: 16383 })'); await S(p, "s.exec('insertCells')"); expect([await vals(p, 'A4'), await vals(p, 'A5')]).toEqual([[11, 11, 33], [13, 23, null]]);
+});
+test('dragging column borders, replacing and pointing at other sheets keep to the group', async ({ page: p }) => {
+  await three(p); const b = await p.evaluate(() => { const v = (window as any).sheet.controller.view, q = v.canvas?.getBoundingClientRect?.() ?? document.querySelector('.xts canvas, canvas')!.getBoundingClientRect(); return { x: q.left + v.colX(0) + v.colW(0) - 1, y: q.top + 8 }; });
+  await p.mouse.move(b.x, b.y); await p.mouse.down(); await p.mouse.move(b.x + 50, b.y, { steps: 4 }); await p.mouse.up(); const w = await S(p, 's.workbook.sheets.map((q) => q.colGeom.size(0))'); expect(w[0]).toBeGreaterThan(100); expect(w[1]).toBe(w[0]); expect(w[2]).toBe(64);
+  await select(p, 'C1'); await p.keyboard.type('='); await p.click('.xts-sheet:has-text("Sheet3")'); await S(p, 'c.view'); await p.keyboard.type('A1*1'); await S(p, 'c.edit && c.updateEdit("=Sheet3!A1", 10)'); await p.keyboard.press('Enter'); expect(await vals(p, 'C1')).toEqual([30, 30, null]); expect(await S(p, 'c.group.size')).toBe(2);
+  const q = await pages(p); expect(q.l.flatMap((x: any) => x.text)).toEqual(expect.arrayContaining(['10', '20'])); expect(q.l.flatMap((x: any) => x.text)).not.toContain('31'); expect(q.css).toContain('@page s1{');
+});
+test('F4 while pointing changes both corners', async ({ page: p }) => {
+  await open(p); await select(p, 'E1'); await p.keyboard.type('=SUM('); await drag(p, 'A2', 'C4'); await p.keyboard.press('F4'); expect(await S(p, 'c.edit.text')).toBe('=SUM($A$2:$C$4'); await p.keyboard.press('Escape'); await p.keyboard.type('=SUM(A2:C4'); await p.keyboard.press('F4'); expect(await S(p, 'c.edit.text')).toBe('=SUM(A2:$C$4');
+});
+test('rich text and indents are printed', async ({ page: p }) => {
+  await open(p); await S(p, "s.workbook.transact('x', () => { s.workbook.putCell(s.sheet, 0, 0, { v: 'Important words that run on', s: 0, x: { rich: [{ text: 'Important', style: { bold: true, color: '#ff0000' } }, { text: ' words that run on' }] } }); s.workbook.putCell(s.sheet, 1, 0, { v: 'indented', s: s.workbook.styles.intern({ indent: 3 }) }); })");
+  const q = await pages(p); expect(q.l[0].html).toMatch(/700[^>]*color:\s*#ff0000[^>]*>Important<\/span>/); expect(q.l[0].text).toEqual(['Important words that run on', 'indented']); expect(q.l[0].w).toBeGreaterThan(150);
+});

@@ -1,4 +1,4 @@
-import { cellRange, colIndex, colName, contains, inRange, intersect, intersects, MAX_COLS, MAX_ROWS, normRange, rangeName, shiftRange, type Axis, type Range } from './address.js';
+import { cellRange, colIndex, colName, contains, inRange, intersect, intersects, MAX_COLS, MAX_ROWS, normRange, parseRange, quoteSheet, rangeName, shiftRange, type Axis, type Range } from './address.js';
 import { cellFormat, displayText, fieldAt } from './display.js';
 import type { Formula } from './formula/formula.js';
 import type { Scalar } from './formula/values.js';
@@ -8,6 +8,7 @@ import { parseInput } from './parseInput.js';
 import type { Sheet } from './sheet.js';
 import type { Border, Style, StylePatch } from './style.js';
 import type { CalcNode } from './graph.js';
+import { CellError } from './errors.js';
 import { removePivot } from './pivot.js';
 import { afterTableEdit, dataRange, renameRecordKey } from './tables.js';
 import { coerceField, isReadOnlyField, isTextField } from './fields.js';
@@ -118,9 +119,11 @@ export function continueList(s: Sheet, r: number, c: number) {
   }
   // totals: a formula in the next row whose range covers a filled column and ends in the row above grows, with its other ranges of the same rows
   const RANGE = /(?<![\w!$'.])(\$?([A-Z]{1,3})\$?(\d+):\$?([A-Z]{1,3})\$?)(\d+)(?![\w(])/g, row = s.rows[r + 1]; if (!row) return;
-  for (let k = Math.max(0, c - 100); k < Math.min(row.length, c + 100); k++) {
-    const b = row[k]; if (!b?.f || b.f.cse || !open(r + 1, k)) continue; const t = b.f.text({ r: r + 1, c: k, sheetName: name }), from = new Set<string>();
+  const REF = /(?<![\w!$'.])\$?([A-Z]{1,3})\$?(\d+)(?::\$?([A-Z]{1,3})\$?(\d+))?(?![\w(])/g, near = (k: number) => !!row[k] || !!s.cell(r - 1, k), cols = [c]; for (const d of [-1, 1]) for (let k = c + d; k >= 0 && Math.abs(k - c) < 100 && near(k); k += d) cols.push(k); // only below the list itself
+  for (const k of cols) {
+    const b = row[k]; if (!b?.f || b.f.cse || !open(r + 1, k)) continue; if ([r, r + 2].some((q) => s.cell(q, k)?.f?.text({ r: r + 1, c: k, sheetName: name }) === b.f!.text({ r: r + 1, c: k, sheetName: name }))) continue; /* one of a filled column */ const t = b.f.text({ r: r + 1, c: k, sheetName: name }), from = new Set<string>();
     for (const m of t.matchAll(RANGE)) if (+m[5] === r && +m[3] < r && grown.some((q) => q >= colIndex(m[2]) && q <= colIndex(m[4]))) from.add(m[3]);
+    if ([...t.matchAll(REF)].some((m) => +m[2] <= r + 1 && +(m[4] ?? m[2]) >= r + 1 && grown.some((q) => q >= colIndex(m[1]) && q <= colIndex(m[3] ?? m[1])))) continue; // it already uses the new cell
     if (!from.size || (typeof x.v !== 'number' && grown.length === 1 && !/COUNTA|SUBTOTAL|AGGREGATE|IF|PRODUCT/i.test(t))) continue;
     const now = t.split('"').map((q, i) => (i % 2 ? q : q.replace(RANGE, (m, a, _1, f, _2, to) => (+to === r && from.has(f) ? a + (r + 1) : m)))).join('"');
     if (now !== t) try { s.wb.putCell(s, r + 1, k, { ...b, v: null, f: s.wb.compile(now, r + 1, k) }); } catch { /* keep it */ }
@@ -221,9 +224,18 @@ export function clearFormats(s: Sheet, ranges: Range[]) {
     const list: [Cell, number, number][] = [];
     eachCell(s, ranges, (x, r, c) => { if (x.s || x.x?.rich) list.push([x, r, c]); }, true);
     for (const [x, r, c] of list) { const { rich, ...xx } = x.x ?? {}; void rich; s.wb.putCell(s, r, c, x.v === null && !x.f && !Object.keys(xx).length && !x.p ? undefined : { v: x.p ? null : x.v, f: x.f, s: 0, x: Object.keys(xx).length ? xx : undefined }); }
-    const cf = s.meta.cf.flatMap((k) => { let rs = k.ranges; for (const g of ranges) rs = rs.flatMap((q) => subtract(q, g)); return rs.length ? [rs === k.ranges ? k : { ...k, ranges: rs }] : []; });
-    s.wb.setMeta(s, 'cf', cf);
+    if (s.meta.cf.length) s.wb.setMeta(s, 'cf', withoutRules(s.wb, s.meta.cf, ranges));
   });
+}
+/** A conditional format or validation rule on other cells: its formulas are relative to the corner of the first range. */
+export function placeRule<T extends { ranges: Range[] }>(wb: Workbook, k: T, ranges: Range[]): T {
+  const a = k.ranges[0], b = ranges[0], c: any = { ...k, ranges }; if (a.r1 === b.r1 && a.c1 === b.c1) return c;
+  for (const p of ['f1', 'f2', 'formula']) if (typeof c[p] === 'string') try { const eq = c[p][0] === '=' ? '=' : ''; c[p] = eq + wb.compile(c[p].slice(eq.length), a.r1, a.c1).text({ r: b.r1, c: b.c1, sheetName: wb.sheetNameOf }); } catch { /* a list or a plain text */ }
+  return c;
+}
+/** Rules without the parts that lie in these ranges. */
+export function withoutRules<T extends { ranges: Range[] }>(wb: Workbook, l: T[], ranges: Range[]): T[] {
+  return l.flatMap((k) => { if (!k.ranges.some((q) => ranges.some((g) => intersects(q, g)))) return [k]; let rs = k.ranges; for (const g of ranges) rs = rs.flatMap((q) => subtract(q, g)); return rs.length ? [placeRule(wb, k, rs)] : []; });
 }
 export function subtract(a: Range, b: Range): Range[] {
   const x = intersect(a, b);
@@ -242,8 +254,7 @@ export function clearAll(s: Sheet, ranges: Range[]) {
     const list: [number, number][] = [];
     eachCell(s, ranges, (x, r, c) => { if (!x.p) list.push([r, c]); }, true);
     for (const [r, c] of list) s.wb.putCell(s, r, c, undefined);
-    const dv = s.meta.dv.flatMap((k) => { let rs = k.ranges; for (const g of ranges) rs = rs.flatMap((q) => subtract(q, g)); return rs.length ? [{ ...k, ranges: rs }] : []; });
-    if (s.meta.dv.length) s.wb.setMeta(s, 'dv', dv);
+    if (s.meta.dv.length) s.wb.setMeta(s, 'dv', withoutRules(s.wb, s.meta.dv, ranges));
     if (s.meta.merges.length) s.wb.setMeta(s, 'merges', s.meta.merges.filter((m) => !ranges.some((g) => contains(g, m))));
     for (const g of ranges) afterTableEdit(s, clipToUsed(s, g));
   });
@@ -472,7 +483,15 @@ export function moveRange(from: Sheet, g: Range, to: Sheet, r0: number, c0: numb
       if (mine.length) { wb.setMeta(from, 'merges', from.meta.merges.filter((m) => !contains(g, m))); wb.setMeta(to, 'merges', [...to.meta.merges.filter((m) => !intersects(m, dest)), ...mine.map(mv)]); }
       const tabs = from.meta.tables.filter((t) => contains(g, t.ref));
       if (tabs.length) { wb.setMeta(from, 'tables', from.meta.tables.filter((t) => !contains(g, t.ref))); wb.setMeta(to, 'tables', [...to.meta.tables, ...tabs.map((t) => ({ ...t, ref: mv(t.ref), filter: t.filter && { ...t.filter, ref: mv(t.filter.ref) } }))]); }
-      wb.rewriteMeta(from, map, true);
+      // PivotTables, sparklines, conditional formats and validation go along; references without a sheet name still mean the old sheet
+      const named = (t: string) => (/[:$\d]/.test(t) && !t.includes('!') && parseRange(t) ? `${quoteSheet(from.name)}!${t}` : t), hit = (r: number, c: number) => inRange(g, r, c);
+      const pv = from.meta.pivots.filter((p) => p.extent && contains(g, p.extent)); if (pv.length) { wb.setMeta(from, 'pivots', from.meta.pivots.filter((p) => !pv.includes(p))); wb.setMeta(to, 'pivots', [...to.meta.pivots, ...pv.map((p) => ({ ...p, source: named(p.source), r: p.r + dr, c: p.c + dc, extent: mv(p.extent!) }))]); }
+      const sp = from.meta.sparklines.filter((p) => hit(p.r, p.c)); if (sp.length || to.meta.sparklines.some((p) => inRange(dest, p.r, p.c))) { wb.setMeta(from, 'sparklines', from.meta.sparklines.filter((p) => !sp.includes(p))); wb.setMeta(to, 'sparklines', [...to.meta.sparklines.filter((p) => !inRange(dest, p.r, p.c)), ...sp.map((p) => ({ ...p, data: named(p.data), r: p.r + dr, c: p.c + dc }))]); }
+      const rules = (['cf', 'dv'] as const).map((key) => {
+        const own = from.meta[key] as { ranges: Range[] }[], go = own.flatMap((k) => { const rs = k.ranges.flatMap((q) => { const x = intersect(q, g); return x ? [mv(x)] : []; }); return rs.length ? [placeRule(wb, k, rs)] : []; }), there = to.meta[key] as { ranges: Range[] }[];
+        if (go.length) wb.setMeta(from, key, withoutRules(wb, own, [g]) as any); if (there.some((k) => k.ranges.some((q) => intersects(q, dest)))) wb.setMeta(to, key, withoutRules(wb, there, [dest]) as any); return { key, go };
+      });
+      wb.rewriteMeta(from, map, true); for (const { key, go } of rules) if (go.length) wb.setMeta(to, key, [...to.meta[key], ...go] as any);
     }
     afterTableEdit(to, dest);
   });
@@ -526,6 +545,17 @@ export function showOutlineLevel(s: Sheet, axis: Axis, level: number) {
 export function setFreeze(s: Sheet, r: number, c: number) { s.wb.transact('Freeze Panes', () => s.wb.setMeta(s, 'freeze', { r, c })); }
 
 /** Alt+=: insert SUMs below/right of the data adjoining the selection. */
+/** What AutoSum adds up for a cell: the numbers above it, else those to its left, up to the nearest subtotal; right below a subtotal, the subtotals. */
+export function sumGuess(s: Sheet, r: number, c: number, only?: 'up' | 'left'): string | null {
+  const look = (up: boolean): { gap: number; text: string } | null => {
+    const at = (i: number): [number, number] => (up ? [i, c] : [r, i]), val = (i: number) => s.value(...at(i)), num = (i: number) => { if (i < 0) return false; const v = val(i); return typeof v === 'number' || v instanceof CellError; }, L = up ? colName(c) : `[A-Z]+`;
+    const sub = (i: number) => { const m = new RegExp(`^(?:SUM|SUBTOTAL)\\((?:\\d+,)?\\$?(${L})\\$?(\\d+):\\$?(${L})\\$?(\\d+)\\)$`).exec(s.cell(...at(i))?.f?.text({ r: at(i)[0], c: at(i)[1], sheetName: s.wb.sheetNameOf }) ?? ''); return !!m && (up || (m[2] === m[4] && +m[2] === r + 1)); };
+    const end = (up ? r : c) - 1; let a = end; while (a >= 0 && end - a < 20 && val(a) === null) a--; if (!num(a)) return null; const gap = end - a;
+    if (sub(a)) { const l: string[] = []; for (let i = a; num(i); i--) if (sub(i)) l.push(addr(...at(i))); return { gap, text: l.slice(0, 250).join(',') }; }
+    let top = a; while (num(top - 1) && !sub(top - 1)) top--; return { gap, text: up ? rangeName({ r1: top, r2: end, c1: c, c2: c }) : rangeName({ r1: r, r2: r, c1: top, c2: end }) };
+  };
+  const up = only === 'left' ? null : look(true), left = only === 'up' ? null : look(false); return (up && (!up.gap || !left || left.gap) ? up : left)?.text ?? null;
+}
 export function autoSum(s: Sheet, sel: Range, fn = 'SUM'): Range | null {
   const isNum = (r: number, c: number) => typeof s.value(r, c) === 'number';
   const put = (r: number, c: number, text: string) => setFormula(s, r, c, text, cellFormat(s, r, c) ? undefined : undefined);
@@ -534,24 +564,19 @@ export function autoSum(s: Sheet, sel: Range, fn = 'SUM'): Range | null {
     const g = clipToUsed(s, sel);
     if (g.r1 === g.r2 && g.c1 === g.c2) {
       const { r1: r, c1: c } = g;
-      let a = r - 1; while (a >= 0 && !isNum(a, c) && s.value(a, c) === null && r - a < 3) a--;
-      let top = a; while (top >= 0 && isNum(top, c)) top--;
-      if (a >= 0 && top < a) { put(r, c, `${fn}(${addr(top + 1, c)}:${addr(r - 1, c)})`); out = cellRange(r, c); return; }
-      let b = c - 1; while (b >= 0 && isNum(r, b)) b--;
-      if (b < c - 1) { put(r, c, `${fn}(${addr(r, b + 1)}:${addr(r, c - 1)})`); out = cellRange(r, c); return; }
-      return;
+      const t = sumGuess(s, r, c); if (t) { put(r, c, `${fn}(${t})`); out = cellRange(r, c); } return;
     }
     if ((g.r1 === g.r2 || g.c1 === g.c2) && every(g.r1, g.r2, (r) => every(g.c1, g.c2, (c) => s.value(r, c) === null))) { // empty cells under or beside the numbers
-      const row = g.r1 === g.r2, block = (r: number, c: number, up: boolean): Range | null => { let a = up ? r - 1 : c - 1; const n = (q: number) => q >= 0 && (up ? isNum(q, c) : isNum(r, q)); for (let q = 0; q < 2 && a > 0 && (up ? s.value(a, c) : s.value(r, a)) === null; q++) a--; if (!n(a)) return null; let top = a; while (n(top - 1)) top--; return up ? { r1: top, r2: r - 1, c1: c, c2: c } : { r1: r, r2: r, c1: top, c2: c - 1 }; };
+      const row = g.r1 === g.r2, block = (r: number, c: number, up: boolean) => sumGuess(s, r, c, up ? 'up' : 'left');
       const cells: [number, number][] = []; for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) cells.push([r, c]);
       let todo = cells.map(([r, c]) => block(r, c, row)), some = todo.some(Boolean); if (!some) { todo = cells.map(([r, c], i) => (i ? null : block(r, c, !row))); some = !!todo[0]; }
-      todo.forEach((b, i) => { if (b) put(cells[i][0], cells[i][1], `${fn}(${rangeName(b)})`); }); if (some) out = g; return;
+      todo.forEach((b, i) => { if (b) put(cells[i][0], cells[i][1], `${fn}(${b})`); }); if (some) out = g; return;
     }
     const lastRowEmpty = every(g.c1, g.c2, (c) => s.value(g.r2, c) === null), lastColEmpty = every(g.r1, g.r2, (r) => s.value(r, g.c2) === null);
     const across = g.r1 === g.r2 && !lastRowEmpty;
     if (!across || lastColEmpty) {
       const row = lastRowEmpty && g.r2 > g.r1 ? g.r2 : g.r2 + 1;
-      if (!(across && lastColEmpty)) for (let c = g.c1; c <= (lastColEmpty && g.c2 > g.c1 ? g.c2 - 1 : g.c2); c++) put(row, c, `${fn}(${addr(g.r1, c)}:${addr(row - 1, c)})`);
+      if (!(across && lastColEmpty)) for (let c = g.c1; c <= (lastColEmpty && g.c2 > g.c1 ? g.c2 - 1 : g.c2); c++) put(row, c, `${fn}(${(/,|^[A-Z]+\d+$/.test(sumGuess(s, row, c, 'up') ?? '') && row - g.r1 > 1 ? sumGuess(s, row, c, 'up')!.split(',').filter((a) => +a.replace(/\D/g, '') > g.r1).join(',') : '') || `${addr(g.r1, c)}:${addr(row - 1, c)}`})`);
       out = { r1: g.r1, c1: g.c1, r2: across ? g.r2 : row, c2: g.c2 };
       if (lastColEmpty && g.c2 > g.c1) for (let r = g.r1; r <= (across ? g.r2 : row); r++) put(r, g.c2, `${fn}(${addr(r, g.c1)}:${addr(r, g.c2 - 1)})`);
     } else { put(g.r1, g.c2 + 1, `${fn}(${addr(g.r1, g.c1)}:${addr(g.r1, g.c2)})`); out = { ...g, c2: g.c2 + 1 }; }

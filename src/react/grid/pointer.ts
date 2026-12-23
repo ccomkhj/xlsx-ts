@@ -194,7 +194,7 @@ export class Pointer {
   autofit(axis: Axis, i: number) {
     const v = this.v, ctl = v.ctl, s = v.sheet, full = ctl.sel.ranges.filter((g) => (axis === 'col' ? E.isFullCols(g) : E.isFullRows(g))), on = full.some((g) => (axis === 'col' ? i >= g.c1 && i <= g.c2 : i >= g.r1 && i <= g.r2));
     const spans = on ? E.spansOf(full.map((g) => E.clipToUsed(s, g)), axis) : [[i, i] as [number, number]];
-    ctl.run(() => s.wb.transact('AutoFit', () => { for (const [a, b] of spans) if (axis === 'row') v.autoRowHeight(s, a, b, true); else for (let k = a; k <= b; k++) E.setSize(s, 'col', [[k, k]], v.neededWidth(s, k)); }));
+    ctl.together(() => { const s = ctl.sheet; ctl.run(() => s.wb.transact('AutoFit', () => { for (const [a, b] of spans) if (axis === 'row') v.autoRowHeight(s, a, b, true); else for (let k = a; k <= b; k++) E.setSize(s, 'col', [[k, k]], v.neededWidth(s, k)); })); });
   }
   /** Double-click on the fill handle: fill down as far as the neighbouring column goes. */
   private fillDown() {
@@ -273,13 +273,13 @@ export class Pointer {
       case 'col': case 'row': if (ctl.painter) ctl.applyPainter(); break;
       case 'resize': if (d.vx !== undefined && d.moved) {
         const axis = d.axis!, full = ctl.sel.ranges.filter((g) => (axis === 'col' ? E.isFullCols(g) : E.isFullRows(g))), on = full.some((g) => (axis === 'col' ? d.i! >= g.c1 && d.i! <= g.c2 : d.i! >= g.r1 && d.i! <= g.r2));
-        ctl.run(() => { E.setSize(s, axis, on ? E.spansOf(full, axis) : [[d.i!, d.i!]], d.vx); if (axis === 'col' && s.rowCount < 5000) v.autoRowHeight(s, 0, s.rowCount - 1); });
+        ctl.together(() => { const s = ctl.sheet; ctl.run(() => { E.setSize(s, axis, on ? E.spansOf(full, axis) : [[d.i!, d.i!]], d.vx); if (axis === 'col' && s.rowCount < 5000) v.autoRowHeight(s, 0, s.rowCount - 1); }); });
       } break;
       case 'fill': if (d.dst) { const g = d.src!, q = d.dst; if (contained(g, q) && !sameRange(g, q)) { // dragged inwards: clear what was left out
-        const cut = q.r2 < g.r2 ? { ...g, r1: q.r2 + 1 } : { ...g, c1: q.c2 + 1 }; if (ctl.guard([cut])) ctl.run(() => { E.clearContents(s, [cut]); ctl.selectRange(q); }); } else if (!sameRange(g, q)) ctl.fillTo(q, d.ctrl ? (this.plainNumbers(g, q) ? 'series' : 'copy') : 'auto'); } break;
+        const cut = q.r2 < g.r2 ? { ...g, r1: q.r2 + 1 } : { ...g, c1: q.c2 + 1 }; if (ctl.guard([cut])) ctl.run(() => { ctl.onGroup('Clear', (t) => E.clearContents(t, [cut])); ctl.selectRange(q); }); } else if (!sameRange(g, q)) ctl.fillTo(q, d.ctrl ? (this.plainNumbers(g, q) ? 'series' : 'copy') : 'auto'); } break;
       case 'move': if (d.ins && d.moved) ctl.exec('insertMoved', { src: ctl.range, at: d.ins, dir: d.ins.dir, copy: d.ctrl }); else if (d.dst && d.moved && !sameRange(d.dst, d.src!)) {
-        const src = d.src!, dst = d.dst, cols = E.isFullCols(ctl.range), rows = E.isFullRows(ctl.range); if (!ctl.guard([src, dst])) break;
-        const hit = !d.ctrl && nonEmpty(v, dst, src), go = () => ctl.run(() => { if (d.ctrl) ctl.exec('copyTo', { src, dst }); else E.moveRange(s, src, s, dst.r1, dst.c1); ctl.selectRange(cols ? { ...dst, r1: 0, r2: MAX_ROWS - 1 } : rows ? { ...dst, c1: 0, c2: MAX_COLS - 1 } : dst); });
+        const src = d.src!, dst = d.dst, cols = E.isFullCols(ctl.range), rows = E.isFullRows(ctl.range); if (!ctl.guard([src, dst]) || (!d.ctrl && !ctl.oneSheet())) break;
+        const hit = !d.ctrl && nonEmpty(v, dst, src), go = () => ctl.together(() => ctl.run(() => { if (d.ctrl) ctl.exec('copyTo', { src, dst }); else E.moveRange(s, src, s, dst.r1, dst.c1); ctl.selectRange(cols ? { ...dst, r1: 0, r2: MAX_ROWS - 1 } : rows ? { ...dst, c1: 0, c2: MAX_COLS - 1 } : dst); }));
         if (hit) ctl.openDialog('confirm', { title: 'Replace existing data?', text: "There's already data here. Do you want to replace it?", ok: 'Replace', onOk: go }); else go();
       } break;
       case 'table': if (d.dst && d.moved) ctl.exec('resizeTable', { id: d.id, ref: d.dst }); break;
