@@ -8,7 +8,8 @@ What the component does, compared with Excel and Airtable, and where it falls sh
 |---|---|
 | Editing | Enter and edit modes, in-cell and formula-bar editing, point mode across sheets, function autocomplete with argument hints, matching-bracket and reference colours, autocomplete from the column, line breaks, IME input |
 | Clipboard | Copy and cut with adjusted references, multiple ranges, paste special (values, formulas, formats, widths, transpose, skip blanks, arithmetic, link), HTML and text to and from other programs, format painter, pictures |
-| Fill | Numbers, dates, weekdays, months, text with numbers, custom lists, growth and linear series, right-drag options, double-click to fill down, flash fill |
+| Quick Analysis | Conditional formats, recommended charts, totals, running totals, tables and sparklines for the selection |
+| Fill | Numbers, dates, times, weekdays, months, text with numbers, custom lists, growth and linear series, right-drag options, double-click to fill down, flash fill |
 | Rows and columns | Insert, delete, hide, group, auto-fit, freeze, 1,048,576 rows by 16,384 columns |
 | Formatting | Fonts, fills, borders including diagonal, alignment, wrap, rotation, merge, cell styles, all number format codes including sections, conditions, fractions and elapsed time |
 | Conditional formatting | Cell rules, top and bottom, average, duplicates, dates, formula, colour scales, data bars, icon sets |
@@ -19,6 +20,13 @@ What the component does, compared with Excel and Airtable, and where it falls sh
 | Charts | Column, bar, line, area (plain, stacked, 100%), pie, doughnut, scatter, bubble, radar, combo, waterfall, funnel, treemap, histogram, box plot, candlestick, heatmap, gauge; trend lines, secondary axis, data labels, PNG and SVG export |
 | Review | Threaded comments, notes, sheet and workbook protection, change history |
 | Other | Sparklines, pictures, shapes, links, named ranges, trace precedents and dependents, find and replace with wildcards, print with page setup, dark mode, touch |
+
+Where it deliberately differs from Excel:
+
+- Pasting, filling, formatting, clearing and deleting in a filtered list never touch the rows the filter hides. Excel overwrites hidden rows when you paste several rows.
+- Panes are not frozen when the frozen part would fill the window. Excel freezes it anyway and the rest cannot be scrolled.
+- Text that only looks like a formula, such as `- call back` or `+1-800-555-0100`, stays text.
+- Find looks at both what a cell shows and what was typed.
 
 ## Formulas
 
@@ -33,6 +41,8 @@ Differences from Excel:
 - PivotTables have no calculated fields.
 - Trimmed references such as `A1:.A100` are not read.
 - VBA macros and Office Scripts do not run.
+- Work is limited so that one formula cannot freeze the page: an array holds up to 5 million cells, and a formula that calls a `LAMBDA` more than 10 million times returns `#NUM!`.
+- `REGEXTEST`, `REGEXEXTRACT` and `REGEXREPLACE` use JavaScript syntax. Patterns that could take exponential time run on a slower matcher whose time stays in proportion to the text.
 
 ## Fields and views
 
@@ -78,7 +88,7 @@ Measured in this repository on a cloud container, so treat them as rough:
 | Recalculate 100,000 formulas after one edit | 0.1 s |
 | Load and calculate 100,000 formulas | 1.5 s |
 | Read or write an `.xlsx` with 1,000,000 cells | 1 to 2 s each |
-| Added to a Next.js page | about 380 kB, compressed |
+| Added to a Next.js page | about 400 kB with gzip, 330 kB with Brotli |
 
 ## Keyboard
 
@@ -90,6 +100,7 @@ On a Mac, Cmd works in place of Ctrl. Press the shortcut list button in the File
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste |
 | Ctrl+Shift+V, Ctrl+Alt+V | Paste values, paste special |
 | F2, Alt+Enter, Ctrl+Enter | Edit, line break, fill the selection |
+| Enter after copying | Paste and end copy mode |
 | Ctrl+D, Ctrl+R, Ctrl+E | Fill down, fill right, flash fill |
 | Ctrl+;, Ctrl+Shift+:, Ctrl+' | Date, time, formula from above |
 | F4 | Repeat; while editing, cycle `$` |
