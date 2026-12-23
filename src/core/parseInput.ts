@@ -6,7 +6,9 @@ import type { Scalar } from './formula/values.js';
 export interface ParsedInput { v: Scalar; /** Number format implied by how the value was typed. */ nf?: string; /** Entered with a leading apostrophe. */ text?: boolean }
 
 const fullYear = (y: string) => (y.length <= 2 ? (+y < 30 ? 2000 + +y : 1900 + +y) : +y);
-const CUR = '[$€£¥₹₩₽₺₫₴₪฿]';
+const CUR = '[$€£¥￥₹₩₽₺₫₴₪฿]', symbols = new Map<string, string>();
+/** Pattern for the common symbols and the locale's own, such as `R$`, `Kč` or `CHF`. */
+const money = (L: Locale) => { let p = symbols.get(L.currency); if (p === undefined) symbols.set(L.currency, (p = (L.currency.length > 1 ? L.currency.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '|' : '') + CUR)); return p; };
 
 function month(name: string, L: Locale): number {
   const n = name.toLowerCase().replace(/\.$/, '');
@@ -27,6 +29,10 @@ function parseDate(s: string, L: Locale): ParsedInput | null {
   const thisYear = new Date().getFullYear();
   const ok = (v: number | null, nf: string): ParsedInput | null => (v === null ? null : { v, nf });
   const short = L.dateOrder === 'mdy' ? 'm/d/yyyy' : L.dateOrder === 'dmy' ? `dd${L.dateSep}mm${L.dateSep}yyyy` : `yyyy${L.dateSep}mm${L.dateSep}dd`;
+  if (L.dateSep[0] === '.' && /^\d{1,4}\.\s?\d{1,2}\.(?:\s?\d{1,4}\.?)?$/.test(s)) { // written with spaces or a closing dot, or without the year
+    const p = s.split(/[.\s]+/).filter(Boolean).map(Number); if (p.length === 2) return L.dateOrder === 'dmy' ? ok(mk(thisYear, p[1], p[0]), 'd-mmm') : L.dateOrder === 'ymd' && p[0] < 13 ? ok(mk(thisYear, p[0], p[1]), 'd-mmm') : null;
+    s = p.join('.');
+  }
   if ((m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(s))) return ok(mk(+m[1], +m[2], +m[3]), s.includes('-') ? 'yyyy-mm-dd' : short);
   if ((m = /^(\d{1,2})([-/.])(\d{1,2})\2(\d{4}|\d{2})$/.exec(s))) {
     if (m[2] === '.' && L.dateSep !== '.' && L.decimal === '.') return null;
@@ -72,17 +78,18 @@ function toNumber(s: string): number {
   return +s.replace(/^[^eE]*/, (m) => m.replace(/\d/g, (d) => { if (lead && d === '0') return d; lead = false; return ++n > 15 ? '0' : d; }));
 }
 function parseNumberLike(s: string, L: Locale): ParsedInput | null {
+  const sign = (x: string) => (x.toLowerCase() === L.currency.toLowerCase() ? L.currency : x === '￥' ? '¥' : x), show = (x: string) => (x.length > 1 ? `"${x}${curAfter ? '' : ' '}"` : x);
   let t = s, neg = false, pct = false, cur = '', curAfter = false;
   let m = /^\((.+)\)$/.exec(t);
   if (m) { neg = true; t = m[1].trim(); if (/^[-+]/.test(t)) return null; }
   if ((m = /^([-+])\s*/.exec(t))) { if (m[1] === '-') neg = !neg; t = t.slice(m[0].length); }
-  if ((m = new RegExp(`^(${CUR})\\s*`).exec(t))) { cur = m[1]; t = t.slice(m[0].length); if ((m = /^([-+])/.exec(t))) { if (m[1] === '-') neg = !neg; t = t.slice(1); } }
-  else if ((m = new RegExp(`\\s*(${CUR})$`).exec(t))) { cur = m[1]; curAfter = true; t = t.slice(0, -m[0].length); }
+  if ((m = new RegExp(`^(${money(L)})\\s*`, 'i').exec(t))) { cur = sign(m[1]); t = t.slice(m[0].length); if ((m = /^([-+])/.exec(t))) { if (m[1] === '-') neg = !neg; t = t.slice(1); } }
+  else if ((m = new RegExp(`\\s*(${money(L)})$`, 'i').exec(t))) { cur = sign(m[1]); curAfter = true; t = t.slice(0, -m[0].length); }
   if (t.endsWith('%')) { pct = true; t = t.slice(0, -1).trimEnd(); } else if (t.startsWith('%')) { pct = true; t = t.slice(1).trimStart(); }
   const g = L.group === '\u202f' || L.group === '\u00a0' ? '[\u202f\u00a0 ]' : L.group === '.' ? '\\.' : L.group === "'" || L.group === '’' ? "['’]" : ',';
   const d = L.decimal === '.' ? '\\.' : L.decimal;
   let grouped = false, body = t;
-  if (new RegExp(`^\\d{1,3}(?:${g}\\d{3})+(?:${d}\\d*)?$`).test(t)) { grouped = true; body = t.replace(new RegExp(g, 'g'), ''); }
+  if (new RegExp(`^\\d{1,3}(?:${g}\\d{3})+(?:${d}\\d*)?$`).test(t) || (/^(en|hi|bn|gu|kn|ml|mr|pa|ta|te)-IN$/.test(L.id) && /^\d{1,2}(?:,\d\d)*,\d{3}(?:\.\d*)?$/.test(t))) { grouped = true; body = t.replace(new RegExp(g, 'g'), ''); }
   if (L.decimal !== '.') { if (body.includes('.') ) return null; body = body.replace(L.decimal, '.'); }
   if (/^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(body)) {
     let v = toNumber(body);
@@ -90,7 +97,7 @@ function parseNumberLike(s: string, L: Locale): ParsedInput | null {
     if (neg) v = -v;
     const dec = body.includes('.') && !/\.$/.test(body) && !/e/i.test(body);
     if (pct) return { v: +(v / 100).toPrecision(15), nf: dec ? '0.00%' : '0%' };
-    if (cur) { const n = dec ? '#,##0.00' : '#,##0'; if (neg && cur === '$' && !curAfter) return { v, nf: `$${n}_);[Red]($${n})` }; return { v, nf: curAfter ? `${n} ${cur}` : `${cur === '$' ? '$' : cur}${n}` }; }
+    if (cur) { const n = dec ? '#,##0.00' : '#,##0'; if (neg && cur === '$' && !curAfter) return { v, nf: `$${n}_);[Red]($${n})` }; return { v, nf: curAfter ? `${n} ${show(cur)}` : `${show(cur)}${n}` }; }
     if (/e/i.test(body)) return { v, nf: '0.00E+00' };
     return grouped ? { v, nf: dec ? '#,##0.00' : '#,##0' } : { v };
   }

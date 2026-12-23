@@ -1,13 +1,13 @@
-import { contains, inRange, type Range } from './address.js';
+import { contains, inRange, intersect, intersects, type Range } from './address.js';
 import { daysInMonth, serialToParts, ymdToSerial } from './dates.js';
 import { cellFormat, displayText } from './display.js';
-import { computedCells, computedError, covered, dropPivots, EditError, refuseParts, setValue } from './edit.js';
+import { computedCells, computedError, covered, dropPivots, EditError, refuseParts, setValue, withoutRules } from './edit.js';
 import type { Scalar } from './formula/values.js';
 import type { Cell, TableColumn } from './model.js';
 import { formatKind, isDateFormat } from './numfmt.js';
 import type { Sheet } from './sheet.js';
 import { LISTS } from './sortfilter.js';
-import { afterTableEdit } from './tables.js';
+import { afterTableEdit, followKeys } from './tables.js';
 
 export type FillMode = 'auto' | 'copy' | 'series' | 'formats' | 'values' | 'days' | 'weekdays' | 'months' | 'years' | 'growth';
 
@@ -76,7 +76,7 @@ export function autoFill(s: Sheet, src: Range, dst: Range, mode: FillMode = 'aut
   if (mode !== 'formats') refuseParts(s, [vert ? (back ? { ...dst, r2: src.r1 - 1 } : { ...dst, r1: src.r2 + 1 }) : back ? { ...dst, c2: src.c1 - 1 } : { ...dst, c1: src.c2 + 1 }], true);
   const cross = vert ? src.c2 - src.c1 + 1 : src.r2 - src.r1 + 1;
   const pos = (line: number, i: number): [number, number] => (vert ? [src.r1 + i, src.c1 + line] : [src.r1 + line, src.c1 + i]);
-  s.wb.transact('AutoFill', () => {
+  s.wb.transact('AutoFill', () => followKeys(s, dst, () => {
     const fixed = mode === 'formats' ? null : computedCells(s, dst); let kept: TableColumn | null = null, wrote = false;
     const skipHidden = vert && [...s.rowInfo].some(([r, d]) => d.filtered && r >= dst.r1 && r <= dst.r2);
     const repeats = s.meta.merges.some((m) => contains(src, m)), hid = (r: number, c: number) => !repeats && mode !== 'formats' && covered(s, r, c);
@@ -107,11 +107,11 @@ export function autoFill(s: Sheet, src: Range, dst: Range, mode: FillMode = 'aut
         const st = mode === 'values' ? s.styleId(r, c) : x ? x.s : s.styleId(...pos(line, si));
         if (mode === 'formats') { const o = s.cell(r, c); s.wb.putCell(s, r, c, { v: o?.p ? null : o?.v ?? null, f: o?.f, s: st, x: o?.x }); continue; }
         if (x?.f?.cse && !contains(dst, { r1: r, c1: c, r2: r + x.f.cse.rows - 1, c2: c + x.f.cse.cols - 1 })) throw new EditError('There is no room for the whole array. Fill a multiple of its size.');
-        if (x?.f) { s.wb.putCell(s, r, c, { v: null, f: x.f, s: st }); continue; }
+        if (x?.f) { { const rid = s.cell(r, c)?.x?.rid; s.wb.putCell(s, r, c, { v: null, f: x.f, s: st, ...(rid ? { x: { rid } } : {}) }); } continue; }
         const v = q.g ? q.g(period * q.len + (si - q.at)) : x?.v ?? null;
         const old = s.cell(r, c);
         if (v === null && !st && !old && !x?.x) continue;
-        s.wb.putCell(s, r, c, { v, s: st, x: x?.x?.files || x?.x?.checkbox || x?.x?.links ? { files: x.x.files, checkbox: x.x.checkbox, ...(x.x.links ? { links: x.x.links } : {}) } : undefined });
+        s.wb.putCell(s, r, c, { v, s: st, x: x?.x?.files || x?.x?.checkbox || x?.x?.links || old?.x?.rid ? { ...(x?.x?.files ? { files: x.x.files } : {}), ...(x?.x?.checkbox ? { checkbox: x.x.checkbox } : {}), ...(x?.x?.links ? { links: x.x.links } : {}), ...(old?.x?.rid ? { rid: old.x.rid } : {}) } : undefined });
       }
     }
     if (kept && !wrote) throw computedError(kept);
@@ -123,9 +123,29 @@ export function autoFill(s: Sheet, src: Range, dst: Range, mode: FillMode = 'aut
       const outside = s.meta.merges.filter((m) => merges.includes(m) || m.r1 > dst.r2 || m.r2 < dst.r1 || m.c1 > dst.c2 || m.c2 < dst.c1);
       s.wb.setMeta(s, 'merges', [...outside, ...add]);
     }
+    if (mode !== 'values' && !skipHidden) fillRules(s, src, dst, vert, back, n, total, mode !== 'formats');
     afterTableEdit(s, dst);
-  });
+  }));
 }
+/** Highlight rules and dropdowns are filled with their cells. */
+function fillRules(s: Sheet, src: Range, dst: Range, vert: boolean, back: boolean, n: number, total: number, dv: boolean) {
+  const zone: Range = vert ? (back ? { ...dst, r2: src.r1 - 1 } : { ...dst, r1: src.r2 + 1 }) : back ? { ...dst, c2: src.c1 - 1 } : { ...dst, c1: src.c2 + 1 };
+  for (const key of dv ? (['cf', 'dv'] as const) : (['cf'] as const)) {
+    const l = s.meta[key] as { id: string; ranges: Range[] }[]; if (!l.some((k) => k.ranges.some((g) => intersects(g, dst)))) continue;
+    const left = new Map(withoutRules(s.wb, l, [zone]).map((k) => [k.id, k])), out = l.flatMap((k) => {
+      const add: Range[] = [], own = left.get(k.id);
+      for (const g of k.ranges) {
+        const q = intersect(g, src); if (!q) continue;
+        if (vert ? q.r1 === src.r1 && q.r2 === src.r2 : q.c1 === src.c1 && q.c2 === src.c2) { add.push(vert ? { ...zone, c1: q.c1, c2: q.c2 } : { ...zone, r1: q.r1, r2: q.r2 }); continue; }
+        for (let i = 1; i <= Math.ceil(total / n) && i <= 2000; i++) { const o = (back ? -i : i) * n, p = intersect(vert ? { ...q, r1: q.r1 + o, r2: q.r2 + o } : { ...q, c1: q.c1 + o, c2: q.c2 + o }, zone); if (p) add.push(p); }
+      }
+      return own ? [add.length ? { ...own, ranges: joined([...own.ranges, ...add]) } : own] : [];
+    });
+    if (out.length !== l.length || out.some((k, i) => k !== l[i])) s.wb.setMeta(s, key, out as any);
+  }
+}
+/** Ranges that continue the first one become part of it. */
+function joined(l: Range[]): Range[] { const o = [...l]; for (let i = 1; i < o.length;) { const a = o[0], b = o[i], down = a.c1 === b.c1 && a.c2 === b.c2 && b.r1 === a.r2 + 1, side = a.r1 === b.r1 && a.r2 === b.r2 && b.c1 === a.c2 + 1; if (down || side) { o[0] = down ? { ...a, r2: b.r2 } : { ...a, c2: b.c2 }; o.splice(i, 1); i = 1; } else i++; } return o; }
 /** Ctrl+D / Ctrl+R: copy the first row/column of the selection (or the neighbour of a single row) through it. */
 export function fillDir(s: Sheet, g: Range, dir: 'down' | 'right' | 'up' | 'left') {
   const vert = dir === 'down' || dir === 'up';

@@ -1,9 +1,9 @@
-import { contains, inRange, intersects, MAX_COLS, MAX_ROWS, shiftRange, type Range } from './address.js';
+import { contains, inRange, intersects, MAX_COLS, MAX_ROWS, rangeName, shiftRange, type Range } from './address.js';
 import { displayText } from './display.js';
 import { EditError, deleteAxis, moveRange, setFormula, setValue, shiftCells } from './edit.js';
-import type { Formula } from './formula/formula.js';
+import { refRange, type Formula } from './formula/formula.js';
 import type { Scalar } from './formula/values.js';
-import { coerceField, isReadOnlyField, isTextField, linkKey, linkName, linksOf, nowSerial, relationFormula, setLinks, splitMulti, splitLinks } from './fields.js';
+import { coerceField, isReadOnlyField, isTextField, linkKey, linkName, linksOf, nowSerial, relationFormula, setLinks, splitMulti, splitLinks, targetIndex } from './fields.js';
 import type { AutoFilter, FieldOptions, FieldType, Table, TableColumn, TableView } from './model.js';
 import type { Sheet } from './sheet.js';
 import { uid, type Op, type Workbook } from './workbook.js';
@@ -33,7 +33,7 @@ export function createTable(s: Sheet, ref: Range, o: CreateTableOptions = {}): T
   s.wb.transact('Create Table', () => {
     if (s.meta.merges.some((m) => intersects(m, ref))) s.wb.setMeta(s, 'merges', s.meta.merges.filter((m) => !intersects(m, ref)));
     if (o.header === false) { shiftCells(s, { ...ref, r2: ref.r1 }, 'down'); ref = { ...ref, r2: ref.r2 + 1 }; }
-    if (ref.r2 === ref.r1) ref = { ...ref, r2: ref.r1 + 1 };
+    if (ref.r2 === ref.r1) { ref = { ...ref, r2: ref.r1 + 1 }; if (s.meta.tables.some((t) => intersects(t.ref, ref))) throw new EditError("A table can't overlap another table."); }
     const used = new Set<string>(), columns: TableColumn[] = [];
     for (let c = ref.c1; c <= ref.c2; c++) {
       const txt = displayText(s, ref.r1, c).trim();
@@ -53,16 +53,15 @@ export function removeTable(s: Sheet, id: string) {
   if (!t) return;
   s.wb.transact('Convert to Range', () => {
     // structured references become plain ones
-    s.wb.rewriteFormulas((sh, r, c, f) => {
-      if (!f.ops.some((x) => x.t === 'sref' && (x.table.toLowerCase() === t.name.toLowerCase() || (x.table === '' && sh === s && inRange(t.ref, r, c))))) return f;
-      return f.mapOps((x) => {
-        if (x.t !== 'sref' || !(x.table.toLowerCase() === t.name.toLowerCase() || x.table === '')) return x;
-        const g = s.wb.resolveStructured(x, sh, r, c);
-        if (!('sheet' in g)) return x;
-        const one = g.r1 === g.r2 && g.c1 === g.c2, row = x.items[0] === 'ThisRow';
-        return { t: 'ref', kind: one ? 'cell' : 'area', sheet: g.sheet === sh ? null : g.sheet.id, ar1: !row, ar2: !row, ac1: true, ac2: true, r1: row ? g.r1 - r : g.r1, r2: row ? g.r2 - r : g.r2, c1: g.c1, c2: g.c2 };
-      });
-    });
+    const nm = t.name.toLowerCase(), own = (sh: Sheet, r: number, c: number, cell: boolean) => cell && sh === s && inRange(t.ref, r, c);
+    mapAll(s.wb, (f, sh, r, c, cell) => f.mapOps((x) => {
+      if (x.t !== 'sref' || !(x.table.toLowerCase() === nm || (x.table === '' && own(sh, r, c, cell)))) return x;
+      const g = s.wb.resolveStructured(x, sh, r, c);
+      if (!('sheet' in g)) return x;
+      const one = g.r1 === g.r2 && g.c1 === g.c2, row = x.items[0] === 'ThisRow';
+      return { t: 'ref', kind: one ? 'cell' : 'area', sheet: cell && g.sheet === sh ? null : g.sheet.id, ar1: !row, ar2: !row, ac1: true, ac2: true, r1: row ? g.r1 - r : g.r1, r2: row ? g.r2 - r : g.r2, c1: g.c1, c2: g.c2 };
+    }), id);
+    pivotNames(s.wb, nm, `'${s.name.replace(/'/g, "''")}'!${rangeName({ ...t.ref, r2: dataRange(t).r2 })}`);
     s.wb.setMeta(s, 'tables', s.meta.tables.filter((x) => x.id !== id));
   });
 }
@@ -75,18 +74,62 @@ export function renameTable(s: Sheet, id: string, name: string) {
   s.wb.transact('Rename Table', () => {
     renameSrefs(s, t, (x) => (x.table.toLowerCase() === t.name.toLowerCase() ? { ...x, table: name } : x));
     for (const sh of s.wb.sheets) if (sh.meta.tables.some((q) => q.columns.some((c) => c.options?.table === t.name))) s.wb.setMeta(sh, 'tables', sh.meta.tables.map((q) => ({ ...q, columns: q.columns.map((c) => (c.options?.table === t.name ? { ...c, options: { ...c.options, table: name } } : c)) })));
-    updateTable(s, id, { name });
+    pivotNames(s.wb, t.name.toLowerCase(), name); updateTable(s, id, { name });
   });
 }
+type MapFormula = (f: Formula, sh: Sheet, r: number, c: number, /** Has a place on the sheet: a cell, a rule or a calculated column. */ cell: boolean) => Formula;
+/** Rewrite every formula of a workbook, also those kept as text in names, calculated columns, rules, charts, sparklines and pivots. `cells` false leaves the cells to the caller. */
+function mapAll(wb: Workbook, map: MapFormula, skip?: string, cells = true) {
+  if (cells) wb.rewriteFormulas((sh, r, c, f) => map(f, sh, r, c, true));
+  const tx = (t: string, sh: Sheet, r = 0, c = 0, cell = false): string => { const eq = t[0] === '=' ? '=' : ''; try { const f = wb.compile(t.slice(eq.length), r, c), g = map(f, sh, r, c, cell); return g === f ? t : eq + g.text({ r, c, sheetName: wb.sheetNameOf }); } catch { return t; } };
+  const put = <T>(l: T[], fn: (x: T) => T, set: (n: T[]) => void) => { const n = l.map(fn); if (n.some((x, i) => x !== l[i])) set(n); };
+  const keys = <T extends object>(o: T, ks: string[], fn: (t: string, k: string) => string): T => { let n: any = o; for (const k of ks) { const v = (o as any)[k]; if (typeof v !== 'string') continue; const w = fn(v, k); if (w !== v) n = { ...n, [k]: w }; } return n; };
+  put(wb.meta.names, (n) => keys(n, ['ref'], (t) => tx(t, wb.sheets[0])), (n) => wb.setWb('names', n));
+  for (const sh of wb.sheets) {
+    const m = sh.meta;
+    put(m.tables, (t) => { if (t.id === skip) return t; const d = dataRange(t); let ch = false; const columns = t.columns.map((q, i) => { const n = keys(q, ['formula'], (x) => tx(x, sh, d.r1, d.c1 + i, true)); if (n !== q) ch = true; return n; }); return ch ? { ...t, columns } : t; }, (n) => wb.setMeta(sh, 'tables', n));
+    for (const k of ['cf', 'dv'] as const) put(m[k] as any[], (q) => keys(q, ['f1', 'f2', 'formula'], (x) => tx(x, sh, q.ranges[0].r1, q.ranges[0].c1, true)), (n) => wb.setMeta(sh, k, n as any));
+    put(m.sparklines, (q) => keys(q, ['data'], (x) => tx(x, sh)), (n) => wb.setMeta(sh, 'sparklines', n));
+    put(m.pivots, (q) => keys(q, ['source'], (x) => tx(x, sh)), (n) => wb.setMeta(sh, 'pivots', n));
+    put(m.drawings, (d) => { if (d.kind !== 'chart') return d; const ch = keys(d.chart, ['source'], (x) => tx(x, sh)), series = ch.series.map((q) => keys(q, ['name', 'values', 'categories', 'sizes'], (x, k) => (k === 'name' && !/^=|[!:$[]/.test(x) ? x : tx(x, sh)))); return ch !== d.chart || series.some((q, i) => q !== ch.series[i]) ? { ...d, chart: { ...ch, series } } : d; }, (n) => wb.setMeta(sh, 'drawings', n));
+  }
+}
+/** Pivots that name a table as their source. */
+const pivotNames = (wb: Workbook, old: string, now: string) => { for (const sh of wb.sheets) if (sh.meta.pivots.some((p) => p.source.trim().toLowerCase() === old)) wb.setMeta(sh, 'pivots', sh.meta.pivots.map((p) => (p.source.trim().toLowerCase() === old ? { ...p, source: now } : p))); };
 function renameSrefs(s: Sheet, t: Table, fn: (x: Extract<Formula['ops'][number], { t: 'sref' }>) => Extract<Formula['ops'][number], { t: 'sref' }>) {
   const nm = t.name.toLowerCase();
-  const map = (f: Formula, sh: Sheet, r: number, c: number) => f.mapOps((x) => (x.t === 'sref' && (x.table.toLowerCase() === nm || (x.table === '' && sh === s && inRange(t.ref, r, c))) ? fn(x) : x));
-  s.wb.rewriteFormulas((sh, r, c, f) => map(f, sh, r, c));
-  const names = s.wb.meta.names.map((n) => { try { const f = s.wb.compile(n.ref, 0, 0), g = map(f, s, -1, -1); return g === f ? n : { ...n, ref: g.text({ r: 0, c: 0, sheetName: s.wb.sheetNameOf }) }; } catch { return n; } });
-  if (names.some((n, i) => n !== s.wb.meta.names[i])) s.wb.setWb('names', names);
-  const cur = getTable(s, t.id)!, d = dataRange(cur);
-  const columns = cur.columns.map((col, i) => { if (!col.formula) return col; try { const f = s.wb.compile(col.formula, d.r1, d.c1 + i), g = map(f, s, d.r1, d.c1 + i); return g === f ? col : { ...col, formula: g.text({ r: d.r1, c: d.c1 + i, sheetName: s.wb.sheetNameOf }) }; } catch { return col; } });
-  if (columns.some((c, i) => c !== cur.columns[i])) updateTable(s, t.id, { columns });
+  mapAll(s.wb, (f, sh, r, c, cell) => f.mapOps((x) => (x.t === 'sref' && (x.table.toLowerCase() === nm || (x.table === '' && cell && sh === s && inRange(t.ref, r, c))) ? fn(x) : x)));
+}
+/** After a table grew at its end: ranges that held all of a column's records hold the new ones too, in formulas, names, charts, pivots and rules. */
+export function followGrowth(s: Sheet, was: Table) {
+  const t = getTable(s, was.id); if (!t) return; const o = dataRange(was), d = dataRange(t), n = d.r2 - o.r2; if (n <= 0 || d.r1 !== o.r1) return; const wb = s.wb;
+  const all = (g: Range) => g.r2 === o.r2 && (g.r1 === o.r1 || g.r1 === was.ref.r1) && g.r1 < g.r2 && g.c1 >= o.c1 && g.c2 <= o.c2;
+  const grow: MapFormula = (f, sh, r, c) => f.mapRefs((q) => {
+    if (q.dead || q.kind !== 'area' || q.sheet2 !== undefined || (q.sheet ?? sh.id) !== s.id) return q; const g = refRange(q, r, c); if (!g || !all(g)) return q;
+    if (sh === s && r > o.r2 && r <= d.r2 && c >= g.c1 && c <= g.c2) return q; // it would count itself
+    if (sh === s && inRange(t.ref, r, c) && !(q.ar1 && q.ar2)) return q; // a running total in the last record
+    return q.r1 + (q.ar1 ? 0 : r) > q.r2 + (q.ar2 ? 0 : r) ? { ...q, r1: q.r1 + n } : { ...q, r2: q.r2 + n };
+  });
+  const cells = new Map<Sheet, Map<number, [number, number]>>(); for (let c = o.c1; c <= o.c2; c++) s.deps.query(o.r2, c, (e) => { if (all(e)) for (const q of e.nodes) { let m = cells.get(q.sheet); if (!m) cells.set(q.sheet, (m = new Map())); m.set(q.r * MAX_COLS + q.c, [q.r, q.c]); } });
+  for (const [sh, m] of cells) for (const [r, c] of m.values()) { const x = sh.cell(r, c); if (!x?.f) continue; const f = grow(x.f, sh, r, c, true); if (f !== x.f) wb.putCell(sh, r, c, { v: null, f, s: x.s, x: x.x }); }
+  mapAll(wb, grow, undefined, false);
+  for (const k of ['cf', 'dv'] as const) { const l = s.meta[k] as { ranges: Range[] }[], out = l.map((q) => { const ranges = q.ranges.map((g) => (g.r2 === o.r2 && g.r1 <= o.r1 && g.c1 >= o.c1 && g.c2 <= o.c2 && !q.ranges.some((x) => intersects(x, { ...g, r1: o.r2 + 1, r2: d.r2 })) ? { ...g, r2: d.r2 } : g)); return ranges.some((g, i) => g !== q.ranges[i]) ? { ...q, ranges } : q; }); if (out.some((q, i) => q !== l[i])) wb.setMeta(s, k, out as any); }
+}
+/** Run a change that writes over cells where they stand. Links to records whose names it changes keep pointing at the same records. */
+export function followKeys(s: Sheet, g: Range, fn: () => void) {
+  const wb = s.wb, hit = s.meta.tables.filter((t) => t.ref.c1 >= g.c1 && t.ref.c1 <= g.c2 && intersects(dataRange(t), g)).map((t) => t.name.toLowerCase());
+  const at = (n: string) => wb.tableByName(n)!, links: { sh: Sheet; col: TableColumn; t: string; r: number; c: number; v: Scalar; was: { row: number; name: string; text: string }[] }[] = [];
+  if (hit.length) { const ix = new Map<string, ReturnType<typeof targetIndex>>(); for (const sh of wb.sheets) for (const q of sh.meta.tables) q.columns.forEach((col, i) => {
+    const n = col.options?.table?.toLowerCase() ?? ''; if (col.type !== 'link' || !hit.includes(n)) return; const d = dataRange(q), c = d.c1 + i, t = at(n); if (!ix.has(n)) ix.set(n, targetIndex(t));
+    for (let r = d.r1; r <= d.r2; r++) { const v = sh.value(r, c); if (v !== null && v !== '') links.push({ sh, col, t: n, r, c, v, was: linksOf(sh, col, r, c, ix.get(n)).map((p) => ({ ...p, text: p.row < 0 ? '' : displayText(t.sheet, p.row, t.ref.c1) })) }); }
+  }); }
+  fn(); if (!links.length) return;
+  const ix = new Map(hit.map((n) => [n, targetIndex(at(n))]));
+  for (const l of links) {
+    if (l.sh.value(l.r, l.c) !== l.v) continue; const t = at(l.t), now = linksOf(l.sh, l.col, l.r, l.c, ix.get(l.t)), to = l.was.map((p) => (p.row < 0 ? '' : displayText(t.sheet, p.row, t.ref.c1)));
+    if (l.was.every((p, i) => p.row < 0 || !to[i] || (to[i] === p.text && now[i]?.row === p.row))) continue; // an emptied name is no new name
+    setLinks(l.sh, l.col, l.r, l.c, l.was.map((p, i) => (p.row >= 0 && to[i] ? linkKey(p.row, to[i]) : p.name)));
+  }
 }
 /** Rename a column, its header cell, and every structured reference to it. */
 export function renameColumn(s: Sheet, id: string, colId: string, name: string) {
@@ -121,7 +164,7 @@ export function joinTables(s: Sheet, g: Range): () => void {
     if (!t.totals && g.r1 === ref.r2 + 1 && g.c1 >= ref.c1 && g.c2 <= ref.c2 && free(t, below)) jobs.push(() => {
       let last = -1; s.each(g, (x, r) => { if ((x.v !== null || x.f) && r > last) last = r; }); const now = getTable(s, id); if (last < 0 || !now) return;
       const to = { ...now.ref, r2: Math.max(now.ref.r2, last) }; updateTable(s, id, { ref: to, filter: now.filter && { ...now.filter, ref: to } });
-      const n = getTable(s, id)!; for (let r = g.r1; r <= last; r++) extendRow(s, n, r, ref.r2);
+      const n = getTable(s, id)!; for (let r = g.r1; r <= last; r++) extendRow(s, n, r, ref.r2); followGrowth(s, now);
     }); else if (t.header && g.c1 === ref.c2 + 1 && g.r1 >= ref.r1 && g.r2 <= ref.r2 && free(t, side)) jobs.push(() => {
       const now = getTable(s, id); if (!now || empty(g) || now.ref.c2 >= g.c2) return; const from = now.ref.c2 + 1, cols = [...now.columns], heads: string[] = []; // typing headers may have added some already
       for (let c = from; c <= g.c2; c++) { const h = displayText(s, ref.r1, c).trim() || `Column${cols.length + 1}`, name = uniqueCol(h, new Set(cols.map((x) => x.name.toLowerCase()))); cols.push({ id: uid(), name }); heads.push(name); }
@@ -158,11 +201,11 @@ export function afterTableEdit(s: Sheet, g: Range, typed = false, inserted = fal
     const single = g.r1 === g.r2 && g.c1 === g.c2;
     if (typed && single && s.cell(g.r1, g.c1) && (s.value(g.r1, g.c1) !== null || s.cell(g.r1, g.c1)!.f)) {
       if (!t.totals && g.r1 === t.ref.r2 + 1 && g.c1 >= t.ref.c1 && g.c1 <= t.ref.c2 && g.r1 < MAX_ROWS && rowEmpty(s, t, g.r1, g.c1) && !s.meta.tables.some((q) => q !== t && inRange(q.ref, g.r1, g.c1))) {
-        const old = t.ref; let used = false; s.deps.query(g.r1, g.c1, (e) => { if (e.r1 >= g.r1) used = true; });
+        const old = t; let used = false; s.deps.query(g.r1, g.c1, (e) => { if (e.r1 >= g.r1) used = true; });
         if (s.wb.shared && !used && roomy(s, t, 'row', g.r1)) { const x = s.cell(g.r1, g.c1)!; s.wb.putCell(s, g.r1, g.c1, undefined); growRow(s, t.id, g.r1, 1); s.wb.putCell(s, g.r1, g.c1, { v: x.p ? null : x.v, f: x.f, s: x.s, x: x.x }); }
         else updateTable(s, t.id, { ref: { ...t.ref, r2: g.r1 }, filter: t.filter && { ...t.filter, ref: { ...t.ref, r2: g.r1 } } });
         t = getTable(s, t.id)!;
-        extendRow(s, t, g.r1, old.r2);
+        extendRow(s, t, g.r1, old.ref.r2); followGrowth(s, old);
       } else if (g.c1 === t.ref.c2 + 1 && t.header && g.r1 >= t.ref.r1 && g.r1 <= t.ref.r2 && g.c1 < MAX_COLS && colEmpty(s, t, g.c1, g.r1) && !s.meta.tables.some((q) => q !== t && inRange(q.ref, g.r1, g.c1))) {
         const hdr = g.r1 === t.ref.r1 ? displayText(s, g.r1, g.c1).trim() || `Column${t.columns.length + 1}` : `Column${t.columns.length + 1}`;
         const name = uniqueCol(hdr, new Set(t.columns.map((c) => c.name.toLowerCase())));
@@ -297,7 +340,7 @@ export function resizeTable(s: Sheet, id: string, ref: Range) {
     }
     updateTable(s, id, { ref, columns, filter: t.filter && { ...t.filter, ref } });
     const n = getTable(s, id)!;
-    for (let r = t.ref.r2 + 1; r <= dataRange(n).r2; r++) extendRow(s, n, r);
+    for (let r = t.ref.r2 + 1; r <= dataRange(n).r2; r++) extendRow(s, n, r); followGrowth(s, t);
   });
 }
 
@@ -315,7 +358,7 @@ const roomy = (s: Sheet, t: Table, axis: 'row' | 'col', i: number) => {
 export function addRecord(s: Sheet, id: string, values: Record<string, Scalar> = {}, row?: number): number {
   let at = 0;
   s.wb.transact('Add Record', () => {
-    let t = getTable(s, id)!;
+    let t = getTable(s, id)!; const was = t;
     const d = dataRange(t);
     // reuse the single blank starter row
     const blank = d.r1 === d.r2 && row === undefined && t.columns.every((c, i) => c.formula || s.value(d.r1, d.c1 + i) === null || s.value(d.r1, d.c1 + i) === false);
@@ -337,7 +380,7 @@ export function addRecord(s: Sheet, id: string, values: Record<string, Scalar> =
     }
     t = getTable(s, id)!; const given = new Set<number>();
     for (const [k, v] of Object.entries(values)) { const i = t.columns.findIndex((c) => c.name === k || c.id === k); if (i >= 0 && !isReadOnlyField(t.columns[i].type)) { setValue(s, at, t.ref.c1 + i, v); given.add(i); } }
-    extendRow(s, t, at, at - 1, given);
+    extendRow(s, t, at, at - 1, given); if (at === d.r2 + 1) followGrowth(s, was);
   });
   return at;
 }
@@ -345,6 +388,8 @@ function growRow(s: Sheet, id: string, at: number, n: number) {
   const was = getTable(s, id)!.ref; s.wb.spliceAxis(s, 'row', at, n); const t = getTable(s, id)!;
   if (t.ref.r2 - t.ref.r1 === was.r2 - was.r1) { const ref = { ...t.ref, r1: was.r1, r2: was.r2 + n }; updateTable(s, id, { ref, filter: t.filter && { ...t.filter, ref } }); }
 }
+/** Records on rows that are about to be deleted. */
+export function unlinkRows(s: Sheet, spans: [number, number][]) { for (const t of [...s.meta.tables]) { const d = dataRange(t), l: number[] = []; for (const [a, b] of spans) for (let r = Math.max(a, d.r1); r <= Math.min(b, d.r2); r++) l.push(r); if (l.length && l.length < t.ref.r2 - t.ref.r1 + 1) unlinkRecords(s, t, l); } }
 /** Take records that are about to go out of the fields that link to them. */
 function unlinkRecords(s: Sheet, t: Table, rows: number[]) {
   if (!s.wb.sheets.some((sh) => sh.meta.tables.some((q) => q.columns.some((c) => c.type === 'link' && c.options?.table === t.name)))) return;

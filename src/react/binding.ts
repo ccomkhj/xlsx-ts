@@ -7,7 +7,7 @@ import type { Scalar } from '../core/formula/values.js';
 import type { Sheet } from '../core/sheet.js';
 import { EditError } from '../core/edit.js';
 import { createTable, dataRange, updateTable } from '../core/tables.js';
-import type { Workbook } from '../core/workbook.js';
+import type { HistoryEntry, Op, Workbook } from '../core/workbook.js';
 import type { Controller } from './controller.js';
 
 export interface Column<Row extends object = any> {
@@ -18,7 +18,7 @@ export interface Column<Row extends object = any> {
 }
 export interface RowsChange<Row extends object = any> { label: string; added: Row[]; updated: Row[]; removed: Row[] }
 interface Props { rows?: readonly any[]; columns?: readonly Column[]; onRowsChange?: (rows: any[], change: RowsChange) => void | false; getRowId?: (row: any) => string | number }
-export interface RowBinding { sync(): void; home(c: Controller): void; dispose(): void }
+export interface RowBinding { sync(): void; /** Columns a copy of a record leaves empty: its id and what can't be edited. */ unique(): string[]; home(c: Controller): void; dispose(): void }
 
 const ZONE = /Z|[+-]\d\d:?\d\d$/;
 const toCell = (v: unknown, t?: FieldType): Scalar => {
@@ -45,9 +45,29 @@ export function bindRows(wb: Workbook, props: () => Props): RowBinding {
   const cellOf = (c: Column, row: any): { v: Scalar; files?: Attachment[] } => { const files = c.type === 'attachment' ? ((row[c.field] as Attachment[] | undefined) ?? []) : undefined; return { v: files ? (files.length ? files.map((f) => f.name).join(', ') : null) : toCell(row[c.field], c.type), files: files?.length ? files : undefined }; };
   /** Take over new values for the same records, cell by cell, so that history and formatting stay. False when records were added, removed or moved. */
   const update = (rows: readonly any[]): boolean => {
-    const t = table(), gid = props().getRowId; if (!t || rows.length !== order.length || (gid && rows.some((r, i) => r !== order[i] && String(gid(r)) !== String(gid(order[i]))))) return false; const pos = new Map(track.map((r, i) => [r, i])), d = dataRange(t), at = cols.map((c) => t.columns.findIndex((x) => x.id === key.get(c.field))); if (at.some((k) => k < 0) || order.some((r) => !pos.has(r))) return false;
-    const ops = wb.capture(() => rows.forEach((row, i) => { if (row === order[i]) return; const r = d.r1 + pos.get(order[i])!; cols.forEach((c, k) => { if (c.formula) return; const n = cellOf(c, row), x = t.sheet.cell(r, d.c1 + at[k]); if ((x?.v ?? null) === n.v && (n.files === x?.x?.files || JSON.stringify(n.files) === JSON.stringify(x?.x?.files)) && !x?.f) return; const e = { ...x?.x, files: n.files }; if (!n.files) delete e.files; wb.putCell(t.sheet, r, d.c1 + at[k], { v: n.v, s: x?.s ?? 0, x: Object.keys(e).length ? e : undefined }); }); }));
+    const t = table(), gid = props().getRowId; if (!t || rows.length !== order.length || (gid && rows.some((r, i) => r !== order[i] && String(gid(r)) !== String(gid(order[i])) && !numbered(rows, r, order[i])))) return false; const pos = new Map(track.map((r, i) => [r, i])), d = dataRange(t), at = cols.map((c) => t.columns.findIndex((x) => x.id === key.get(c.field))); if (at.some((k) => k < 0) || order.some((r) => !pos.has(r))) return false;
+    const put = (l: number[]) => wb.capture(() => l.forEach((i) => { const row = rows[i]; if (row === order[i]) return; const r = d.r1 + pos.get(order[i])!; cols.forEach((c, k) => { if (c.formula) return; const n = cellOf(c, row), x = t.sheet.cell(r, d.c1 + at[k]); if ((x?.v ?? null) === n.v && (n.files === x?.x?.files || JSON.stringify(n.files) === JSON.stringify(x?.x?.files)) && !x?.f) return; const e = { ...x?.x, files: n.files }; if (!n.files) delete e.files; wb.putCell(t.sheet, r, d.c1 + at[k], { v: n.v, s: x?.s ?? 0, x: Object.keys(e).length ? e : undefined }); }); }));
+    // the id a new record got from the host belongs to the step that added it: both are undone together
+    const ops: Op[] = [], rest: number[] = []; rows.forEach((r, i) => {
+      if (r === order[i]) return; const h = gid && String(gid(r)) !== String(gid(order[i])) ? born.get(order[i]) : undefined, k = h ? wb.undoStack.indexOf(h) : -1; if (!h || k < 0 || wb.undoStack.slice(k).some((x) => x.undoWith || x.ops.some((o) => o.t !== 'cells' && o.t !== 'meta' && o.t !== 'dims' && (x !== h || o.t !== 'splice')))) { rest.push(i); return; }
+      const l = put([i]); h.ops.push(...l); ops.push(...l);
+    }); if (rest.length) ops.push(...put(rest)); rows.forEach((r, i) => heir(order[i], r));
     const p = order.map((r) => pos.get(r)!); rows.forEach((r, i) => { track[p[i]] = r; }); order = [...rows]; if (ops.length) wb.announce(ops, 'Update', 'remote'); return true;
+  };
+  /** The host gave a new record its id: same place, an id nobody had, and otherwise the same record. */
+  const numbered = (rows: readonly any[], r: any, old: any) => { const gid = props().getRowId!, a = gid(old), b = String(gid(r)); return !order.some((x) => String(gid(x)) === b) && !rows.some((x) => String(gid(x)) === String(a)) && (a === null || a === undefined || (a as unknown) === '' || cols.every((c) => c.formula || String(old[c.field]) === String(a) || toCell(old[c.field], c.type) === toCell(r[c.field], c.type))); };
+  const born = new WeakMap<object, HistoryEntry>(), heir = (old: any, now: any) => { const h = old && typeof old === 'object' ? born.get(old) : undefined; if (h && now !== old) born.set(now, h); };
+  /** The same records in another order, such as a list the host keeps sorted: they change places as in a sort, and earlier steps follow them. */
+  const reorder = (rows: readonly any[]): boolean => {
+    const t = table(), gid = props().getRowId, s = t?.sheet; if (!t || !s || rows.length !== order.length || rows.length < 2 || track.length !== order.length || track.some((r) => r === undefined)) return false;
+    const d = dataRange(t), ix = new Map<unknown, number>(track.map((r, i) => [gid ? String(gid(r)) : r, i])), from = rows.map((r) => ix.get(gid ? String(gid(r)) : r) ?? -1); if (d.r2 - d.r1 + 1 !== rows.length || new Set(from).size !== rows.length || from.includes(-1) || from.every((v, i) => v === i) || s.meta.merges.some((m) => m.r1 <= d.r2 && m.r2 >= d.r1)) return false;
+    const to: number[] = []; from.forEach((v, i) => { to[v] = i; });
+    const ops = wb.capture(() => { const was = from.map((v) => Array.from({ length: d.c2 - d.c1 + 1 }, (_, k) => s.cell(d.r1 + v, d.c1 + k))); was.forEach((l, i) => { if (from[i] !== i) l.forEach((x, k) => { const o = s.cell(d.r1 + i, d.c1 + k); if (x || o) wb.putCell(s, d.r1 + i, d.c1 + k, x && { v: x.f ? null : x.v, f: x.f, s: x.s, x: x.x }); }); }); });
+    for (const l of [wb.undoStack, wb.redoStack]) for (let i = l.length - 1; i >= 0; i--) {
+      const h = l[i]; if (h.undoWith || h.redoWith || h.ops.some((o) => o.t === 'meta' ? o.sheet === s.id && (/^(cf|dv|merges|filter|sparklines|pivots)$/.test(o.k) || (o.k === 'tables' && JSON.stringify(o.a?.map((x: Table) => x.ref)) !== JSON.stringify(o.b?.map((x: Table) => x.ref)))) : o.t !== 'cells' && !(o.t === 'dims' && o.axis === 'col'))) { l.splice(0, i + 1); break; } // rows came or went here: older steps no longer fit
+      h.ops = h.ops.map((o) => (o.t !== 'cells' || o.sheet !== s.id ? o : { ...o, ch: o.ch.map((x) => (x[0] >= d.r1 && x[0] <= d.r2 && x[1] >= d.c1 && x[1] <= d.c2 ? [d.r1 + to[x[0] - d.r1], x[1], x[2], x[3]] : x)) }));
+    }
+    track = from.map((v) => track[v]); order = [...track]; wb.announce(ops, 'Update', 'remote'); return update(rows);
   };
   const lineOf = (c: Column, row: any, r: number, col: number, was?: Cell) => { const nf = c.format, s = was?.s ?? (nf ? wb.styles.intern({ nf }) : 0); if (c.formula) return { v: null, s, f: wb.compile(c.formula.replace(/^=/, ''), r, col), x: was?.x }; const { v, files } = cellOf(c, row), x = { ...was?.x, files }; if (!files) delete x.files; return v === null && !s && !Object.keys(x).length ? undefined : { v, s, x: Object.keys(x).length ? x : undefined }; };
   /** Records were added, removed or moved: insert and delete rows, so that formats, comments, open editors and undo stay with their records. False when rebuilding is simpler. */
@@ -71,6 +91,8 @@ export function bindRows(wb: Workbook, props: () => Props): RowBinding {
     rebaseHistory(wb, l); track = next; order = track.filter((r) => r !== undefined); top = dataRange(table()!).r1; wb.announce(ops, 'Update', 'remote');
     return order.length === rows.length && update(rows);
   };
+  /** What calculated columns showed for records that came without them. It is no change by the user. */
+  const first = new WeakMap<object, Record<string, unknown>>(), prime = () => { const l = cols.filter((c) => c.formula), t = l.length ? table() : null; if (!t) return; const d = dataRange(t), at = l.map((c) => t.columns.findIndex((x) => x.id === key.get(c.field))); track.forEach((r, i) => { if (!r || typeof r !== 'object' || first.has(r)) return; let o: Record<string, unknown> | undefined; l.forEach((c, k) => { if (r[c.field] === undefined && at[k] >= 0) { const x = t.sheet.cell(d.r1 + i, d.c1 + at[k]); (o ??= {})[c.field] = fromCell(x?.v ?? null, x?.x?.files, undefined, c.type); } }); if (o) first.set(r, o); }); };
   const tableNow = () => table()!, getRef = () => tableNow().ref;
   const write = (rows: readonly any[]) => {
     const was = new Map<unknown, (Cell | undefined)[]>(), gid = props().getRowId, idOf = (r: any) => (gid ? String(gid(r)) : r); { const t = table(); if (t) { const d = dataRange(t); track.forEach((r, i) => { if (r !== undefined) was.set(idOf(r), cols.map((c) => { const k = t.columns.findIndex((x) => x.id === key.get(c.field)); return k < 0 ? undefined : t.sheet.cell(d.r1 + i, d.c1 + k); })); }); } }
@@ -88,6 +110,7 @@ export function bindRows(wb: Workbook, props: () => Props): RowBinding {
       if (old) { const v = sheet.meta.tables.find((x) => x.id === id)!; updateTable(sheet, id, { views: old.views, style: old.style, name: old.name }); } if (!sheet.meta.freeze.r) wb.setMeta(sheet, 'freeze', { r: 1, c: 0 });
     }); wb.undoStack.length = 0; wb.redoStack.length = 0; order = [...rows]; track = [...rows]; top = 1; gone.length = 0; wb.recalc();
   };
+  const refused: (() => void)[] = []; // several edits at once are taken back from the last to the first
   const names = (l: readonly Column[]) => { const seen = new Set<string>(); return l.map((c) => { let n = c.header ?? c.field; for (let i = 2; seen.has(n.toLowerCase()); i++) n = `${c.header ?? c.field} ${i}`; seen.add(n.toLowerCase()); return n; }); };
   const off = wb.on('change', (e) => {
     if (busy || e.source === 'load') return; const p = props(), t = table(); if (!t) return; const d = dataRange(t), was = track.slice(), changed = new Set<number>(); let rows = new Set<number>(), moved = false;
@@ -112,15 +135,16 @@ export function bindRows(wb: Workbook, props: () => Props): RowBinding {
     const ids = gid ? new Map(before.map((r) => [String(gid(r)), r])) : null, next: any[] = [], added: any[] = [], updated: any[] = [], kept = new Set<any>(), taken = new Set(base.filter((x) => x !== undefined)); track = [];
     for (let i = 0; i < n; i++) {
       let b = base[i]; if (b !== undefined && !moved && !changed.has(i) && !cols.some((c) => c.formula)) { next.push(b); kept.add(b); track.push(b); continue; }
-      if (b === undefined) { if (blank(d.r1 + i)) { track.push(undefined); continue; } const now = readRow(t, d.r1 + i, undefined), k = gid?.(now), o = k === undefined || k === null ? undefined : ids?.get(String(k)); if (o && !taken.has(o)) { b = o; taken.add(o); } else { added.push(now); next.push(now); track.push(now); continue; } }
-      const fin = readRow(t, d.r1 + i, b), same = Object.keys(fin).every((k) => fin[k] === b[k] || (Array.isArray(fin[k]) && JSON.stringify(fin[k]) === JSON.stringify(b[k]))), row = same ? b : fin; kept.add(b); if (!had.has(b)) added.push(row); else if (!same) updated.push(row); track.push(row); next.push(row);
+      if (b !== undefined && n === 1 && blank(d.r1 + i) && /^Delete (Rows|Records?)$/.test(e.label)) { track.push(undefined); continue; } // the last record: its empty row stays
+      if (b === undefined) { if (blank(d.r1 + i)) { track.push(undefined); continue; } const now = readRow(t, d.r1 + i, undefined), k = gid?.(now), o = k === undefined || k === null ? undefined : ids?.get(String(k)); if (o && !taken.has(o)) { b = o; taken.add(o); } else { added.push(now); if (e.source === 'user') { const h = wb.undoStack[wb.undoStack.length - 1]; if (h) born.set(now, h); } next.push(now); track.push(now); continue; } }
+      const fin = readRow(t, d.r1 + i, b), own = first.get(b), same = Object.keys(fin).every((k) => fin[k] === b[k] || (own !== undefined && k in own && own[k] === fin[k]) || (Array.isArray(fin[k]) && JSON.stringify(fin[k]) === JSON.stringify(b[k]))), row = same ? b : fin; heir(b, row); kept.add(b); if (!had.has(b)) added.push(row); else if (!same) updated.push(row); track.push(row); next.push(row);
     }
     const removed = before.filter((r) => !kept.has(r)); if (!added.length && !updated.length && !removed.length && next.length === before.length && next.every((r, i) => r === before[i])) return;
     if (removed.length) { gone.push(removed.map((rec) => ({ sig: sigRec(rec), rec }))); if (gone.length > 200) gone.shift(); }
     order = next; emitted = next; const entry = wb.undoStack[wb.undoStack.length - 1];
-    if ((p.onRowsChange?.(next, { label: e.label, added, updated, removed }) as unknown) === false) queueMicrotask(() => { // refused: put the records back
-      if (order !== next) return; busy = true; try { if (e.source === 'user' && wb.undoStack[wb.undoStack.length - 1] === entry) { wb.undo(); wb.redoStack.pop(); top = dataRange(table()!).r1; order = before; track = was; } else if (!update(before) && !splice(before)) write(before); emitted = props().rows ?? before; } finally { busy = false; }
-    });
+    if ((p.onRowsChange?.(next, { label: e.label, added, updated, removed }) as unknown) === false) { refused.push(() => { // put the records back
+      if (order !== next) return; busy = true; try { if (e.source === 'user' && wb.undoStack[wb.undoStack.length - 1] === entry) { wb.undo(); wb.redoStack.pop(); top = dataRange(table()!).r1; order = before; track = was; } else if (!update(before) && !reorder(before) && !splice(before)) write(before); emitted = props().rows ?? before; } finally { busy = false; }
+    }); if (refused.length === 1) queueMicrotask(() => { for (const f of refused.splice(0).reverse()) f(); }); }
   });
   /** Read-only columns and `validate`: values may move with their record, but not change. */
   const check = (ops: readonly any[]) => {
@@ -142,8 +166,8 @@ export function bindRows(wb: Workbook, props: () => Props): RowBinding {
     sync() {
       const p = props(); if (!p.rows && !p.columns) return; const rows = p.rows ?? [], c = p.columns ?? guess(rows), k = JSON.stringify(c.map((x) => ({ ...x, validate: undefined })));
       const same = k === sig; cols = c; sig = k; if (same && rows === emitted) return;
-      emitted = rows; if (same && (rows === order || (rows.length === order.length && rows.every((r, i) => r === order[i])))) return; busy = true; try { if (!same || !(update(rows) || splice(rows))) write(rows); } finally { busy = false; }
-    }, home(c) { c.sheet = sheet; c.ui = { ...c.ui, tab: 'Home' }; }, dispose() { off(); wb.checks.delete(check); },
+      emitted = rows; if (same && (rows === order || (rows.length === order.length && rows.every((r, i) => r === order[i])))) return; busy = true; try { if (!same || !(update(rows) || reorder(rows) || splice(rows))) write(rows); wb.recalc(); prime(); } finally { busy = false; }
+    }, unique() { const gid = props().getRowId, r = track.find((x) => x !== undefined), id = gid && r !== undefined ? String(gid(r)) : null; const own = id === null ? [] : cols.filter((c) => String(r[c.field]) === id && track.every((x) => x === undefined || String(gid!(x)) === String(x[c.field]))), one = own.find((c) => /id$/i.test(c.field)) ?? own[0]; return cols.filter((c) => c.readOnly || c === one).map((c) => key.get(c.field)!); }, home(c) { c.uniqueColumns = () => api.unique(); c.sheet = sheet; c.ui = { ...c.ui, tab: 'Home' }; }, dispose() { off(); wb.checks.delete(check); },
   }; api.sync(); return api;
 }
 /** Columns from the keys of the first records. */

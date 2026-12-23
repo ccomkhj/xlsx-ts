@@ -251,4 +251,5 @@ export function rebaseHistory(wb: Workbook, l: Splice[]) {
     steps.set(h, { ops: h.ops, len: h.ops.length, c }); const run = () => applyChange(wb, c); if (undo) h.undoWith = run; else h.redoWith = run; return k;
   };
   let k = l; for (const h of wb.undoStack.slice().reverse()) k = step(h, true, k); k = l; for (const h of wb.redoStack.slice().reverse()) k = step(h, false, k);
+  const some = (h: HistoryEntry) => { const c = steps.get(h)?.c; return !c || c.steps.length > 0 || c.cells.some(([, l]) => l.length > 0) || !!c.del?.length; }; for (const l of [wb.undoStack, wb.redoStack]) if (!l.every(some)) { const left = l.filter(some); l.length = 0; l.push(...left); } // steps with nothing left to take back
 }

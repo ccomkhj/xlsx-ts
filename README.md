@@ -232,6 +232,7 @@ new WebSocketServer({ port: 4000 }).on('connection', async (ws, req) => {
 | `readOnly`, `user`, `users` | Permissions and people |
 | `extendLists` | Whether new entries under a list continue its format, formulas and total; on by default |
 | `nonce` | For a Content Security Policy without `'unsafe-inline'` styles; a `<meta property="csp-nonce">` tag works too |
+| `locale` | Number and date entry and display, such as `de-DE` or `pt-BR` |
 | `theme` (`light`, `dark`, `auto`), `accent` | Look |
 | `chrome` (`full`, `compact`, `minimal`), `ribbon`, `formulaBar`, `sheetTabs`, `statusBar` | How much of the interface to show |
 | `toolbarLeft`, `toolbarRight`, `menuItems` | Add your own controls and menu entries |

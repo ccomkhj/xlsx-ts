@@ -66,6 +66,7 @@ export class Controller {
   sheet: Sheet;
   sel: Selection = { ranges: [cellRange(0, 0)], active: { r: 0, c: 0 }, anchor: { r: 0, c: 0 } };
   edit: EditState | null = null;
+  /** Columns that a copied record leaves empty, for bound rows. */ uniqueColumns?: () => string[];
   clip: Clip | null = null;
   dialog: DialogState | null = null;
   panel: PanelState = null;

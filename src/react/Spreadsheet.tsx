@@ -5,6 +5,7 @@ import { sheetToCsv, type SheetCsvOptions } from '../core/io/csv.js';
 import type { Collab } from '../core/collab.js';
 import { fromJSON, toJSON, type WorkbookJSON } from '../core/io/json.js';
 import { readXlsx } from '../core/io/xlsxRead.js';
+import { getLocale } from '../core/locale.js';
 import { writeXlsx } from '../core/io/xlsxWrite.js';
 import type { Attachment, Table, UserInfo } from '../core/model.js';
 import { setInput } from '../core/edit.js';
@@ -53,6 +54,7 @@ export interface SpreadsheetProps<Row extends object = any> {
   onButton?: ControllerOptions['onButton']; onError?: (message: string) => void;
   /** Name written on comments and created-by fields, and people offered by user fields. */
   user?: string; users?: UserInfo[];
+  /** How numbers and dates are typed and shown, e.g. `de-DE`. Without it, the workbook's own setting is used (English for new and opened files). */ locale?: string;
   readOnly?: boolean; theme?: 'light' | 'dark' | 'auto'; /** Accent colour as #rrggbb. */ accent?: string;
   /** `full` shows everything, `compact` drops the ribbon, `minimal` shows the grid alone. */
   chrome?: 'full' | 'compact' | 'minimal'; ribbon?: boolean; formulaBar?: boolean; sheetTabs?: boolean; statusBar?: boolean;
@@ -101,7 +103,7 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
       onButton: (e) => P().onButton?.(e), onError: (m) => P().onError?.(m), get onSave() { return P().onSave ? () => P().onSave!(wb) : undefined; },
       onOpen: (w, name) => { opened.current = name.replace(/\.\w+$/, ''); P().onOpen?.(w, name); if (P().collab) importWorkbook(wb, w); else if (!P().workbook) setOwn(w); },
     };
-    if (props.user) wb.user = props.user;
+    if (props.user) wb.user = props.user; if (P().locale && P().locale !== wb.locale.id) { wb.locale = getLocale(P().locale!); wb.recalc(true); }
     if ((P().rows || P().columns) && !own) binding.current = bindRows(wb, () => live.current as any);
     const c = new Controller(wb, opts); c.fileName = P().fileName ?? opened.current; const act = wb.meta.active !== undefined && wb.sheetById(wb.meta.active); if (act && !act.meta.hidden) c.sheet = act; if (binding.current) binding.current.home(c);
     let last = c.sel, sheet = c.sheet; const offs = [wb.on('change', (e) => { if (e.ops.length || e.source !== 'load') P().onChange?.({ ...e, workbook: wb }); }), c.subscribe(() => { if (c.sel !== last || c.sheet !== sheet) { last = c.sel; sheet = c.sheet; P().onSelectionChange?.({ sheet: c.sheet.name, ranges: c.sel.ranges, active: { row: c.sel.active.r, column: c.sel.active.c } }); } })];
@@ -109,6 +111,7 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
   }, [props.workbook, props.collab, own, !!(props.rows || props.columns)]);
   useEffect(() => { const el = document.createElement('div'); const host = root.current!.getRootNode(); (host instanceof ShadowRoot ? host : document.body).appendChild(el); setPortal(el); return () => el.remove(); }, []);
   useLayoutEffect(() => { if (portal) { portal.className = cx('xts-root xts-portal', dark && 'xts-dark'); portal.style.setProperty('--xa', accent); } }, [portal, dark, accent]);
+  useEffect(() => { const w = ctl?.wb; if (w && props.locale && w.locale.id !== props.locale) { w.locale = getLocale(props.locale); w.recalc(true); ctl.notify(); } }, [props.locale, ctl]);
   useEffect(() => { binding.current?.sync(); }, [props.rows, props.columns, ctl]);
   useEffect(() => { if (ctl && !props.collab) { ctl.cursors = props.cursors ?? []; ctl.notify(); } }, [ctl, props.cursors, props.collab, props.readOnly]);
   useEffect(() => {

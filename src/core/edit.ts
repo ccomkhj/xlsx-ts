@@ -10,7 +10,7 @@ import type { Border, Style, StylePatch } from './style.js';
 import type { CalcNode } from './graph.js';
 import { CellError } from './errors.js';
 import { removePivot } from './pivot.js';
-import { afterTableEdit, dataRange, renameRecordKey } from './tables.js';
+import { afterTableEdit, dataRange, followKeys, renameRecordKey, unlinkRows } from './tables.js';
 import { coerceField, isReadOnlyField, isTextField } from './fields.js';
 import { uid, type Workbook } from './workbook.js';
 
@@ -192,8 +192,8 @@ export function fillInput(s: Sheet, ranges: Range[], active: { r: number; c: num
     let f: Formula | null = null;
     if (text.length > 1 && text[0] === '=') f = s.wb.compile(text.slice(1), active.r, active.c);
     for (const g0 of ranges) {
-      const g = clipToUsed(s, g0);
-      for (let r = g.r1; r <= g.r2; r++) { if (s.isRowHidden(r) && g.r1 !== g.r2) continue; for (let c = g.c1; c <= g.c2; c++) if (covered(s, r, c)) continue; else if (f && !isTextField(fieldAt(s, r, c)?.type)) setFormula(s, r, c, f, cellFormat(s, r, c) ? undefined : inferFormat(s, f, r, c)); else writeInput(s, r, c, text); }
+      const g = clipToUsed(s, g0); followKeys(s, g, () => {
+      for (let r = g.r1; r <= g.r2; r++) { if (s.isRowHidden(r) && g.r1 !== g.r2) continue; for (let c = g.c1; c <= g.c2; c++) if (covered(s, r, c)) continue; else if (f && !isTextField(fieldAt(s, r, c)?.type)) setFormula(s, r, c, f, cellFormat(s, r, c) ? undefined : inferFormat(s, f, r, c)); else writeInput(s, r, c, text); } });
       afterTableEdit(s, g);
     }
   });
@@ -401,6 +401,7 @@ export function insertAxis(s: Sheet, axis: Axis, at: number, n: number) {
 }
 export function deleteAxis(s: Sheet, axis: Axis, spans: [number, number][]) {
   splits(s, axis, mergeSpans(spans)); s.wb.transact(axis === 'row' ? 'Delete Rows' : 'Delete Columns', () => {
+    if (axis === 'row') unlinkRows(s, spans);
     const sorted = mergeSpans(spans).reverse(); dropPivots(s, sorted.map(([a, b]) => (axis === 'row' ? { r1: a, r2: b, c1: 0, c2: MAX_COLS - 1 } : { r1: 0, r2: MAX_ROWS - 1, c1: a, c2: b })));
     for (const [a, b] of sorted) s.wb.spliceAxis(s, axis, a, -(b - a + 1));
   });

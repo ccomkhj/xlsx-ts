@@ -13,7 +13,7 @@ import type { Cell, DefinedName, DimInfo, SheetMeta, Table, WorkbookMeta } from 
 import { useLocale } from './parseInput.js';
 import { Sheet } from './sheet.js';
 import { settleFilters } from './sortfilter.js';
-import { settleHeaders } from './tables.js';
+import { followKeys, settleHeaders } from './tables.js';
 import { StyleTable } from './style.js';
 
 export type CellChange = [r: number, c: number, old: Cell | undefined, now: Cell | undefined];
@@ -41,6 +41,11 @@ export interface HistoryEntry { label: string; ops: Op[]; /** Opaque UI state (s
 type Events = { change: ChangeEvent; calc: { cells: number } };
 
 /** A spreadsheet document: sheets, formulas, calculation, undo history. No DOM dependencies. */
+/** A cell that is there only because an array spilled into it, without a format or note of its own. */
+const idle = (s: Sheet, x: Cell, r: number, c: number) => !x.x && (x.made !== undefined ? x.s === x.made : !x.s && !s.rowInfo.get(r)?.s && !s.colInfo.get(c)?.s);
+const named = new WeakMap<object, boolean>();
+/** Whether a formula uses defined names, also those it calls as functions. */
+const usesNames = (f: Formula): boolean => { let v = named.get(f); if (v === undefined) named.set(f, (v = f.ops.some((o) => o.t === 'name') || calledNames(f).length > 0)); return v; };
 export class Workbook {
   sheets: Sheet[] = [];
   styles = new StyleTable();
@@ -374,7 +379,7 @@ export class Workbook {
         if (!i && !j) continue;
         const v = clean(m[i][j] ?? null);
         let x = row[c + j];
-        if (!x) x = row[c + j] = { v: null, s: sheet.rowInfo.get(r + i)?.s ?? sheet.colInfo.get(c + j)?.s ?? 0 };
+        if (!x) { const s = sheet.rowInfo.get(r + i)?.s ?? sheet.colInfo.get(c + j)?.s ?? 0; x = row[c + j] = { v: null, s, made: s }; }
         if (x.v !== v || x.p !== n) { x.v = v; x.p = n; changed.push([r + i, c + j]); }
       }
     }
@@ -389,7 +394,7 @@ export class Workbook {
     const x = n.sheet.rows[r]?.[c];
     if (!x || x.p !== n) return false;
     x.p = undefined; x.v = null;
-    if (!x.s && !x.x) delete n.sheet.rows[r][c];
+    if (idle(n.sheet, x, r, c)) delete n.sheet.rows[r][c];
     return true;
   }
   private clearSpill(n: CalcNode) {
@@ -412,7 +417,7 @@ export class Workbook {
       const row = s.rows[r]; if (!row) continue;
       for (let c = 0; c < row.length; c++) {
         const x = row[c]; if (!x) continue;
-        if (x.p) { x.p = undefined; x.v = null; if (!x.s && !x.x) { delete row[c]; continue; } }
+        if (x.p) { x.p = undefined; x.v = null; if (idle(s, x, r, c)) { delete row[c]; continue; } }
         if (x.f) { const had = x.node?.spill || x.node?.blocked; x.node = { sheet: s, r, c, cell: x, state: CalcState.Clean, deps: [], runs: 0 }; nodes.push(x.node); if (had && !dirtyAll) (x.node as any).again = true; }
         else x.node = undefined;
       }
@@ -553,7 +558,7 @@ export class Workbook {
         if (op.k === 'defaultRowHeight' || op.k === 'defaultColWidth') s.invalidateGeometry();
         if (op.k === 'merges' && s.blocked.size) for (const n of [...s.blocked]) this.markNode(n);
         if (op.k === 'name') { this.nameIx = null; if (this.meta.names.length) this.relinkSymbolic(); } // names are read again: they may use the sheet's name
-        if (op.k === 'tables') { this.relinkSymbolic(); if (s.blocked.size) for (const n of [...s.blocked]) this.markNode(n); }
+        if (op.k === 'tables') { this.relinkTables(s, op.a ?? [], op.b ?? []); if (s.blocked.size) for (const n of [...s.blocked]) this.markNode(n); }
         return false;
       }
       case 'wb':
@@ -606,6 +611,21 @@ export class Workbook {
     if (this.txn?.structural || this.loading) return;
     for (const s of this.sheets) s.each({ r1: 0, c1: 0, r2: MAX_ROWS, c2: MAX_COLS }, (x) => { if (x.node && x.f!.symbolic) { this.unlink(x.node); this.link(x.node); this.markNode(x.node); } });
   }
+  /** Formulas with structured references, after the tables of a sheet changed. A table that only became longer or shorter leaves alone the formulas that use their own row. */
+  private relinkTables(s: Sheet, a: Table[], b: Table[]) {
+    const sig = (t: Table) => `${t.name}|${t.header}|${t.totals}|${t.ref.r1}|${t.ref.c1}|${t.ref.c2}`, len = new Map<string, { a: Range; b: Range; d1: number; d2: number }>(); let far = a.length !== b.length;
+    for (let i = 0; !far && i < a.length; i++) {
+      const x = a[i], y = b[i]; if (x === y) continue; if (x.id !== y.id || sig(x) !== sig(y) || (x.columns !== y.columns && (x.columns.length !== y.columns.length || x.columns.some((q, k) => q.name !== y.columns[k].name)))) far = true;
+      else if (x.ref.r2 !== y.ref.r2) len.set(y.name.toLowerCase(), { a: x.ref, b: y.ref, d1: y.ref.r1 + (y.header ? 1 : 0), d2: Math.min(x.ref.r2, y.ref.r2) - (y.totals ? 1 : 0) });
+    }
+    if (far) { this.relinkSymbolic(); return; } if (!len.size) return;
+    this.volatileDue = true; if (this.txn?.structural || this.loading) return; const tabs = [...len.values()];
+    for (const q of this.sheets) q.each({ r1: 0, c1: 0, r2: MAX_ROWS, c2: MAX_COLS }, (x, r, c) => {
+      const f = x.f; if (!x.node || !f!.symbolic) return;
+      const far = usesNames(f!) || f!.ops.some((o) => { if (o.t !== 'sref') return false; const t = o.table ? len.get(o.table.toLowerCase()) : q === s ? tabs.find((g) => inRange(g.a, r, c) || inRange(g.b, r, c)) : undefined; return !!t && !(o.items.length === 1 && o.items[0] === 'ThisRow' && r >= t.d1 && r <= t.d2); });
+      if (far) { this.unlink(x.node); this.link(x.node); this.markNode(x.node); }
+    });
+  }
   private splice(s: Sheet, op: Extract<Op, { t: 'splice' }>) {
     const { axis, at, n } = op, info = axis === 'row' ? s.rowInfo : s.colInfo;
     const next = new Map<number, DimInfo>();
@@ -626,7 +646,7 @@ export class Workbook {
       if (axis === 'row') data.cells = s.rows.splice(at, k);
       else for (let r = 0; r < s.rows.length; r++) { const row = s.rows[r]; if (row && row.length > at) { const cut = row.splice(at, k); if (cut.some(Boolean)) data.cells[r] = cut; } }
       // spilled values are recomputed, never restored
-      for (const row of data.cells) if (row) for (let i = 0; i < row.length; i++) { const x = row[i]; if (x?.p) { if (x.s || x.x) row[i] = { v: null, s: x.s, x: x.x }; else delete row[i]; } }
+      data.cells.forEach((row, j) => { if (row) for (let i = 0; i < row.length; i++) { const x = row[i]; if (x?.p) { if (!(axis === 'row' ? idle(s, x, at + j, i) : idle(s, x, j, at + i))) row[i] = { v: null, s: x.s, x: x.x }; else delete row[i]; } } });
       for (const [i, d] of info) if (i < at) next.set(i, d); else if (i < at + k) data.info.push([i, d]); else next.set(i - k, d);
       op.data = data;
       if (axis === 'col') { s.colCount = 0; for (const row of s.rows) if (row && row.length > s.colCount) s.colCount = row.length; }
@@ -642,7 +662,7 @@ export class Workbook {
     const old = s.cell(r, c);
     if (!old && !now) return;
     if (now?.f) { const f = now.f.mapRefs((o) => (o.dead || refRange(o, r, c) ? o : { ...o, dead: true })); if (f !== now.f) now = { ...now, f }; } // pushed off the sheet by a copy or sort: #REF! for good
-    const keep = old?.p ? (old.s || old.x ? { v: null, s: old.s, x: old.x } : undefined) : old;
+    const keep = old?.p ? (!idle(s, old, r, c) ? { v: null, s: old.s, x: old.x } : undefined) : old;
     this.push({ t: 'cells', sheet: s.id, ch: [[r, c, keep, now]] });
   }
   putDim(s: Sheet, axis: Axis, i: number, patch: Partial<DimInfo> | null) {
@@ -706,11 +726,12 @@ export class Workbook {
       return g === f && or === r && oc === c ? text : g.text({ r, c, sheetName: this.sheetNameOf });
     } catch { return text; }
   }
-  /** The formula of a calculated column after cells moved. It is written for the first data row, which may be gone, so any row that is left can stand in for it. `row`: where a row goes. */
+  /** The formula of a calculated column after cells moved. It is written for the first data row; when that is gone or lost its cells, another row stands in for it. `row`: where a row goes. */
   columnFormula(text: string, sheetId: number, d: { r1: number; r2: number; c: number }, map: (sheet: number, g: Range) => (Range & { sheet?: number }) | null, to: { r1: number; c: number; sheetId?: number }, row: (r: number) => number | null = (r) => r): string {
     try {
-      const f = this.compile(text, d.r1, d.c), lost = (g: Formula) => g.ops.filter((o) => o.t === 'ref' && o.dead).length; let best: Formula | null = null;
-      for (const r of new Set([d.r2, d.r1, (d.r1 + d.r2) >> 1, d.r2 - 1, d.r1 + 1])) { if (r < d.r1 || r > d.r2) continue; const n = row(r); if (n === null) continue; const g = this.moveRefs(f, sheetId, r, d.c, n, to.c, map, to.sheetId); if (!best || lost(g) < lost(best)) best = g; if (lost(g) <= lost(f)) break; }
+      const f = this.compile(text, d.r1, d.c), lost = (g: Formula) => g.ops.filter((o) => o.t === 'ref' && o.sheet !== -1 && !refRange(o, to.r1, to.c)).length; let best: Formula | null = null;
+      for (const r of new Set([d.r1, d.r1 + 1, (d.r1 + d.r2) >> 1, d.r2 - 1, d.r2])) { if (r < d.r1 || r > d.r2) continue; const n = row(r); if (n === null) continue; const g = this.moveRefs(f, sheetId, r, d.c, n, to.c, map, to.sheetId); if (!best || lost(g) < lost(best)) best = g; if (lost(g) <= lost(f)) break; }
+      if (best && lost(best) > lost(f)) { const g = this.moveRefs(f, sheetId, d.r1, d.c, to.r1, to.c, map, to.sheetId); if (lost(g) < lost(best)) best = g; } // rows that went further than the cells they use
       best ??= f; return best === f && to.r1 === d.r1 && to.c === d.c ? text : best.text({ r: to.r1, c: to.c, sheetName: this.sheetNameOf });
     } catch { return text; }
   }
@@ -820,12 +841,12 @@ export class Workbook {
   }
   /** Enter a block of values in one undo step. Text is taken as typed when it starts with `=`; other text stays text. */
   setRange(s: Sheet, r: number, c: number, rows: readonly (readonly (Scalar | Date | undefined)[])[]) {
-    this.transact('Set Cells', () => rows.forEach((row, i) => row.forEach((v, j) => {
+    const w = rows.reduce((m, x) => Math.max(m, x.length), 1); this.transact('Set Cells', () => followKeys(s, { r1: r, c1: c, r2: r + Math.max(1, rows.length) - 1, c2: c + w - 1 }, () => rows.forEach((row, i) => row.forEach((v, j) => {
       if (v === undefined) return; const o = s.cell(r + i, c + j), st = s.styleId(r + i, c + j);
       if (typeof v === 'string' && v.length > 1 && v[0] === '=') { this.putCell(s, r + i, c + j, { v: null, s: st, x: o?.x, f: this.compile(v.slice(1), r + i, c + j) }); return; }
       const d = v instanceof Date, n = d ? dateToSerial(v) : v; if (n === null && !st && !o?.x) { if (o) this.putCell(s, r + i, c + j, undefined); return; }
       this.putCell(s, r + i, c + j, { v: n, s: d && !this.styles.get(st).nf ? this.styles.patch(st, { nf: (n as number) % 1 ? 'm/d/yyyy h:mm' : 'm/d/yyyy' }) : st, x: o?.x });
-    })));
+    }))));
   }
   addSheet(name?: string, index = this.sheets.length): Sheet {
     const s = new Sheet(this, this.nextSheetId++, name ?? this.uniqueSheetName());

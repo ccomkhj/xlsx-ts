@@ -10,13 +10,13 @@ What the component does, compared with Excel and Airtable, and where it falls sh
 | Editing | Enter and edit modes, in-cell and formula-bar editing, point mode across sheets, function autocomplete with argument hints, matching-bracket and reference colours, autocomplete from the column, line breaks, IME input |
 | Clipboard | Copy and cut with adjusted references, multiple ranges, paste special (values, formulas, formats, widths, transpose, skip blanks, arithmetic, link), HTML and text to and from other programs, format painter, pictures |
 | Quick Analysis | Conditional formats, recommended charts, totals, running totals, tables and sparklines for the selection |
-| Fill | Numbers, dates, times, weekdays, months, text with numbers, custom lists, growth and linear series, right-drag options, double-click to fill down, flash fill |
+| Fill | Numbers, dates, times, weekdays, months, text with numbers, custom lists, growth and linear series, right-drag options, double-click to fill down, flash fill. Dropdowns and conditional formats are filled along |
 | Rows and columns | Insert, delete, hide, group, auto-fit, freeze, 1,048,576 rows by 16,384 columns |
 | Formatting | Fonts, fills, borders including diagonal, alignment, wrap, rotation, merge, cell styles, all number format codes including sections, conditions, fractions and elapsed time |
 | Conditional formatting | Cell rules, top and bottom, average, duplicates, dates, formula, colour scales, data bars, icon sets |
 | Validation | Lists, numbers, dates, text length, formula, input and error messages |
 | Data | Sort by value, colour or custom list on several levels; filters with conditions, colours, top N and search; remove duplicates; text to columns with a destination; subtotals; goal seek |
-| Tables | Banded styles, calculated columns, totals row, structured references, automatic growth |
+| Tables | Banded styles, calculated columns, totals row, structured references, automatic growth. Formulas, charts, names and rules that cover a whole column grow with it |
 | PivotTables | Rows, columns, values, filters, calculated fields, date and number grouping, show values as, drill-down. Their cells can only be changed through their fields or source |
 | Slicers | Filter tables, or one or more PivotTables, with buttons on the sheet |
 | Charts | Column, bar, line, area (plain, stacked, 100%), pie, doughnut, scatter, bubble, radar, combo, waterfall, funnel, treemap, histogram, box plot, candlestick, heatmap, gauge; trend lines, secondary axis, data labels, PNG and SVG export |

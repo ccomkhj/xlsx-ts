@@ -9,7 +9,7 @@ import type { Cell, CellExtra, CfRule, TableColumn, Validation } from './model.j
 import { parseInput } from './parseInput.js';
 import type { Sheet } from './sheet.js';
 import type { Style, StylePatch } from './style.js';
-import { afterTableEdit, joinTables } from './tables.js';
+import { afterTableEdit, followKeys, joinTables } from './tables.js';
 import { uid, type Workbook } from './workbook.js';
 
 /** One copied cell. Formulas travel as text plus their origin so they can be pasted into any workbook. */
@@ -31,12 +31,14 @@ export function copyCells(s: Sheet, rows: number[], cols: number[]): Clip {
   return { id: uid(), wb: s.wb, sheet: s, ranges: [cellRange(rows[0], cols[0])], cut: false, rows, cols, cells, merges: [], widths: cols.map((c) => s.colInfo.get(c)?.size), cf: [], dv: [] };
 }
 /** Put a copied cell into a field of a record. Full values are kept, not what the format shows, and links stay with their records. */
-export function pasteField(s: Sheet, r: number, c: number, x: ClipCell | null) {
+export function pasteField(s: Sheet, r: number, c: number, x: ClipCell | null) { followKeys(s, cellRange(r, c), () => putField(s, r, c, x)); }
+function putField(s: Sheet, r: number, c: number, x: ClipCell | null) {
   const f = fieldAt(s, r, c), ty = f?.type, v = x?.v ?? null, date = ty === 'date' || ty === 'datetime' || ty === 'duration';
   if (ty === 'attachment') return; // files are attached by the caller
   if (v === null || v instanceof CellError) { setValue(s, r, c, ty === 'checkbox' ? false : null); return; }
   if (ty === 'link') { setInput(s, r, c, String(v)); if (x!.x?.links && s.value(r, c) === v) patchExtra(s, r, c, { links: x!.x.links }); return; }
-  if (typeof v === 'number' && (!ty || date || isNumberField(ty))) { setValue(s, r, c, ty === 'date' ? Math.floor(v) : v, !ty && !s.style(r, c).nf ? x!.s?.nf : undefined); return; }
+  if (ty === 'rating' && typeof v === 'number') { const m = f?.options?.max ?? 5, n = Math.max(0, Math.min(m, Math.round(v))); setValue(s, r, c, n || null); return; }
+  if (typeof v === 'number' && (!ty || date || isNumberField(ty))) { setValue(s, r, c, ty === 'date' ? Math.floor(v) : ty === 'progress' ? Math.max(0, Math.min(1, v)) : v, !ty && !s.style(r, c).nf ? x!.s?.nf : undefined); return; }
   if (typeof v === 'string' && (!ty || isTextField(ty))) { setValue(s, r, c, v); return; }
   if (typeof v === 'boolean' && (!ty || ty === 'checkbox')) { setValue(s, r, c, v); return; }
   setInput(s, r, c, x!.t);
@@ -154,7 +156,7 @@ export function paste(s: Sheet, target: Range, clip: Clip, o: PasteOptions = {})
   if (mode !== 'widths' && mode !== 'validation' && mode !== 'comments' && mode !== 'formats') refuseParts(s, [out], true);
   const src = (i: number, j: number): ClipCell | null => (o.transpose ? clip.cells[j]?.[i] : clip.cells[i]?.[j]) ?? null;
   const origin = (i: number, j: number): [number, number] => (o.transpose ? [clip.rows[j], clip.cols[i]] : [clip.rows[i], clip.cols[j]]);
-  wb.transact('Paste', () => {
+  wb.transact('Paste', () => followKeys(s, out, () => {
     if (mode === 'widths') { for (let j = 0; j < W * reps[1]; j++) wb.putDim(s, 'col', out.c1 + j, { size: clip.widths[j % W] }); return; }
     if (mode === 'validation') { pasteRules(s, clip, out, H, W, reps, false, true); return; }
     if (mode !== 'formats' && mode !== 'comments') dropPivots(s, [out]);
@@ -198,7 +200,7 @@ export function paste(s: Sheet, target: Range, clip: Clip, o: PasteOptions = {})
         else { const num = (q: Scalar) => { if (typeof q !== 'string') return q; const p = parseInput(q, wb.locale).v; return typeof p === 'number' ? p : undefined; }, a = num(old?.v ?? null), b = num(v); if (a === undefined || b === undefined) continue; /* numbers stored as text take part, words don't */ v = binScalar(sym as BinOp, a, b); f = undefined; }
       }
       // a pasted record is a new one: it doesn't take over the identity of the copied one
-      const extra = mode === 'all' || mode === 'noBorders' ? x?.x && { ...x.x, rid: old?.x?.rid } : old?.x && { ...old.x, files: undefined, rich: undefined, links: mode === 'values' ? x?.x?.links : undefined };
+      const extra = mode === 'all' || mode === 'noBorders' ? (x?.x || old?.x?.rid) && { ...x?.x, rid: old?.x?.rid } : old?.x && { ...old.x, files: undefined, rich: undefined, links: mode === 'values' ? x?.x?.links : undefined };
       const xx = extra && Object.values(extra).some((q) => q !== undefined) ? extra : undefined;
       if (v === null && !f && !st && !xx) { if (old) wb.putCell(s, r, c, undefined); continue; }
       wb.putCell(s, r, c, { v: f ? null : v, f, s: st, x: xx });
@@ -222,7 +224,7 @@ export function paste(s: Sheet, target: Range, clip: Clip, o: PasteOptions = {})
     }
     join?.(); afterTableEdit(s, out);
     if (clip.cut && clip.wb === wb) for (const g of clip.ranges) { const list: [number, number][] = []; clip.sheet.each(g, (x, r, c) => { if (!(clip.sheet === s && inRange(out, r, c)) && !x.p) list.push([r, c]); }); for (const [r, c] of list) setValue(clip.sheet, r, c, null); }
-  });
+  }));
   return { range: out };
 }
 const EMPTY: Style = {};
@@ -247,10 +249,8 @@ function pasteRules(s: Sheet, clip: Clip, out: Range, H: number, W: number, reps
       const i = next.findIndex((n) => n.id === k.id);
       if (i >= 0) next[i] = { ...next[i], ranges: [...next[i].ranges, ...rs] };
       else {
-        // formulas are relative to the first range's corner: re-anchor them at the new position
-        const from = k.ranges[0], to = rs[0], fix = (t: any) => { if (typeof t !== 'string') return t; try { const f = s.wb.compile(t, from.r1, from.c1); return f.text({ r: from.r1 + (to.r1 - out.r1) - (Math.max(from.r1, box.r1) - box.r1) + out.r1 - box.r1, c: from.c1 + (to.c1 - out.c1) - (Math.max(from.c1, box.c1) - box.c1) + out.c1 - box.c1, sheetName: s.wb.sheetNameOf }); } catch { return t; } };
-        const c: any = { ...k, id: clip.sheet === s ? k.id : uid(), ranges: rs };
-        for (const p of ['f1', 'f2', 'formula']) if (p in c) c[p] = fix(c[p]);
+        // formulas are relative to the corner of the first range, wherever the copied part began
+        const c = placeRule(s.wb, clip.sheet === s ? k : { ...k, id: uid() }, rs);
         next.push(c);
       }
     }

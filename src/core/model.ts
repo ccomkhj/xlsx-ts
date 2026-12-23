@@ -33,6 +33,8 @@ export interface Cell {
   node?: CalcNode;
   /** Set when the value was spilled here by another cell's array formula. */
   p?: CalcNode;
+  /** Set when the cell only exists because something spilled here: the style it took from its row or column. */
+  made?: number;
 }
 export interface DimInfo {
   /** Pixels at 100% zoom. */

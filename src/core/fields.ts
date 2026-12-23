@@ -68,13 +68,14 @@ export function splitLinks(s: Sheet, col: TableColumn, v: Scalar, also?: string)
 export interface LinkPart { name: string; /** Row of the record in the linked table, or -1. */ row: number }
 /** Table a link field points to. */
 export const linkTarget = (s: Sheet, col: TableColumn) => (col.options?.table ? s.wb.tableByName(col.options.table) : undefined);
-const targetIndex = (t: NonNullable<ReturnType<typeof linkTarget>>) => {
+export type LinkIndex = { names: Map<string, number>; ids: Map<string, number> };
+export const targetIndex = (t: NonNullable<ReturnType<typeof linkTarget>>) => {
   const d = dataRange(t), names = new Map<string, number>(), ids = new Map<string, number>(); for (let r = d.r1; r <= d.r2; r++) { const n = displayText(t.sheet, r, d.c1).trim().toLowerCase(), id = t.sheet.cell(r, d.c1)?.x?.rid; if (n && !names.has(n)) names.set(n, r); if (id && !ids.has(id)) ids.set(id, r); } return { names, ids };
 };
 /** The records a link cell points to. A link made by choosing a record follows that record, also when others have the same name. */
-export function linksOf(s: Sheet, col: TableColumn, r: number, c: number, live = false): LinkPart[] {
+export function linksOf(s: Sheet, col: TableColumn, r: number, c: number, live: boolean | LinkIndex = false): LinkPart[] {
   const t = linkTarget(s, col), p = splitLinks(s, col, s.value(r, c)); if (!t || !p.length) return p.map((name) => ({ name, row: -1 }));
-  const ix = live ? targetIndex(t) : s.wb.cached(`linkix|${s.wb.version}|${t.id}`, () => targetIndex(t)), l = s.cell(r, c)?.x?.links, ids = l?.length === p.length ? l : null; return p.map((name, i) => ({ name, row: (ids?.[i] ? ix.ids.get(ids[i]!) : undefined) ?? ix.names.get(name.toLowerCase()) ?? -1 }));
+  const ix = typeof live === 'object' ? live : live ? targetIndex(t) : s.wb.cached(`linkix|${s.wb.version}|${t.id}`, () => targetIndex(t)), l = s.cell(r, c)?.x?.links, ids = l?.length === p.length ? l : null; return p.map((name, i) => ({ name, row: (ids?.[i] ? ix.ids.get(ids[i]!) : undefined) ?? ix.names.get(name.toLowerCase()) ?? -1 }));
 }
 /** What a picker works with: one key per record, also when names repeat. */
 export const linkKey = (row: number, name: string) => `\u0001${row}\u0001${name}`;
