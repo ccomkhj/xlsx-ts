@@ -51,6 +51,8 @@ export class RangeVal implements Range {
 export class UnionVal { constructor(readonly areas: RangeVal[]) {} }
 /** A LAMBDA closure. Call through `ctx.call(lambda, args)`. */
 export class LambdaVal {
+  /** Set for built-in functions passed by name. */
+  name?: string;
   constructor(readonly params: { name: string; optional: boolean }[], readonly body: Node, readonly scope: Scope | null, readonly host: unknown,
     /** Native implementation, used for eta-reduced lambdas such as `BYROW(x, SUM)`. */
     readonly native?: (args: Value[]) => Value) {}

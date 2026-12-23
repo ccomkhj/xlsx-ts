@@ -190,14 +190,14 @@ export class Workbook {
     this.unlink(node);
     this.clearSpill(node);
     node.sheet.blocked.delete(node);
-    if (node.state === CalcState.Dirty) node.sheet.dirty--;
+    if (node.state === CalcState.Dirty) undirty(node);
     node.state = CalcState.Clean;
     node.cell.node = undefined;
   }
   private markNode(node: CalcNode) {
     if (node.state !== CalcState.Clean || node.cell.node !== node) return;
     if (node.cell.f!.external) return;
-    node.state = CalcState.Dirty; node.sheet.dirty++;
+    dirty(node);
     this.queue.push(node);
     this.markDependents(node.sheet, node.r, node.c, node.spill);
   }
@@ -215,7 +215,7 @@ export class Workbook {
         if (e.marked === this.markEpoch) return;
         e.marked = this.markEpoch;
         for (const n of e.nodes) if (n.state === CalcState.Clean && !n.cell.f!.external) {
-          n.state = CalcState.Dirty; n.sheet.dirty++; this.queue.push(n);
+          dirty(n); this.queue.push(n);
           push(n.sheet, n.r, n.c, n.spill);
         }
       });
@@ -229,7 +229,7 @@ export class Workbook {
   recalc(all = false, volatile = all) {
     if (all) for (const s of this.sheets) s.each({ r1: 0, c1: 0, r2: MAX_ROWS, c2: MAX_COLS }, (x) => { if (x.node) this.markNode(x.node); });
     if (volatile || this.volatileDue) for (const n of this.volatiles) this.markNode(n);
-    this.volatileDue = false;
+    this.volatileDue = false; this.cache.clear();
     if (!this.queue.length) return;
     this.epoch++; this.cache.clear(); this.evals = 0; this.cycle = null;
     this.drain();
@@ -274,7 +274,7 @@ export class Workbook {
       const n = stack[stack.length - 1];
       if (n.state === CalcState.Clean || n.state === CalcState.Running) { stack.pop(); continue; }
       if (n.state === CalcState.Dirty) {
-        n.state = CalcState.Waiting; n.sheet.dirty--;
+        undirty(n); n.state = CalcState.Waiting;
         const before = stack.length;
         for (const e of n.deps) this.pushDirty(e, stack);
         if (stack.length > before) continue;
@@ -290,12 +290,11 @@ export class Workbook {
     const sheet = e.index.owner;
     if (sheet.dirty === 0) return;
     let found = false;
-    const last = Math.min(e.r2, sheet.rows.length - 1);
-    for (let r = e.r1; r <= last; r++) {
-      const row = sheet.rows[r]; if (!row) continue;
-      const lc = Math.min(e.c2, row.length - 1);
-      for (let c = e.c1; c <= lc; c++) {
-        const x = row[c]; if (!x) continue;
+    const last = Math.min(e.r2, sheet.rows.length - 1), dc = sheet.dirtyCols, lc = Math.min(e.c2, dc.length - 1);
+    for (let c = e.c1; c <= lc; c++) {
+      if (!dc[c]) continue; // no dirty formula anywhere in this column
+      for (let r = e.r1; r <= last; r++) {
+        const x = sheet.rows[r]?.[c]; if (!x) continue;
         const n = x.node ?? x.p;
         if (n && n.state !== CalcState.Clean) { found = true; if (n.state === CalcState.Dirty) stack.push(n); }
       }
@@ -382,7 +381,7 @@ export class Workbook {
   /** Re-index every formula, e.g. after rows moved or names changed. */
   private rebuild(dirtyAll: boolean) {
     this.volatiles.clear(); this.queue = []; this.volatileDue = true;
-    for (const s of this.sheets) { s.deps.clear(); s.dirty = 0; s.blocked.clear(); }
+    for (const s of this.sheets) { s.deps.clear(); s.dirty = 0; s.dirtyCols = []; s.blocked.clear(); }
     const nodes: CalcNode[] = [];
     for (const s of this.sheets) for (let r = 0; r < s.rows.length; r++) {
       const row = s.rows[r]; if (!row) continue;
@@ -532,6 +531,11 @@ export class Workbook {
       if (n) { n.cell = now; old.node = undefined; }
       if (old.p) { old.p = undefined; old.v = null; }
       row![c] = now;
+      return;
+    }
+    const hollow = (x: Cell | undefined) => !x || (x.v === null && !x.f && !x.p);
+    if (hollow(old) && hollow(now)) { // an empty cell gained or lost formatting
+      if (now) { (s.rows[r] ??= [])[c] = now; if (c >= s.colCount) s.colCount = c + 1; } else if (row) delete row[c];
       return;
     }
     this.volatileDue = true;
@@ -712,7 +716,7 @@ export class Workbook {
       const dr = sh.meta.drawings.map((d) => {
         if (d.kind !== 'chart') return d;
         const tx = (x?: string) => (x === undefined ? undefined : text(x, sh.id));
-        const series = d.chart.series.map((q) => { const n = { ...q, name: q.name && /[!:]|^\$?[A-Z]+\$?\d+$/.test(q.name) ? tx(q.name) : q.name, values: tx(q.values)!, categories: tx(q.categories), sizes: tx(q.sizes) }; return n.values === q.values && n.categories === q.categories && n.name === q.name && n.sizes === q.sizes ? q : n; });
+        const series = d.chart.series.map((q) => { const n = { ...q, name: q.name && /^=|[!:$[]/.test(q.name) ? tx(q.name) : q.name, values: tx(q.values)!, categories: tx(q.categories), sizes: tx(q.sizes) }; return n.values === q.values && n.categories === q.categories && n.name === q.name && n.sizes === q.sizes ? q : n; });
         const source = tx(d.chart.source);
         return series.some((q, i) => q !== d.chart.series[i]) || source !== d.chart.source ? { ...d, chart: { ...d.chart, series, source } } : d;
       });
@@ -795,6 +799,14 @@ export class Workbook {
   /** @internal Create a sheet with a given id while loading. */
   loadSheet(name: string, id = this.nextSheetId): Sheet { this.reserveSheetId(id); const s = new Sheet(this, id, name); this.sheets.push(s); return s; }
 }
+
+/** Columns a node covered when it was marked, so the per-column counts stay balanced if its spill changes. */
+function dirty(n: CalcNode) {
+  n.state = CalcState.Dirty; n.sheet.dirty++;
+  const w = (n.span = n.spill?.cols ?? 1), d = n.sheet.dirtyCols;
+  for (let i = n.c; i < n.c + w; i++) { while (d.length <= i) d.push(0); d[i]++; }
+}
+function undirty(n: CalcNode) { n.sheet.dirty--; const d = n.sheet.dirtyCols; for (let i = n.c; i < n.c + (n.span ?? 1); i++) d[i]--; }
 
 let uidN = 0;
 export const uid = () => (Date.now().toString(36) + (uidN++).toString(36) + Math.random().toString(36).slice(2, 6));

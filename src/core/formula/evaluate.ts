@@ -104,7 +104,7 @@ export class EvalContext {
     const t = this.wb.tableByName(o.name);
     if (t) return this.structured({ t: 'sref', table: o.name, items: [] });
     const fn = getFunction(o.name.toUpperCase()); // eta-reduced function, e.g. BYROW(x, SUM)
-    if (fn && !fn.lazy) return new LambdaVal([], { t: 'missing' }, null, this, (args) => this.apply(fn, args));
+    if (fn && !fn.lazy) { const l = new LambdaVal([], { t: 'missing' }, null, this, (args) => this.apply(fn, args)); l.name = fn.name; return l; }
     return ERR.NAME;
   }
   private structured(o: SRef): Value {

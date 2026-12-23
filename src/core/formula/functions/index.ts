@@ -1,2 +1,12 @@
 import './logical.js';
 import './math.js';
+import './stat.js';
+import './finance.js';
+import './engineering.js';
+import './database.js';
+import './text.js';
+import './date.js';
+import './lookup.js';
+import './dynamic.js';
+import './info.js';
+import './web.js';

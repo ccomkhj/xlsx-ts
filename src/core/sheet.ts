@@ -57,6 +57,7 @@ export class Sheet {
   meta: SheetMeta;
   /** @internal */ deps = new DepIndex(this);
   /** @internal */ dirty = 0;
+  /** @internal Dirty formulas per column. */ dirtyCols: number[] = [];
   /** @internal */ blocked = new Set<CalcNode>();
   /** One past the last column ever populated. */
   colCount = 0;

@@ -13,6 +13,8 @@ export interface CalcNode {
   /** Range the formula wants to spill into but cannot. */
   blocked?: Range;
   runs: number;
+  /** Columns counted in the sheet's dirty tally. */
+  span?: number;
 }
 export interface DepEntry extends Range { index: DepIndex; key: string | number; nodes: Set<CalcNode>; /** Recalc epoch in which the range was seen fully clean. */ clean: number; /** Epoch in which all dependents were already dirtied. */ marked: number }
 
