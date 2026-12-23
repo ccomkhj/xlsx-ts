@@ -32,7 +32,7 @@ Object.assign(COMMANDS, {
     try { const wb = await openWorkbook(f); if (o.add) importSheets(c, wb); else if (c.options.onOpen) { c.options.onOpen(wb, f.name); } } catch (e) { c.toast(e instanceof Error ? e.message : 'The file could not be opened.', 'error'); }
   },
   exportXlsx: (c) => c.run(() => { c.wb.meta.active = c.sheet.id; download(writeXlsx(c.wb) as BlobPart, `${base(c)}.xlsx`, XLSX_TYPE); }),
-  exportCsv: (c) => c.run(() => download('\ufeff' + sheetToCsv(c.sheet), `${c.sheet.name}.csv`, 'text/csv;charset=utf-8')), exportJson: (c) => c.run(() => download(JSON.stringify(toJSON(c.wb)), `${base(c)}.json`, 'application/json')),
+  exportCsv: (c) => c.run(() => download('\ufeff' + sheetToCsv(c.sheet, c.options.csv), `${c.sheet.name}.csv`, 'text/csv;charset=utf-8')), exportJson: (c) => c.run(() => download(JSON.stringify(toJSON(c.wb)), `${base(c)}.json`, 'application/json')),
   print: (c) => printSheet(c), save: (c) => (c.options.onSave ? c.options.onSave() : c.exec('exportXlsx')),
   chartImage: async (c) => { const d = c.sheet.meta.drawings.find((x) => x.id === c.drawing); if (d?.kind !== 'chart') return; try { download(await chartToPng(resolveChart(c.wb, c.sheet, d.chart), d.chart, d.anchor.w, d.anchor.h, { scale: 2 }), `${d.name ?? 'Chart'}.png`, 'image/png'); } catch { c.toast('The chart image could not be created.', 'error'); } },
   quickName: (c, name: string) => c.run(() => { c.wb.setWb('names', [...c.wb.meta.names, { name, ref: `${c.sheet.name.match(/^\w+$/) ? c.sheet.name : `'${c.sheet.name.replace(/'/g, "''")}'`}!${rangeName(c.range, true)}` }]); }),

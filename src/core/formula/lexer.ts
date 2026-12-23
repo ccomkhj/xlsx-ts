@@ -1,3 +1,4 @@
+import { getFunction } from './registry.js';
 import { colIndex, MAX_COLS, MAX_ROWS } from '../address.js';
 import { errorFromCode } from '../errors.js';
 import type { Operand, Ref, SItem, SRef, Token } from './ast.js';
@@ -18,6 +19,8 @@ const CELL = /(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d{0,6})(?![\w.(\u0080-\uffff]|!)/y
 const COLS = /(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![\w.(\u0080-\uffff]|!)/y;
 const ROWS = /(\$?)([1-9]\d{0,6}):(\$?)([1-9]\d{0,6})(?![\w.(\u0080-\uffff]|!)/y;
 const FUNC = /[A-Za-z_\u0080-\uffff][\w.\u0080-\uffff]*(?=\()/y;
+/** `SUM (A1)`: the space goes away, as in Excel. */
+const FUNC_SPACE = /[A-Za-z][\w.]*\s+(?=\()/y;
 const NAME = /[A-Za-z_\\\u0080-\uffff][\w.?\\\u0080-\uffff]*/y;
 const EXT = /(?:'\[[^\]]+\](?:[^']|'')*'|\[[^\]]+\][\w.\u0080-\uffff]*)!(?:\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?|[\w.]+)/y;
 
@@ -178,8 +181,8 @@ export function tokenize(src: string, cx: LexContext): Token[] {
       if (n) { operand(len + n[0].length, { t: 'name', name: n[0], sheet: sheet.sheet ?? undefined, sheetName: sheet.sheetName }); continue; }
       push('bad', len); continue;
     }
-    if ((m = test(FUNC))) {
-      const s = m[0].toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.|_XLL\.|_XLUDF\.)+/, '');
+    if ((m = test(FUNC)) || ((m = test(FUNC_SPACE)) && getFunction(m[0].trim()) && !refAt(i, { sheet: null }))) {
+      const s = m[0].trimEnd().toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.|_XLL\.|_XLUDF\.)+/, '');
       push('func', m[0].length); out[out.length - 1].s = s; continue;
     }
     const r = refAt(i, { sheet: null });

@@ -2,6 +2,7 @@ import { MAX_COLS, MAX_ROWS, quoteSheet, shiftRange, type Axis, type Range } fro
 import { CellError, errorFromCode, ERR, type ErrorCode } from './errors.js';
 import { compile, type Formula } from './formula/formula.js';
 import type { Cell, CellExtra, DimInfo, SheetMeta, Table, WorkbookMeta } from './model.js';
+import { cleanStyle, isChange, validSetting } from './shape.js';
 import type { Style } from './style.js';
 import { invert, type Op, type Workbook } from './workbook.js';
 
@@ -98,18 +99,20 @@ export function encode(wb: Workbook, ops: readonly Op[], undo = false): Change {
   return out;
 }
 
+/** Refuse a change that isn't well formed. */
+export function checkChange(ch: unknown): asserts ch is Change { if (!isChange(ch)) throw new Error('The edit is damaged.'); }
 /** Make a change to a workbook, inside a transaction or `capture`. */
 export function applyChange(wb: Workbook, ch: Change) {
-  const sm = ch.styles.map((s) => wb.styles.intern(s)), dim = (d: DimInfo | null) => (d && d.s !== undefined ? { ...d, s: sm[d.s] ?? 0 } : d);
+  const sm = ch.styles.map((s) => wb.styles.intern(cleanStyle(s))), dim = (d: DimInfo | null) => (d && d.s !== undefined ? { ...d, s: sm[d.s] ?? 0 } : d);
   for (const st of ch.steps) switch (st.t) {
     case 'splice': { const [id, axis, at, n] = st.s, s = wb.sheetById(id); if (s) wb.spliceAxis(s, axis, at, n); break; }
     case 'dims': { const s = wb.sheetById(st.sheet); if (s) for (const [i, d] of st.ch) { wb.putDim(s, st.axis, i, null); if (d) wb.putDim(s, st.axis, i, dim(d)); } break; }
     case 'add': if (!wb.sheetById(st.id)) wb.insertSheet(st.id, wb.uniqueSheetName(st.name === 'Sheet' ? 'Sheet1' : st.name), st.index); break;
     case 'move': { const i = wb.sheets.findIndex((s) => s.id === st.id); if (i >= 0) wb.moveSheet(i, Math.min(st.to, wb.sheets.length - 1)); break; }
     case 'meta': {
-      if (st.k === '__proto__') break;
-      if (st.sheet === null) { const k = st.k as keyof WorkbookMeta; wb.setWb(k, patch(wb.meta[k], st.d)); break; }
-      const s = wb.sheetById(st.sheet); if (!s) break; const k = st.k as keyof SheetMeta; let v = patch(s.meta[k], st.d); if (v === null && NULLISH.has(k)) v = undefined;
+      const ok = (v: unknown) => { if (!validSetting(st.sheet === null, st.k, v)) throw new Error('The edit is damaged.'); };
+      if (st.sheet === null) { const k = st.k as keyof WorkbookMeta, v = patch(wb.meta[k], st.d); ok(v); wb.setWb(k, v); break; }
+      const s = wb.sheetById(st.sheet); if (!s) break; const k = st.k as keyof SheetMeta; let v = patch(s.meta[k], st.d); if (v === null && NULLISH.has(k)) v = undefined; ok(v);
       if (k === 'name') { const o = wb.sheet(v); if (o && o !== s) v = wb.uniqueSheetName(v); }
       if (k === 'tables') v = distinctTables(wb, s.id, s.meta.tables, v);
       wb.setMeta(s, k, v as never); break;

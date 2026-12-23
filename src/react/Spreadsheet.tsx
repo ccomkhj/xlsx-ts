@@ -1,12 +1,13 @@
 import { Component, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 import type { Range } from '../core/address.js';
 import type { Scalar } from '../core/formula/values.js';
-import { sheetToCsv } from '../core/io/csv.js';
+import { sheetToCsv, type SheetCsvOptions } from '../core/io/csv.js';
 import type { Collab } from '../core/collab.js';
 import { fromJSON, toJSON, type WorkbookJSON } from '../core/io/json.js';
 import { readXlsx } from '../core/io/xlsxRead.js';
 import { writeXlsx } from '../core/io/xlsxWrite.js';
 import type { Attachment, Table, UserInfo } from '../core/model.js';
+import { setInput } from '../core/edit.js';
 import type { Sheet } from '../core/sheet.js';
 import { Workbook, type ChangeEvent, type ChangeSource } from '../core/workbook.js';
 import { importWorkbook } from '../core/sheets.js';
@@ -34,7 +35,9 @@ export interface SpreadsheetProps<Row extends object = any> {
   /** Initial content when no `workbook` is given: saved JSON, xlsx bytes, a 2-D array (text starting with `=` is a formula) or named sheets. */
   defaultValue?: WorkbookJSON | ArrayBuffer | Uint8Array | CellInput[][] | SheetInput[];
   /** Bind an array of records, as in a data grid. Edits, new and deleted rows are reported through `onRowsChange`. */
-  rows?: readonly Row[]; columns?: readonly Column<Row>[]; onRowsChange?: (rows: Row[], change: RowsChange<Row>) => void; /** Stable key for a record. */ getRowId?: (row: Row) => string | number;
+  rows?: readonly Row[]; columns?: readonly Column<Row>[]; /** Return `false` to refuse the edit; the grid goes back to what it was. */ onRowsChange?: (rows: Row[], change: RowsChange<Row>) => void | false; /** Stable key for a record. */ getRowId?: (row: Row) => string | number;
+  /** Called once the spreadsheet is ready; `ref` is still null in a parent's first effect. */
+  onReady?: (sheet: SpreadsheetRef) => void;
   onChange?: (e: ChangeEvent & { workbook: Workbook }) => void;
   onSelectionChange?: (e: { sheet: string; ranges: Range[]; active: { row: number; column: number } }) => void;
   /** Ctrl+S. Without it, Ctrl+S downloads the workbook as xlsx. */
@@ -54,11 +57,12 @@ export interface SpreadsheetProps<Row extends object = any> {
   collab?: Collab;
   /** Selections of other people, drawn in the grid. Filled in for you with `collab`. */
   cursors?: RemoteCursor[];
+  /** Options for File > Export as CSV, e.g. `{ escapeFormulas: true }` when others open the file in a spreadsheet program. */ csv?: SheetCsvOptions;
   fileName?: string; autoFocus?: boolean; className?: string; style?: CSSProperties; height?: number | string; width?: number | string;
 }
 export interface SpreadsheetRef {
   readonly workbook: Workbook; readonly controller: Controller; readonly sheet: Sheet;
-  toJSON(): WorkbookJSON; toXlsx(): Uint8Array; toCsv(sheet?: string): string;
+  toJSON(): WorkbookJSON; toXlsx(): Uint8Array; toCsv(sheet?: string, options?: SheetCsvOptions): string;
   /** Replace the content. */ load(data: WorkbookJSON | ArrayBuffer | Uint8Array | Workbook): void;
   /** Go to and select e.g. `B2:C5`, `Sheet2!A1` or a defined name. */ select(ref: string): boolean;
   /** Read a value. */ get(ref: string): Scalar; /** Type into cells: text is parsed as if entered, starting with `=` for formulas. */ set(ref: string, value: CellInput | CellInput[][]): void;
@@ -84,16 +88,16 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
   const fresh = useRef<Workbook | null>(null), wbOf = () => live.current.workbook ?? live.current.collab?.workbook ?? own ?? (fresh.current ??= live.current.rows || live.current.columns ? new Workbook() : toWorkbook(live.current.defaultValue));
   useEffect(() => {
     const wb = wbOf(), P = () => live.current, opts: ControllerOptions = {
-      get readOnly() { return P().readOnly; }, get uploadFile() { return P().uploadFile; }, get maxFileSize() { return P().maxFileSize; }, get printTitle() { return P().fileName; },
+      get readOnly() { return P().readOnly; }, get uploadFile() { return P().uploadFile; }, get maxFileSize() { return P().maxFileSize; }, get printTitle() { return P().fileName; }, get csv() { return P().csv; },
       onButton: (e) => P().onButton?.(e), onError: (m) => P().onError?.(m), get onSave() { return P().onSave ? () => P().onSave!(wb) : undefined; },
       onOpen: (w, name) => { opened.current = name.replace(/\.\w+$/, ''); P().onOpen?.(w, name); if (P().collab) importWorkbook(wb, w); else if (!P().workbook) setOwn(w); },
     };
-    if (props.user) wb.user = props.user; if (props.users && !wb.meta.users.length) wb.load(() => wb.setWb('users', props.users!));
+    if (props.user) wb.user = props.user;
     if ((P().rows || P().columns) && !own) binding.current = bindRows(wb, () => live.current as any);
     const c = new Controller(wb, opts); c.fileName = P().fileName ?? opened.current; const act = wb.meta.active !== undefined && wb.sheetById(wb.meta.active); if (act && !act.meta.hidden) c.sheet = act; if (binding.current) binding.current.home(c);
     let last = c.sel, sheet = c.sheet; const offs = [wb.on('change', (e) => { if (e.ops.length || e.source !== 'load') P().onChange?.({ ...e, workbook: wb }); }), c.subscribe(() => { if (c.sel !== last || c.sheet !== sheet) { last = c.sel; sheet = c.sheet; P().onSelectionChange?.({ sheet: c.sheet.name, ranges: c.sel.ranges, active: { row: c.sel.active.r, column: c.sel.active.c } }); } })];
     c.root = root.current; setCtl(c); return () => { offs.forEach((f) => f()); binding.current?.dispose(); binding.current = null; c.dispose(); setCtl((x) => (x === c ? null : x)); };
-  }, [props.workbook, props.collab, own]);
+  }, [props.workbook, props.collab, own, !!(props.rows || props.columns)]);
   useEffect(() => { const el = document.createElement('div'); const host = root.current!.getRootNode(); (host instanceof ShadowRoot ? host : document.body).appendChild(el); setPortal(el); return () => el.remove(); }, []);
   useLayoutEffect(() => { if (portal) { portal.className = cx('xts-root xts-portal', dark && 'xts-dark'); portal.style.setProperty('--xa', accent); } }, [portal, dark, accent]);
   useEffect(() => { binding.current?.sync(); }, [props.rows, props.columns, ctl]);
@@ -104,13 +108,18 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
     const sel = () => { if (ctl.sel === last && ctl.sheet === at) return; last = ctl.sel; at = ctl.sheet; k.select(ctl.sheet.id, ctl.sel.ranges); };
     const offs = [k.subscribe(peers), ctl.subscribe(sel)]; peers(); sel(); return () => { offs.forEach((f) => f()); ctl.collab = null; ctl.cursors = []; };
   }, [ctl, props.collab]);
+  useEffect(() => { const u = props.users; if (!ctl || !u || props.collab?.status === 'online') return; const now = ctl.wb.meta.users; if (JSON.stringify(now) !== JSON.stringify(u)) { ctl.wb.meta = { ...ctl.wb.meta, users: u }; ctl.notify(); } }, [ctl, props.users]);
   useEffect(() => { if (ctl && props.user) ctl.wb.user = props.user; if (ctl && props.fileName) ctl.fileName = props.fileName; }, [ctl, props.user, props.fileName]);
   useEffect(() => { if (ctl && props.autoFocus) ctl.focus(); }, [ctl, portal]);
-  useImperativeHandle(ref, () => {
+  const api = useMemo(() => {
     const c = ctl!; if (!c) return null as unknown as SpreadsheetRef;
     const at = (t: string) => { const v = c.wb.evaluate(t, c.sheet, 0, 0); if (!v || typeof v !== 'object' || !('r1' in v) || !('sheet' in v)) throw new Error(`${t} is not a cell reference.`); return v as Range & { sheet: Sheet }; };
-    return { get workbook() { return c.wb; }, get controller() { return c; }, get sheet() { return c.sheet; }, toJSON: () => toJSON(c.wb), toXlsx: () => writeXlsx(c.wb), toCsv: (s) => sheetToCsv(s ? c.wb.sheet(s)! : c.sheet), load: (d) => setOwn(d instanceof Workbook ? d : toWorkbook(d)), select: (t) => c.goTo(t), get: (t) => { const g = at(t); return g.sheet.value(g.r1, g.c1); }, set: (t, v) => { const g = at(t); c.wb.setRange(g.sheet, g.r1, g.c1, Array.isArray(v) ? v : [[v]]); }, exec: (n, a) => c.exec(n, a), undo: () => c.exec('undo'), redo: () => c.exec('redo'), focus: () => c.focus() };
+    return { get workbook() { return c.wb; }, get controller() { return c; }, get sheet() { return c.sheet; }, toJSON: () => toJSON(c.wb), toXlsx: () => writeXlsx(c.wb), toCsv: (s, o) => { const q = s === undefined ? c.sheet : c.wb.sheet(s); if (!q) throw new Error(`There is no sheet named "${s}".`); return sheetToCsv(q, o); }, load: (d) => {
+      const p = live.current; if (p.rows || p.columns) throw new Error('load() would replace the table bound to `rows`. Pass new `rows` instead.'); const w = d instanceof Workbook ? d : toWorkbook(d);
+      if (p.collab) { const was = c.wb.sheets.slice(); c.wb.transact('Open', () => { importWorkbook(c.wb, w); for (const s of was) c.wb.removeSheet(s); }); } else if (p.workbook) fromJSON(JSON.parse(JSON.stringify(toJSON(w))), c.wb); else setOwn(w);
+    }, select: (t) => c.goTo(t), get: (t) => { const g = at(t); return g.sheet.value(g.r1, g.c1); }, set: (t, v) => { const g = at(t); c.wb.transact('Set Cells', () => (Array.isArray(v) ? v : [[v]]).forEach((l, i) => l.forEach((x, j) => { if (typeof x === 'string') setInput(g.sheet, g.r1 + i, g.c1 + j, x); else c.wb.setRange(g.sheet, g.r1 + i, g.c1 + j, [[x]]); }))); }, exec: (n, a) => c.exec(n, a), undo: () => c.exec('undo'), redo: () => c.exec('redo'), focus: () => c.focus() } as SpreadsheetRef;
   }, [ctl]);
+  useImperativeHandle(ref, () => api, [api]); useEffect(() => { if (api) live.current.onReady?.(api); }, [api]);
   const ui = useMemo(() => (ctl ? { ctl, dark, accent, portal } : null), [ctl, dark, accent, portal]);
   return (
     <div ref={root} className={cx('xts-root xts-app', dark && 'xts-dark', props.className)} style={{ '--xa': accent, height: props.height ?? '100%', width: props.width, ...props.style } as CSSProperties} data-testid="spreadsheet">

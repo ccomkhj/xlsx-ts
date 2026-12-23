@@ -596,12 +596,12 @@ class SheetReader {
     if (tab) wb.setMeta(s, 'tabColor', tab);
     if (ol && !ol.bool('summaryBelow', true)) wb.setMeta(s, 'summaryBelow', false);
     if (ol && !ol.bool('summaryRight', true)) wb.setMeta(s, 'summaryRight', false);
-    const xfs = this.rd.shared.xfs(), dflt = s.meta.defaultColWidth;
+    const xfs = this.rd.shared.xfs(), dflt = s.meta.defaultColWidth, done = new Uint8Array(MAX_COLS); // spans must not overlap; the first one counts
     for (const n of this.one('cols')?.all('col') ?? []) {
       const a = (n.num('min') ?? 1) - 1, b = Math.min(MAX_COLS, n.num('max') ?? a + 1) - 1, cw = n.num('width'), px = cw === undefined ? undefined : colWidthToPx(cw);
       const d = { size: px !== undefined && px !== dflt && !(n.bool('hidden') && !px) ? px : undefined, hidden: n.bool('hidden') || undefined, s: xfs[n.num('style') ?? 0]?.s || undefined, level: n.num('outlineLevel') || undefined, collapsed: n.bool('collapsed') || undefined };
       if (a < 0 || !Object.values(d).some((v) => v !== undefined)) continue;
-      for (let i = a; i <= b; i++) wb.putDim(s, 'col', i, d);
+      for (let i = a; i <= b; i++) if (!done[i]) { done[i] = 1; wb.putDim(s, 'col', i, d); }
     }
   }
   private views() {

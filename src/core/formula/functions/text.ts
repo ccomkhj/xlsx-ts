@@ -5,6 +5,7 @@ import { textToNumber } from '../../parseInput.js';
 import { bool, eachValue, int, matrix, num, scalar, str, wildcard } from '../coerce.js';
 import type { EvalContext } from '../evaluate.js';
 import { alias, def } from '../registry.js';
+import { SafeRegExp } from '../safeRegex.js';
 import { RangeVal, type Matrix, type Scalar, type Value } from '../values.js';
 
 const MAX_TEXT = 32767;
@@ -84,11 +85,11 @@ def('REPLACEB', 'Text', 'old_text, start_num, num_bytes, new_text', 'Replaces pa
 const startAt = (v: Scalar | undefined, len: number) => { const n = v === undefined ? 1 : int(v); if (n < 1 || n > len + 1) throw ERR.VALUE; return n - 1; };
 function find(needle: string, hay: string, from: number): number { const i = hay.indexOf(needle, from); if (i < 0) throw ERR.VALUE; return i + 1; }
 function search(needle: string, hay: string, from: number): number {
-  const re = wildcard(needle, false);
+  const re = wildcard(needle);
   if (!re) return find(fold(needle), fold(hay), from);
-  const m = re.exec(hay.slice(from));
-  if (!m) throw ERR.VALUE;
-  return from + m.index + 1;
+  const i = re.find(hay, from);
+  if (i < 0) throw ERR.VALUE;
+  return i + 1;
 }
 const inBytes = (f: typeof find) => ([a, t, n]: Scalar[], cx: EvalContext) => {
   const s = str(t);
@@ -330,7 +331,7 @@ export function regex(pattern: string, ignoreCase: boolean): RegExp {
   const key = (ignoreCase ? 'i' : 'c') + pattern;
   let re = regexCache.get(key);
   if (re === undefined) {
-    try { const { src, flags } = translate(pattern); re = new RegExp(src, [...new Set('gu' + flags + (ignoreCase ? 'i' : ''))].join('')); } catch { re = null; }
+    try { const { src, flags } = translate(pattern); re = new SafeRegExp(src, [...new Set('gu' + flags + (ignoreCase ? 'i' : ''))].join('')); } catch { re = null; }
     if (regexCache.size > 500) regexCache.clear();
     regexCache.set(key, re);
   }

@@ -1,3 +1,4 @@
+import type { SheetCsvOptions } from '../core/io/csv.js';
 import { cellRange, colName, contains, inRange, intersects, MAX_COLS, MAX_ROWS, normRange, parseRange, quoteSheet, rangeName, sameRange, shiftRange, type Axis, type Range } from '../core/address.js';
 import type { Collab } from '../core/collab.js';
 import { clipFromHtml, clipToHtml, clipToText, copy as copyClip, parseTsv, paste as pasteClip, pasteText, type Clip, type PasteOptions } from '../core/clipboard.js';
@@ -43,11 +44,12 @@ export interface ControllerOptions {
   onSave?: () => void;
   /** File › Open replaced the workbook. */
   onOpen?: (wb: Workbook, name: string) => void;
-  printTitle?: string;
+  printTitle?: string; csv?: SheetCsvOptions;
 }
 const REF_BEFORE = /(^=|[-+*/^&=<>,;(:{@\s!])$/;
 
 /** All interactive state of one spreadsheet instance: selection, editing, clipboard, dialogs. UI components subscribe to it. */
+const GRIDS = new WeakMap<Workbook, Controller[]>();
 export class Controller {
   sheet: Sheet;
   sel: Selection = { ranges: [cellRange(0, 0)], active: { r: 0, c: 0 }, anchor: { r: 0, c: 0 } };
@@ -98,11 +100,7 @@ export class Controller {
   constructor(readonly wb: Workbook, public options: ControllerOptions = {}) {
     this.sheet = wb.sheets.find((s) => !s.meta.hidden) ?? wb.sheets[0];
     this.sel = this.home();
-    wb.captureState = () => ({ sheet: this.sheet.id, sel: this.sel });
-    wb.restoreState = (s) => {
-      const st = s as { sheet: number; sel: Selection } | undefined, sh = st && wb.sheetById(st.sheet);
-      if (st && sh) { if (sh !== this.sheet) this.activate(sh); this.sel = st.sel; this.reveal(this.sel.active); }
-    };
+    const l = GRIDS.get(wb) ?? []; GRIDS.set(wb, l); l.push(this); this.lead();
     this.off = wb.on('change', (e) => {
       if (e.source === 'remote') for (const o of e.ops) if (o.t === 'splice' && o.sheet === this.sheet.id) this.follow(o.axis, o.at, o.n);
       if (!wb.sheets.includes(this.sheet) || (this.sheet.meta.hidden && wb.sheets.some((s) => !s.meta.hidden))) { this.sheet = wb.sheets.find((s) => !s.meta.hidden) ?? wb.sheets[0]; this.edit = null; this.sel = this.home(); this.scrolls.clear(); }
@@ -118,7 +116,16 @@ export class Controller {
     this.sel = { ...this.sel, ranges: ranges.some((g) => inRange(g, active.r, active.c)) ? ranges : [cellRange(active.r, active.c)], active, anchor: mv(this.sel.anchor) };
     if (this.edit && this.edit.sheet === this.sheet) this.edit = { ...this.edit, ...mv(this.edit) }; this.clip = null;
   }
-  dispose() { this.off(); this.wb.captureState = undefined; this.wb.restoreState = undefined; this.listeners.clear(); }
+/** Several grids can show one workbook: undo restores the selection in the one used last. */
+  private lead() {
+    const wb = this.wb; if (wb.captureState === this.capture) return; wb.captureState = this.capture;
+    wb.restoreState = (s) => {
+      const st = s as { sheet: number; sel: Selection } | undefined, sh = st && wb.sheetById(st.sheet);
+      if (st && sh) { if (sh !== this.sheet) this.activate(sh); this.sel = st.sel; this.reveal(this.sel.active); }
+    };
+  }
+  private capture = () => ({ sheet: this.sheet.id, sel: this.sel });
+  dispose() { this.off(); const wb = this.wb, l = GRIDS.get(wb)!; if (l.includes(this)) l.splice(l.indexOf(this), 1); if (wb.captureState === this.capture) { wb.captureState = wb.restoreState = undefined; l[l.length - 1]?.lead(); } this.listeners.clear(); }
   subscribe = (f: () => void) => { this.listeners.add(f); return () => { this.listeners.delete(f); }; };
   /** Re-render UI and repaint the grid. */
   notify() { this.tick++; this.view?.invalidate(); for (const f of [...this.listeners]) f(); }
@@ -133,7 +140,7 @@ export class Controller {
   }
   /** Run a mutation, turning engine errors into messages. */
   run(fn: () => void, repeatable = false): boolean {
-    try { const a = performance.now(); fn(); this.recalcMs = performance.now() - a; if (repeatable) this.lastCommand = fn; this.notify(); return true; }
+    this.lead(); try { const a = performance.now(); fn(); this.recalcMs = performance.now() - a; if (repeatable) this.lastCommand = fn; this.notify(); return true; }
     catch (e) {
       if (e instanceof E.EditError || e instanceof FormulaSyntaxError || (e instanceof Error && !(e instanceof TypeError) && !(e instanceof ReferenceError))) { this.options.onError?.(e.message); this.toast(e.message, 'error'); return false; }
       throw e;

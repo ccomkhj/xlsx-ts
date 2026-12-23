@@ -202,30 +202,37 @@ The server, here with [`ws`](https://www.npmjs.com/package/ws):
 import { WebSocketServer } from 'ws';
 import { CollabHost, toJSON } from '@ccomkhj/xlsx-ts/core';
 
-const host = new CollabHost(await loadSnapshot(), { onChange: (h) => saveSoon(toJSON(h.workbook)) });
-new WebSocketServer({ port: 4000 }).on('connection', (ws) => {
-  const link = host.connect((m) => ws.send(m));
+const host = new CollabHost(await loadSnapshot(), {
+  onChange: (h) => saveSoon(toJSON(h.workbook)),
+  allow: (user) => user.role !== 'viewer',
+});
+new WebSocketServer({ port: 4000 }).on('connection', async (ws, req) => {
+  ws.pause();
+  const user = await signedInUser(req); // e.g. { name: 'Sam', role: 'editor' }
+  ws.resume();
+  if (!user) return ws.close();
+  const link = host.connect((m) => ws.send(m), user);
   ws.on('message', (m) => link.receive(String(m)));
   ws.on('close', link.close);
 });
 ```
 
-`loadSnapshot` and `saveSoon` are yours. Check who is connecting before you call `connect`, and pass `allow` to keep viewers from editing. Next.js route handlers don't hold WebSockets, so run the host as a small separate process.
+`loadSnapshot`, `saveSoon` and `signedInUser` are yours. What you pass to `connect` is what `allow` receives, and its `name` is the one other people see. Next.js route handlers don't hold WebSockets, so run the host as a small separate process.
 
 ## Props
 
 | Prop | |
 |---|---|
 | `defaultValue`, `workbook` | Initial content, or a `Workbook` you own |
-| `rows`, `columns`, `onRowsChange`, `getRowId` | Bind an array of records |
+| `rows`, `columns`, `onRowsChange`, `getRowId` | Bind an array of records; return `false` from `onRowsChange` to refuse an edit |
 | `collab`, `cursors` | Live editing, or only other people's selections |
-| `onChange`, `onSelectionChange`, `onSave`, `onOpen`, `onError`, `onButton` | Events |
+| `onChange`, `onSelectionChange`, `onSave`, `onOpen`, `onError`, `onButton`, `onReady` | Events |
 | `uploadFile`, `maxFileSize` | Attachment storage |
 | `readOnly`, `user`, `users` | Permissions and people |
 | `theme` (`light`, `dark`, `auto`), `accent` | Look |
 | `chrome` (`full`, `compact`, `minimal`), `ribbon`, `formulaBar`, `sheetTabs`, `statusBar` | How much of the interface to show |
 | `toolbarLeft`, `toolbarRight`, `menuItems` | Add your own controls and menu entries |
-| `height`, `width`, `style`, `className`, `autoFocus`, `fileName` | Placement |
+| `height`, `width`, `style`, `className`, `autoFocus`, `fileName`, `csv` | Placement and file options |
 
 Every prop is documented in the type declarations.
 

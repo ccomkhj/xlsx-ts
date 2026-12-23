@@ -7,7 +7,7 @@ import { textToNumber } from '../../parseInput.js';
 import { formatValue } from '../../numfmt.js';
 import type { Sheet } from '../../sheet.js';
 import type { Formula } from '../formula.js';
-import { bool, compare, equals, int, matrix, num, str, textEq, wildcard } from '../coerce.js';
+import { bool, compare, equals, type Glob, int, matrix, num, str, textEq, wildcard } from '../coerce.js';
 import type { EvalContext } from '../evaluate.js';
 import { def } from '../registry.js';
 import { isMatrix, isRef, RangeVal, UnionVal, type Matrix, type Scalar, type Value } from '../values.js';
@@ -128,7 +128,7 @@ export class Vec {
     return best;
   }
   /** Position of the first (last) text matching an expression. */
-  pattern(re: RegExp, last = false): number {
+  pattern(re: RegExp | Glob, last = false): number {
     const key = (last ? 'l' : 'f') + re.flags + '/' + re.source, h = this.patterns?.get(key);
     if (h !== undefined) return h;
     let r = -1;

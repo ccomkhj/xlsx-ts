@@ -38,7 +38,7 @@ describe('collaboration', () => {
     expect(snap(a.wb)).toBe(snap(b.wb)); expect([a.wb.sheets[0].value(1, 0), a.wb.sheets[0].value(1, 1)]).toEqual(['one', 'two']); expect(a.c.unsaved).toBe(false);
   });
   it('refuses edits from viewers and restores their copy', () => {
-    const host = new CollabHost(base(), { allow: (p) => p?.name !== 'viewer' }), wb = new Workbook(); let c!: Collab; const q: (() => void)[] = [], link = host.connect((m) => q.push(() => c.receive(m))); c = new Collab(wb, { name: 'viewer', send: (m) => q.push(() => link.receive(m)) }); c.open(); const go = () => { while (q.length) q.shift()!(); }; go();
+    const host = new CollabHost(base(), { allow: (u) => u?.role !== 'viewer' }), wb = new Workbook(); let c!: Collab; const q: (() => void)[] = [], link = host.connect((m) => q.push(() => c.receive(m)), { role: 'viewer' }); c = new Collab(wb, { name: 'viewer', send: (m) => q.push(() => link.receive(m)) }); c.open(); const go = () => { while (q.length) q.shift()!(); }; go();
     wb.setRange(wb.sheets[0], 0, 0, [['no']]); go(); expect(wb.sheets[0].value(0, 0)).toBe(0); expect(host.seq).toBe(0);
   });
   it('converges for random concurrent edits', () => {

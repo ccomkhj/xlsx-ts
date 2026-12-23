@@ -130,8 +130,11 @@ function parseNumeric(s: string, L: Locale): ParsedInput | null {
   return null;
 }
 const fast = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+let ambient: Locale = EN;
+/** @internal Locale for text met while calculating. Returns the one before. */
+export const useLocale = (L: Locale): Locale => { const was = ambient; ambient = L; return was; };
 /** Numeric value of text as VALUE() and implicit coercion see it, or null. */
-export function textToNumber(s: string, L: Locale = EN): number | null {
+export function textToNumber(s: string, L: Locale = ambient): number | null {
   if (fast.test(s)) { const n = toNumber(s); return Number.isFinite(n) ? n : null; }
   const t = s.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ''); // a no-break space makes it text, as in Excel
   if (t === '' || t.length > 60 || !/\d/.test(t) || /^\u00a0|\u00a0$/.test(t)) return null;

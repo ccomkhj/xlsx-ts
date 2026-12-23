@@ -3,6 +3,8 @@ import type { Range } from '../address.js';
 import type { Sheet } from '../sheet.js';
 import type { Node } from './ast.js';
 
+/** Largest array a formula may build. */
+export const MAX_CELLS = 5_000_000;
 export type Scalar = number | string | boolean | null | CellError;
 /** Rectangular, at least 1x1, rows of columns. */
 export type Matrix = Scalar[][];
@@ -37,7 +39,7 @@ export class RangeVal implements Range {
   /** Copy to a matrix. `clip` trims to the used extent. */
   toMatrix(clip = false): Matrix {
     const R = clip ? this.usedRows : this.rows, C = clip ? this.usedCols : this.cols;
-    if (R * C > 5_000_000) throw ERR.NUM;
+    if (R * C > MAX_CELLS) throw ERR.NUM;
     const out: Matrix = [];
     for (let i = 0; i < R; i++) {
       const row: Scalar[] = new Array(C);

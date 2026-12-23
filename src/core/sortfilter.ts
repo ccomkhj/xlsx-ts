@@ -2,7 +2,7 @@ import { type Range } from './address.js';
 import { dateToSerial, serialToParts } from './dates.js';
 import { displayText } from './display.js';
 import { CellError } from './errors.js';
-import { compare, numEq, wildcard } from './formula/coerce.js';
+import { compare, Glob, numEq, wildcard } from './formula/coerce.js';
 import type { Scalar } from './formula/values.js';
 import { splitMulti } from './fields.js';
 import type { AutoFilter, Cell, ColumnFilter, FilterCondition, SortKey, Table, ViewFilter, ViewFilterGroup } from './model.js';
@@ -81,8 +81,8 @@ export function testCondition(c: FilterCondition, v: Scalar, text: string): bool
       return c.op === 'isAnyOf' ? want.some((x) => have.has(x)) : c.op === 'isNoneOf' ? !want.some((x) => have.has(x)) : want.every((x) => have.has(x));
     }
     case 'contains': case 'notContains': case 'begins': case 'ends': {
-      const re = wildcard(q, false), t = text.toLowerCase(), l = q.toLowerCase();
-      const hit = c.op === 'begins' ? (re ? new RegExp('^' + re.source, 'i').test(text) : t.startsWith(l)) : c.op === 'ends' ? (re ? new RegExp(re.source + '$', 'i').test(text) : t.endsWith(l)) : re ? re.test(text) : t.includes(l);
+      const w = wildcard(q), t = text.toLowerCase(), l = q.toLowerCase();
+      const hit = c.op === 'begins' ? (w ? new Glob(q + '*').test(text) : t.startsWith(l)) : c.op === 'ends' ? (w ? new Glob('*' + q).test(text) : t.endsWith(l)) : w ? new Glob('*' + q + '*').test(text) : t.includes(l);
       return c.op === 'notContains' ? !hit : hit;
     }
     case 'eq': case 'ne': {

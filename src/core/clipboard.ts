@@ -71,7 +71,7 @@ export function clipToHtml(c: Clip): string {
       const k = `${c.rows[i]},${c.cols[j]}`;
       if (skip.has(k)) return;
       const css = x?.s ? styleCss(x.s) : '', link = x?.x?.link, t = esc(x?.t ?? '').replace(/\n/g, '<br>');
-      h += `<td${span.get(k) ?? ''}${css ? ` style="${css}"` : ''}>${link ? `<a href="${esc(link.url)}">${t}</a>` : t}</td>`;
+      h += `<td${span.get(k) ?? ''}${css ? ` style="${esc(css)}"` : ''}>${link ? `<a href="${esc(link.url)}">${t}</a>` : t}</td>`;
     });
     h += '</tr>';
   });

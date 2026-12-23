@@ -1,9 +1,10 @@
+import { MAX_COLS, MAX_ROWS } from '../../address.js';
 import { CellError, ERR } from '../../errors.js';
 import type { Node } from '../ast.js';
 import { bool, equals, eachValue, matrix, scalar } from '../coerce.js';
 import type { EvalContext } from '../evaluate.js';
 import { def } from '../registry.js';
-import { isMatrix, isRef, isScalar, LambdaVal, OMITTED, RangeVal, type Matrix, type Scalar, type Value } from '../values.js';
+import { isMatrix, isRef, isScalar, LambdaVal, MAX_CELLS, OMITTED, RangeVal, type Matrix, type Scalar, type Value } from '../values.js';
 
 const never = () => ERR.VALUE;
 const deref = (v: Value): Value => (v instanceof RangeVal && v.rows === 1 && v.cols === 1 ? v.at(0, 0) : v);
@@ -135,7 +136,7 @@ def('ISOMITTED', 'Logical', 'argument', 'Checks whether a LAMBDA argument is mis
 
 const fnArg = (v: Value): LambdaVal => { if (v instanceof LambdaVal) return v; throw v instanceof CellError ? v : ERR.VALUE; };
 const one = (v: Value): Scalar => { v = deref(v); if (isScalar(v)) return v; if (isMatrix(v) && v.length === 1 && v[0].length === 1) return v[0][0]; return ERR.CALC; };
-const arr = (v: Value): Matrix => { if (v instanceof CellError) throw v; return matrix(v, true); };
+const arr = (v: Value): Matrix => { if (v instanceof CellError) throw v; return matrix(v, v instanceof RangeVal && (v.rows === MAX_ROWS || v.cols === MAX_COLS)); };
 /** Rows/columns stay references when possible, so SUBTOTAL, COUNTIF etc. work inside the lambda. */
 const rowOf = (v: Value, m: Matrix, i: number): Value => (v instanceof RangeVal ? new RangeVal(v.sheet, v.r1 + i, v.c1, v.r1 + i, v.c1 + m[0].length - 1) : [m[i]]);
 const colOf = (v: Value, m: Matrix, j: number): Value => (v instanceof RangeVal ? new RangeVal(v.sheet, v.r1, v.c1 + j, v.r1 + m.length - 1, v.c1 + j) : m.map((r) => [r[j]]));
@@ -145,7 +146,7 @@ def('BYCOL', 'Logical', 'array, lambda', 'Applies a LAMBDA to each column and re
 def('MAP', 'Logical', 'array1, lambda_or_array2, [lambda_or_array3], ...', 'Returns an array formed by mapping each value to a new value with a LAMBDA', 'a', (args, cx) => {
   const l = fnArg(args[args.length - 1]), ms = args.slice(0, -1).map(arr);
   const R = Math.max(...ms.map((m) => m.length)), C = Math.max(...ms.map((m) => m[0].length));
-  return Array.from({ length: R }, (_, i) => Array.from({ length: C }, (_, j) => one(cx.call(l, ms.map((m) => at(m, i, j))))));
+  if (R * C > MAX_CELLS) throw ERR.NUM; return Array.from({ length: R }, (_, i) => Array.from({ length: C }, (_, j) => one(cx.call(l, ms.map((m) => at(m, i, j))))));
 });
 const fold = (args: Value[], cx: EvalContext, step: (acc: Value, i: number, j: number) => void): Value => {
   const l = fnArg(args[2]), m = arr(args[1]);

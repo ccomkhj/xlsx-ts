@@ -4,6 +4,7 @@ import { CalcState } from '../graph.js';
 import { getLocale } from '../locale.js';
 import type { Cell, CellExtra, DimInfo, SheetMeta, WorkbookMeta } from '../model.js';
 import { defaultMeta } from '../sheet.js';
+import { cleanDim, cleanExtra, cleanSetting, cleanStyle } from '../shape.js';
 import type { Style } from '../style.js';
 import { Workbook } from '../workbook.js';
 
@@ -80,16 +81,17 @@ export function fromJSON(json: WorkbookJSON, wb: Workbook = new Workbook({ empty
   wb.load(() => {
     wb.sheets = [];
     if (json.locale) wb.locale = getLocale(json.locale[0], json.locale[1]);
-    const sm = json.styles.map((s) => wb.styles.intern(s)), blank: WorkbookMeta = { names: [], users: [], calc: { mode: 'auto' } }, meta: WorkbookMeta = { ...blank, ...json.meta };
-    for (const k of new Set([...Object.keys(wb.meta), ...Object.keys(meta)]) as Set<keyof WorkbookMeta>) if (k !== ('__proto__' as string)) wb.setWb(k, meta[k]);
+    const sm = json.styles.map((s) => wb.styles.intern(cleanStyle(s))), blank: WorkbookMeta = { names: [], users: [], calc: { mode: 'auto' } }, meta = { ...blank } as WorkbookMeta; // damaged parts are left out
+    for (const k of Object.keys(json.meta ?? {}) as (keyof WorkbookMeta)[]) { const v = cleanSetting(true, k, json.meta[k]); if (v !== undefined) (meta as any)[k] = v; }
+    for (const k of new Set([...Object.keys(wb.meta), ...Object.keys(meta)]) as Set<keyof WorkbookMeta>) wb.setWb(k, meta[k]);
     // every sheet must exist before formulas are compiled
-    const sheets = json.sheets.map((j) => wb.loadSheet(j.meta.name, j.id));
+    const sheets = json.sheets.map((j) => wb.loadSheet(typeof j.meta.name === 'string' && j.meta.name.trim() ? j.meta.name : wb.uniqueSheetName(), Number.isSafeInteger(j.id) && !wb.sheetById(j.id) ? j.id : undefined));
     const fx = json.formulas.map((f) => { try { const x = wb.compile(f[0], f[1], f[2]); return f.length > 3 ? x.withCse({ rows: f[3]!, cols: f[4]! }) : x; } catch { return undefined; } });
     json.sheets.forEach((j, i) => {
       const s = sheets[i], due = new Set<number>();
-      for (const k of Object.keys(j.meta) as (keyof SheetMeta)[]) if (k !== ('__proto__' as string)) wb.setMeta(s, k, j.meta[k] as never);
-      for (const [r, d] of j.rows ?? []) wb.putDim(s, 'row', r, d.s ? { ...d, s: sm[d.s] ?? 0 } : d);
-      for (const [c, d] of j.cols ?? []) wb.putDim(s, 'col', c, d.s ? { ...d, s: sm[d.s] ?? 0 } : d);
+      for (const k of Object.keys(j.meta) as (keyof SheetMeta)[]) { const v = cleanSetting(false, k, j.meta[k]); if (v !== undefined && k !== 'name') wb.setMeta(s, k, v as never); }
+      for (const [r, d0] of j.rows ?? []) { const d = cleanDim(d0); if (d) wb.putDim(s, 'row', r, d.s ? { ...d, s: sm[d.s] ?? 0 } : d); }
+      for (const [c, d0] of j.cols ?? []) { const d = cleanDim(d0); if (d) wb.putDim(s, 'col', c, d.s ? { ...d, s: sm[d.s] ?? 0 } : d); }
       for (let k = 0; k < (j.due?.length ?? 0); k += 2) due.add(j.due![k] * 16384 + j.due![k + 1]);
       for (const run of j.cells) {
         const r = run[0];
@@ -99,7 +101,7 @@ export function fromJSON(json: WorkbookJSON, wb: Workbook = new Workbook({ empty
           if (!Array.isArray(e)) { wb.putCell(s, r, c, { v: scalar(e), s: 0 }); continue; }
           const f = e[2] !== undefined && e[2] >= 0 ? fx[e[2]] : undefined, x: Cell = { v: scalar(e[0]), s: sm[e[1]] ?? 0 };
           if (f) { x.f = f; if (due.has(r * 16384 + c)) x.node = DUE; }
-          if (e[3]) x.x = e[3];
+          if (e[3]) { const q = cleanExtra(e[3]); if (q) x.x = q; }
           wb.putCell(s, r, c, x);
         }
       }

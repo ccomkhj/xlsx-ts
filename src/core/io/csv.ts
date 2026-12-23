@@ -69,12 +69,15 @@ export function parseCsv(text: string, opts: CsvParseOptions = {}): string[][] {
   }
 }
 export interface CsvOptions { delimiter?: string; eol?: string; /** Prefix a byte order mark, which Excel needs to recognise UTF-8. */ bom?: boolean; /** Defuse text that spreadsheet programs would run as a formula. */ escapeFormulas?: boolean }
+/** Text of a number: never a formula. */
+class Shown { constructor(readonly text: string) {} }
 export function toCsv(rows: readonly (readonly (string | number | boolean | null | undefined)[])[], opts: CsvOptions = {}): string {
   const d = opts.delimiter ?? ',', eol = opts.eol ?? '\r\n', special = new RegExp(`["\\r\\n${d.replace(/[\\\]^-]/g, '\\$&')}]|^\\s|\\s$`);
   const field = (v: string | number | boolean | null | undefined): string => {
     if (v === null || v === undefined) return '';
+    if ((v as unknown) instanceof Shown) { const s = (v as unknown as Shown).text; return special.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }
     let s = typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : String(v);
-    if (opts.escapeFormulas && typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    if (opts.escapeFormulas && typeof v === 'string' && /^[=+\-@\t\r]/.test(s) && !/^[+-]?[\d.,]+%?$/.test(s)) s = "'" + s;
     return special.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   // a single empty field would read back as no record at all
@@ -87,7 +90,7 @@ export function sheetToCsv(sheet: Sheet, opts: SheetCsvOptions = {}): string {
   const r2 = Math.min(g.r2, u.r2), c2 = Math.min(g.c2, u.c2), rows: (string | number | boolean | null)[][] = [];
   for (let r = g.r1; r <= r2; r++) {
     const row: (string | number | boolean | null)[] = [];
-    for (let c = g.c1; c <= c2; c++) { const v = sheet.value(r, c); row.push(opts.formatted !== false ? displayText(sheet, r, c) : v instanceof CellError ? v.code : v); }
+    for (let c = g.c1; c <= c2; c++) { const v = sheet.value(r, c); if (opts.escapeFormulas && typeof v === 'number') { const t = opts.formatted !== false ? displayText(sheet, r, c) : v; row.push(typeof t === 'string' ? new Shown(t) as unknown as string : t); continue; } row.push(opts.formatted !== false ? displayText(sheet, r, c) : v instanceof CellError ? v.code : v); }
     rows.push(row);
   }
   return toCsv(rows, opts);

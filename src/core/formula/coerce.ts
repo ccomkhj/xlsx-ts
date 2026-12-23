@@ -124,19 +124,26 @@ export function compare(a: Scalar, b: Scalar, caseSensitive = false): number {
 export const equals = (a: Scalar, b: Scalar) => typeof a === 'number' && typeof b === 'number' ? numEq(a, b)
   : typeof a === 'string' && typeof b === 'string' ? textEq(a, b) : compare(a, b) === 0;
 
-/** Excel wildcard pattern (`*`, `?`, `~` escape) to an anchored, case-insensitive RegExp; null when it has no wildcards. */
-export function wildcard(p: string, anchored = true): RegExp | null {
-  if (!/[*?~]/.test(p)) return null;
-  let s = '';
-  for (let i = 0; i < p.length; i++) {
-    const ch = p[i];
-    if (ch === '~' && i + 1 < p.length && '*?~'.includes(p[i + 1])) s += '\\' + p[++i];
-    else if (ch === '*') s += '[\\s\\S]*';
-    else if (ch === '?') s += '[\\s\\S]';
-    else s += ch.replace(/[.+^${}()|[\]\\/]/g, '\\$&');
+const low = (s: string) => { const l = s.toLowerCase(); return l.length === s.length ? l : s.replace(/[^]/g, (c) => { const x = c.toLowerCase(); return x.length === 1 ? x : c; }); };
+/** Excel wildcard pattern (`*`, `?`, `~` escape), ignoring case. Never backtracks, so no pattern is slow. */
+export class Glob {
+  readonly flags = 'glob'; lastIndex = 0; private seg: (string | null)[][] = [[]];
+  constructor(readonly source: string) {
+    const p = low(source);
+    for (let i = 0; i < p.length; i++) { const ch = p[i], l = this.seg[this.seg.length - 1]; if (ch === '~' && i + 1 < p.length && '*?~'.includes(p[i + 1])) l.push(p[++i]); else if (ch === '*') this.seg.push([]); else l.push(ch === '?' ? null : ch); }
   }
-  return new RegExp(anchored ? `^${s}$` : s, 'i');
+  private at(l: (string | null)[], t: string, i: number) { if (i < 0 || i + l.length > t.length) return false; for (let k = 0; k < l.length; k++) if (l[k] !== null && l[k] !== t[i + k]) return false; return true; }
+  private next(l: (string | null)[], t: string, i: number, end = t.length) { for (; i + l.length <= end; i++) if (this.at(l, t, i)) return i; return -1; }
+  /** The whole text matches. */
+  test(text: string): boolean {
+    const t = low(text), q = this.seg, a = q[0], z = q[q.length - 1]; if (q.length === 1) return t.length === a.length && this.at(a, t, 0); if (a.length + z.length > t.length || !this.at(a, t, 0) || !this.at(z, t, t.length - z.length)) return false;
+    let i = a.length; for (let k = 1; k < q.length - 1; k++) { i = this.next(q[k], t, i, t.length - z.length); if (i < 0) return false; i += q[k].length; } return true;
+  }
+  /** Where the first match inside a text starts, or -1. */
+  find(text: string, from = 0): number { const t = low(text), s = this.next(this.seg[0], t, from); let i = s; if (s < 0) return -1; i += this.seg[0].length; for (const l of this.seg.slice(1)) { i = this.next(l, t, i); if (i < 0) return -1; i += l.length; } return s; }
 }
+/** A pattern, or null when the text has no wildcards. */
+export const wildcard = (p: string): Glob | null => (/[*?~]/.test(p) ? new Glob(p) : null);
 /** Compile a COUNTIF-style criterion (`">=10"`, `"a*"`, `5`, `"<>"`) to a predicate over cell values (null = blank). */
 export function criterion(c: Scalar): (v: Scalar) => boolean {
   if (c instanceof CellError) { const code = c.code; return (v) => v instanceof CellError && v.code === code; }

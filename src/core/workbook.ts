@@ -4,11 +4,12 @@ import { CellError, ERR } from './errors.js';
 import './formula/functions/index.js';
 import type { Ref, SRef } from './formula/ast.js';
 import { compile, refRange, type Formula } from './formula/formula.js';
-import { EvalContext } from './formula/evaluate.js';
+import { EvalContext, TooLong } from './formula/evaluate.js';
 import { isMatrix, LambdaVal, RangeVal, UnionVal, type Matrix, type Scalar, type Value } from './formula/values.js';
 import { CalcState, type CalcNode } from './graph.js';
 import { EN, type Locale } from './locale.js';
 import type { Cell, DefinedName, DimInfo, SheetMeta, Table, WorkbookMeta } from './model.js';
+import { useLocale } from './parseInput.js';
 import { Sheet } from './sheet.js';
 import { StyleTable } from './style.js';
 
@@ -140,12 +141,13 @@ export class Workbook {
   /** Evaluate formula text at a cell without storing it. `host` is where relative references are anchored. */
   evaluate(text: string, sheet: Sheet, r = 0, c = 0, host: { r: number; c: number } = { r, c }): Value {
     let f: Formula;
-    try { f = compile(text.replace(/^=/, ''), { ...host, sheetId: this.sheetIdOf }, this.sheets.length + ':' + this.sheets.map((s) => s.name).join('|')); } catch { return ERR.NAME; }
+    try { f = compile(text.replace(/^=/, ''), { ...host, sheetId: this.sheetIdOf }, this.sheets.map((s) => s.id + ':' + s.name).join('|')); } catch { return ERR.NAME; }
     return this.evalFormula(f, sheet, r, c);
   }
+  /** @internal LAMBDA calls made by the formula being calculated. */ calls = 0;
   evalFormula(f: Formula, sheet: Sheet, r: number, c: number): Value {
-    const v = new EvalContext(this, sheet, r, c, f).eval(f.ast);
-    return v;
+    const was = useLocale(this.locale), n = this.calls; this.calls = 0;
+    try { return new EvalContext(this, sheet, r, c, f).eval(f.ast); } catch (e) { if (e instanceof TooLong) return ERR.NUM; throw e; } finally { useLocale(was); this.calls = n; }
   }
   /** Per-recalculation memo for expensive indexes (lookup tables etc.). */
   cached<T>(key: string, build: () => T): T {
@@ -315,7 +317,7 @@ export class Workbook {
     let v = this.evalFormula(f, n.sheet, n.r, n.c);
     if (v instanceof UnionVal) v = v.areas.length === 1 ? v.areas[0] : ERR.VALUE;
     if (v instanceof LambdaVal) v = ERR.CALC;
-    if (v instanceof RangeVal) { try { v = v.rows === 1 && v.cols === 1 ? v.at(0, 0) : v.toMatrix(true); } catch (e) { if (!(e instanceof CellError)) throw e; v = e; } }
+    if (v instanceof RangeVal) { try { v = v.rows === 1 && v.cols === 1 ? v.at(0, 0) : v.toMatrix(v.rows === MAX_ROWS || v.cols === MAX_COLS); } catch (e) { if (!(e instanceof CellError)) throw e; v = e; } }
     if (f.cse) v = fitCse(isMatrix(v) ? v : [[v as Scalar]], f.cse);
     if (isMatrix(v)) {
       if (v.length === 1 && v[0].length === 1) v = v[0][0];
@@ -442,20 +444,20 @@ export class Workbook {
   get canUndo() { return this.undoStack.length > 0; }
   get canRedo() { return this.redoStack.length > 0; }
   undo(): boolean {
-    const h = this.undoStack.pop();
+    const h = this.undoStack[this.undoStack.length - 1];
     if (!h) return false;
     const swap = h.undoWith, ops = swap ? this.capture(swap) : h.ops.slice().reverse().map(invert);
     if (swap) { h.ops = ops.slice().reverse().map(invert); h.undoWith = h.redoWith = undefined; } else this.replay(ops);
-    this.redoStack.push(h);
+    this.undoStack.pop(); this.redoStack.push(h);
     this.finish(ops, h.label, 'undo');
     this.restoreState?.(h.before);
     return true;
   }
   redo(): boolean {
-    const h = this.redoStack.pop();
+    const h = this.redoStack[this.redoStack.length - 1];
     if (!h) return false;
     if (h.redoWith) { h.ops = this.capture(h.redoWith); h.undoWith = h.redoWith = undefined; } else this.replay(h.ops);
-    this.undoStack.push(h);
+    this.redoStack.pop(); this.undoStack.push(h);
     this.finish(h.ops, h.label, 'redo');
     this.restoreState?.(h.after);
     return true;
@@ -580,7 +582,7 @@ export class Workbook {
     const { axis, at, n } = op, info = axis === 'row' ? s.rowInfo : s.colInfo;
     const next = new Map<number, DimInfo>();
     if (n > 0) {
-      if (axis === 'row') { if (at < s.rows.length || op.data?.cells.length) { while (s.rows.length < at) s.rows.length = at; s.rows.splice(at, 0, ...blank(n, op.data?.cells)); trimRows(s); } }
+      if (axis === 'row') { if (at < s.rows.length || op.data?.cells.length) { while (s.rows.length < at) s.rows.length = at; s.rows = n < 5000 ? (s.rows.splice(at, 0, ...blank(n, op.data?.cells)), s.rows) : s.rows.slice(0, at).concat(blank(n, op.data?.cells), s.rows.slice(at)); trimRows(s); } }
       else for (let r = 0; r < Math.max(s.rows.length, op.data?.cells.length ?? 0); r++) {
         const ins = op.data?.cells[r]; let row = s.rows[r];
         if (!row) { if (!ins?.length) continue; row = s.rows[r] = []; }
@@ -789,7 +791,12 @@ export class Workbook {
     this.transact('Delete Sheet', () => {
       this.deriving++;
       try {
-      this.rewriteFormulas((_h, _r, _c, f) => f.mapOps((o) => (o.t === 'ref' && (o.sheet === s.id || o.sheet2 === s.id) ? { ...o, dead: true } : o)));
+      this.rewriteFormulas((_h, _r, _c, f) => f.mapOps((o) => {
+        if (o.t !== 'ref' || (o.sheet !== s.id && o.sheet2 !== s.id)) return o; if (typeof o.sheet !== 'number' || o.sheet2 === undefined || o.sheet === o.sheet2) return { ...o, dead: true };
+        // Sheet1:Sheet3 without its end becomes the sheets that are left
+        const i = this.sheets.findIndex((x) => x.id === o.sheet), j = this.sheets.findIndex((x) => x.id === o.sheet2), d = i < j ? 1 : -1, a = o.sheet === s.id ? this.sheets[i + d].id : o.sheet, b = o.sheet2 === s.id ? this.sheets[j - d].id : o.sheet2;
+        return { ...o, sheet: a, sheet2: a === b ? undefined : b };
+      }));
       const names = this.meta.names.filter((n) => n.scope !== s.id);
       if (names.length !== this.meta.names.length) this.setWb('names', names);
       } finally { this.deriving--; }

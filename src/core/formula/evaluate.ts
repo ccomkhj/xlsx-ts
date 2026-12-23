@@ -6,7 +6,7 @@ import type { BinOp, NameRef, Node, Ref, SRef } from './ast.js';
 import { bool, compare, num, scalar, str } from './coerce.js';
 import { refRange, type Formula } from './formula.js';
 import { getFunction, type FnSpec } from './registry.js';
-import { isMatrix, isRef, isScalar, LambdaVal, OMITTED, RangeVal, UnionVal, type Matrix, type Scalar, type Scope, type Value } from './values.js';
+import { isMatrix, isRef, isScalar, LambdaVal, MAX_CELLS, OMITTED, RangeVal, UnionVal, type Matrix, type Scalar, type Scope, type Value } from './values.js';
 
 const MAX_DEPTH = 1200;
 
@@ -128,6 +128,7 @@ export class EvalContext {
   call(f: LambdaVal, args: Value[]): Value {
     if (f.native) { try { return f.native(args); } catch (e) { if (e instanceof CellError) return e; throw e; } }
     if (args.length > f.params.length) return ERR.VALUE;
+    if (++this.wb.calls > 1e7) throw new TooLong();
     let scope = f.scope;
     for (let i = 0; i < f.params.length; i++) {
       if (i >= args.length && !f.params[i].optional) return ERR.VALUE;
@@ -180,6 +181,7 @@ export class EvalContext {
     let R = 1, C = 1;
     const ks = a.map((_, i) => kindAt(fn, i));
     a.forEach((v, i) => { if ((ks[i] === 's' || ks[i] === 'e') && isMatrix(v)) { R = Math.max(R, v.length); C = Math.max(C, v[0].length); } });
+    if (R * C > MAX_CELLS) return ERR.NUM;
     const out: Matrix = [];
     for (let i = 0; i < R; i++) {
       const row: Scalar[] = [];
@@ -206,6 +208,7 @@ export class EvalContext {
     if (a instanceof UnionVal || b instanceof UnionVal) return ERR.VALUE;
     const x = toArr(a), y = toArr(b);
     const R = Math.max(x.length, y.length), C = Math.max(x[0].length, y[0].length);
+    if (R * C > MAX_CELLS) return ERR.NUM;
     const out: Matrix = new Array(R);
     for (let i = 0; i < R; i++) {
       const row: Scalar[] = new Array(C);
@@ -236,6 +239,8 @@ const pick = (m: Matrix, i: number, j: number): Scalar => {
   if (!row) return ERR.NA;
   return row.length === 1 ? row[0] : j < row.length ? row[j] : ERR.NA;
 };
+/** A formula that would run for minutes is stopped. */
+export class TooLong extends Error {}
 const areas = (v: Value): RangeVal[] | null => (v instanceof RangeVal ? [v] : v instanceof UnionVal ? v.areas : null);
 
 export function lift1(v: Value, f: (x: Scalar) => Scalar): Value {

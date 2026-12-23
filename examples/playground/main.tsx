@@ -19,6 +19,8 @@ function Pair() {
   const [pair] = useState(() => { const host = new api.CollabHost(demo()); return ['Sam Rivera', 'Priya Nair'].map((name) => { let c!: api.Collab; const link = host.connect((m) => setTimeout(() => c.receive(m), 40)); c = new api.Collab(new Workbook(), { name, send: (m) => setTimeout(() => link.receive(m), 40) }); c.open(); return c; }); }); (window as any).pair = pair;
   return <div style={{ display: 'grid', gridTemplateRows: '1fr 1fr', height: '100%', gap: 6 }}>{pair.map((c, i) => <Spreadsheet key={i} collab={c} user={c.peer.name} chrome={i ? 'compact' : 'full'} ref={(r: SpreadsheetRef | null) => { (window as any)['sheet' + (i || '')] = r; }} />)}</div>;
 }
+/** For tests: `setProps` replaces the props. */
+function Lab() { const [p, setP] = useState<any>({}); (window as any).setProps = setP; return p.two ? <>{[0, 1].map((i) => (p.two > i ? <div key={i} style={{ height: '50%' }}><Spreadsheet {...p} two={undefined} /></div> : null))}</> : <Spreadsheet {...p} ref={(r: SpreadsheetRef | null) => { (window as any).sheet = r; }} />; }
 (window as any).api = api;
 (window as any).fieldLabel = (t: string) => FIELD_TYPES.find((f) => f.type === t)?.label;
-createRoot(document.getElementById('root')!).render(<StrictMode>{q.has('pair') ? <Pair /> : q.has('rows') ? <Bound /> : <App />}</StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode>{q.has('lab') ? <Lab /> : q.has('pair') ? <Pair /> : q.has('rows') ? <Bound /> : <App />}</StrictMode>);

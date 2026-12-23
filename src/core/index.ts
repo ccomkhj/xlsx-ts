@@ -10,6 +10,7 @@ export { dateToSerial, serialToParts } from './dates.js';
 export { formatValue, adjustDecimals } from './numfmt.js';
 export { parseInput } from './parseInput.js';
 export { displayText, editText, fieldAt } from './display.js';
+export { FormulaSyntaxError } from './formula/parser.js';
 export type { Scalar, Matrix, Value } from './formula/values.js';
 export { def as defineFunction, listFunctions, type FnSpec, type FnCategory } from './formula/registry.js';
 export * from './edit.js';

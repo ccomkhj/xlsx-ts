@@ -57,8 +57,7 @@ export function parse(tokens: Token[]): { ast: Node; ops: Operand[] } {
   const isRefNode = (n: Node): boolean => n.t === 'op' || n.t === 'range' || n.t === 'isect' || n.t === 'union' || n.t === 'spill' || n.t === 'call';
   function rangeExpr(): Node {
     let a = postfix();
-    while (isOp(peek(), ':')) { i++; ws(); a = { t: 'range', a, b: postfix() }; }
-    return a;
+    for (;;) { const save = i; if (!isOp(peek(), ':')) { i = save; return a; } i++; ws(); a = { t: 'range', a, b: postfix() }; } // a space may be an intersection
   }
   function postfix(): Node {
     let a = primary();
