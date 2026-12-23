@@ -21,8 +21,8 @@ import type { GridView } from './view.js';
 
 export type CellHit = { box: Box; r: number; c: number } & ({ kind: 'filter' } | { kind: 'list' } | { kind: 'check' } | { kind: 'field'; hit: FieldHit });
 export interface PaneInfo { rows: number[]; cols: number[]; /** Clip rectangle in canvas pixels. */ x: number; y: number; w: number; h: number; fr: boolean; fc: boolean }
-interface Item { r: number; c: number; x: number; y: number; w: number; h: number; cell: Cell | undefined; look: Look; merge: Range | null }
-interface TextItem { it: Item; text: string; fmt: Formatted; font: string; align: 'left' | 'center' | 'right'; x: number; w: number; /** Width including overflow. */ ox: number; ow: number; lines?: string[] }
+export interface Item { r: number; c: number; x: number; y: number; w: number; h: number; cell: Cell | undefined; look: Look; merge: Range | null }
+export interface TextItem { it: Item; text: string; fmt: Formatted; font: string; align: 'left' | 'center' | 'right'; x: number; w: number; /** Width including overflow. */ ox: number; ow: number; lines?: string[] }
 
 const isEmpty = (cell: Cell | undefined) => !cell || (cell.v === null && !cell.f && !cell.x?.files && !cell.x?.checkbox);
 
@@ -149,14 +149,17 @@ export class Painter {
       } return undefined;
     };
     if (bar || sp.length || ic) out.under = draw((p) => { if (bar) p.bar(it, bar, t); for (const q of sp) drawSparkline(p.c, q, p.sparkValues(s, q), 2, 2, w - 4, h - 4); if (ic) { const sz = Math.min(13, h - 2); drawIcon(p.c, ic.set, ic.index, ic.count, 3, (h - sz) / 2, sz); } });
-    if (cell?.x?.files || cell?.x?.checkbox || (ty && FIELD_PAINTED.has(ty) && !/^(url|email|phone)$/.test(ty) && !(cell?.v instanceof CellError) && (ty === 'checkbox' || (cell && cell.v !== null)))) { // the same chip or check box many times is drawn once
+    if (look.st.rotate || (cell?.x?.rich && !cell.f)) { const q = this.layout(it, t, 1, new Set()); if (q && (look.st.rotate || q.ow <= it.w)) out.over = draw((p) => p.text(q, t, 1)); }
+    else if (cell?.x?.files || cell?.x?.checkbox || (ty && FIELD_PAINTED.has(ty) && !/^(url|email|phone)$/.test(ty) && !(cell?.v instanceof CellError) && (ty === 'checkbox' || (cell && cell.v !== null)))) { // the same chip or check box many times is drawn once
       const key = cell?.x ? '' : JSON.stringify([look.field?.id, look.field?.name, ty, cell?.v ?? null, w, h, look.bg, look.fg, look.st]); out.over = this.arts.get(key); if (!out.over) { out.over = draw((p) => p.content({ ...it, look: { ...look, cf: null } }, t, 1)); if (key && out.over) { if (this.arts.size > 3000) this.arts.clear(); this.arts.set(key, out.over); } }
     }
     return out;
   }
   /** The picture an IMAGE formula shows here, unless the address is to be shown instead. */
   private picture(cell: Cell | undefined) { const im = this.ctl.sheet.meta.showFormulas ? null : cellImage(cell); return im && this.ctl.imageState(im.url) !== 'text' ? im : null; }
-  private layout(it: Item, t: GridTheme, z: number, covered: Set<number>): TextItem | null {
+  /** A painter for printing: columns at their real width, whatever the zoom. */
+  static still(ctl: Controller, img: ImageCache) { const x = document.createElement('canvas').getContext('2d')!; return new Painter({ colW: (k: number) => ctl.sheet.colGeom.size(k) } as unknown as GridView, x, ctl, img); }
+  layout(it: Item, t: GridTheme, z: number, covered: Set<number>): TextItem | null {
     const { cell, look } = it, s = this.ctl.sheet;
     if (!cell || cell.v === null || cell.v === '') { if (!(cell?.f && s.meta.showFormulas)) return null; }
     if (cell!.x?.checkbox && !look.field) return null;
@@ -302,8 +305,9 @@ export class Painter {
     const s = this.ctl.sheet, v = this.v, rows = p.rows, cols = p.cols;
     // include the neighbours above/left, whose bottom/right borders touch the pane edge
     const edge = (r: number, k: number) => { const cf = s.meta.cf.length ? this.ctl.cf(s).at(r, k)?.style : undefined; const st = s.style(r, k); return cf && (cf.bt || cf.bb || cf.bl || cf.br) ? { ...st, ...(cf as Style) } : st; };
+    const merged = s.meta.merges.length > 0;
     for (const r of rows) for (const k of cols) {
-      const st = edge(r, k);
+      let st = edge(r, k); const m = merged ? s.mergeAt(r, k) : null; if (m) st = { ...st, bt: r === m.r1 ? st.bt : undefined, bb: r === m.r2 ? st.bb : undefined, bl: k === m.c1 ? st.bl : undefined, br: k === m.c2 ? st.br : undefined }; // no lines through a merged cell
       if (!(st.bt || st.bb || st.bl || st.br || st.dd || st.du)) continue;
       const x = v.colX(k), y = v.rowY(r), w = v.colW(k), h = v.rowH(r);
       if (st.bt) this.edgeLine(st.bt, x - 1, y - 1, w + 1, true, t, z);

@@ -1,6 +1,6 @@
 import { cellRange, contains, inRange, intersects, MAX_COLS, MAX_ROWS, sameRange, type Axis, type Range } from './address.js';
 import { displayText, editText } from './display.js';
-import { clipToUsed, computedCells, computedError, EditError, isFullCols, isFullRows, moveRange, refuseParts, setInput, setValue } from './edit.js';
+import { clipToUsed, computedCells, computedError, dropPivots, EditError, isFullCols, isFullRows, moveRange, refuseParts, setInput, setValue } from './edit.js';
 import { CellError } from './errors.js';
 import { binScalar } from './formula/evaluate.js';
 import type { BinOp } from './formula/ast.js';
@@ -139,6 +139,7 @@ export function paste(s: Sheet, target: Range, clip: Clip, o: PasteOptions = {})
   wb.transact('Paste', () => {
     if (mode === 'widths') { for (let j = 0; j < W * reps[1]; j++) wb.putDim(s, 'col', out.c1 + j, { size: clip.widths[j % W] }); return; }
     if (mode === 'validation') { pasteRules(s, clip, out, H, W, reps, false, true); return; }
+    if (mode !== 'formats' && mode !== 'comments') dropPivots(s, [out]);
     const join = mode === 'all' || mode === 'noBorders' || mode === 'values' || mode === 'formulas' || mode === 'valuesFormats' || mode === 'formulasFormats' ? joinTables(s, out) : null;
     const styleIds = new Map<Style, number>(), fixed = mode === 'formats' || mode === 'comments' ? null : computedCells(s, out); let kept: TableColumn | null = null, wrote = false;
     const compiled = new Map<string, ReturnType<Workbook['compile']>>();
@@ -249,6 +250,7 @@ function cutOut(a: Range, b: Range): Range[] {
 export function pasteText(s: Sheet, target: Range, rows: string[][], raw = false): PasteResult {
   const { out, H, W, rows: to } = areaFor(s, target, rows.length, rows.reduce((m, r) => Math.max(m, r.length), 1)), h = to ? to.length : out.r2 - out.r1 + 1, w = out.c2 - out.c1 + 1, merged = s.meta.merges.some((m) => intersects(m, out));
   refuseParts(s, [out], true); s.wb.transact('Paste', () => {
+    dropPivots(s, [out]);
     const join = joinTables(s, out), fixed = computedCells(s, out); let kept: TableColumn | null = null, wrote = false;
     for (let i = 0; i < h; i++) for (let c = out.c1; c <= out.c2; c++) {
       const r = to ? to[i] : out.r1 + i, t = rows[i % H][(c - out.c1) % W] ?? ''; if (merged) { const m = s.mergeAt(r, c); if (m && (m.r1 !== r || m.c1 !== c)) continue; } const q0 = fixed?.(r, c); if (q0) { kept = q0; continue; } wrote = true;

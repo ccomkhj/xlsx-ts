@@ -1,7 +1,7 @@
 import { type Range } from './address.js';
 import { daysInMonth, serialToParts, ymdToSerial } from './dates.js';
 import { cellFormat, displayText } from './display.js';
-import { computedCells, computedError, EditError, refuseParts, setValue } from './edit.js';
+import { computedCells, computedError, dropPivots, EditError, refuseParts, setValue } from './edit.js';
 import type { Scalar } from './formula/values.js';
 import type { Cell, TableColumn } from './model.js';
 import { formatKind, isDateFormat } from './numfmt.js';
@@ -137,7 +137,8 @@ export function fillDir(s: Sheet, g: Range, dir: 'down' | 'right' | 'up' | 'left
 }
 /** Fill Series dialog. */
 export function fillSeries(s: Sheet, g: Range, o: { by: 'rows' | 'cols'; type: 'linear' | 'growth' | 'date'; unit?: 'day' | 'weekday' | 'month' | 'year'; step: number; stop?: number }) {
-  s.wb.transact('Series', () => {
+  refuseParts(s, [g], true); s.wb.transact('Series', () => {
+    dropPivots(s, [g]);
     const lines = o.by === 'cols' ? g.c2 - g.c1 + 1 : g.r2 - g.r1 + 1, len = o.by === 'cols' ? g.r2 - g.r1 + 1 : g.c2 - g.c1 + 1;
     for (let l = 0; l < lines; l++) {
       const p = (i: number): [number, number] => (o.by === 'cols' ? [g.r1 + i, g.c1 + l] : [g.r1 + l, g.c1 + i]);

@@ -1,3 +1,4 @@
+import { EditError } from './edit.js';
 import { cellRange, inRange, intersects, MAX_COLS, MAX_ROWS, rangeName, type Range } from './address.js';
 import { serialToParts } from './dates.js';
 import { CellError, ERR } from './errors.js';
@@ -530,11 +531,20 @@ export function renderPivot(wb: Workbook, sheet: Sheet, pivot: Pivot, opts: { /*
 }
 /** Render a pivot and record it on the sheet, adding it when new. */
 export function savePivot(wb: Workbook, sheet: Sheet, pivot: Pivot): Pivot {
+  wb.afterLoad(() => { refreshPivots(wb, sheet); }, sheet); // formulas in the source have no results yet while a workbook is being built
   return wb.transact('Pivot Table', () => {
     const known = sheet.meta.pivots.find((x) => x.id === pivot.id), p = renderPivot(wb, sheet, { ...pivot, extent: pivot.extent ?? known?.extent });
     wb.setMeta(sheet, 'pivots', known ? sheet.meta.pivots.map((x) => (x.id === p.id ? p : x)) : [...sheet.meta.pivots, p]);
     return p;
   });
+}
+/** The pivot with a value renamed, when `r, c` shows the caption of a value; null for other cells. An empty text brings the standard name back. */
+export function pivotCaption(sheet: Sheet, r: number, c: number, text: string): Pivot | null {
+  const p = sheet.meta.pivots.find((x) => x.extent && inRange(x.extent, r, c)), was = sheet.value(r, c); if (!p || typeof was !== 'string') return null;
+  const i = p.values.findIndex((v) => pivotValueName(v) === was); if (i < 0) return null; const name = text.trim();
+  const g = p.extent!; let first = true; for (let q = g.r1; q < r && first; q++) for (let k = g.c1; k <= g.c2; k++) if (typeof sheet.value(q, k) === 'number') { first = false; break; } if (!first) return null; // an item that happens to be called like the value
+  if (name && (p.values.some((v, k) => k !== i && pivotValueName(v).toLowerCase() === name.toLowerCase()) || pivotFields(sheet.wb, p.source, sheet).some((f) => f.name.toLowerCase() === name.toLowerCase()))) throw new EditError(`The PivotTable already has a field called “${name}”.`);
+  return { ...p, values: p.values.map((v, k) => (k === i ? { ...v, name: name || undefined } : v)) };
 }
 /** Delete a pivot table and everything it wrote. */
 export function removePivot(wb: Workbook, sheet: Sheet, id: string) {

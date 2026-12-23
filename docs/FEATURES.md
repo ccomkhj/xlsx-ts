@@ -21,7 +21,7 @@ What the component does, compared with Excel and Airtable, and where it falls sh
 | Slicers | Filter tables, or one or more PivotTables, with buttons on the sheet |
 | Charts | Column, bar, line, area (plain, stacked, 100%), pie, doughnut, scatter, bubble, radar, combo, waterfall, funnel, treemap, histogram, box plot, candlestick, heatmap, gauge; trend lines, secondary axis, data labels, PNG and SVG export |
 | Review | Threaded comments, notes, sheet and workbook protection, change history |
-| Printing | Page setup with orientation, paper, margins, scaling, print area, repeated rows, page breaks, headers and footers; prints chips, stars, thumbnails, charts and sparklines as shown |
+| Printing | Page setup with orientation, paper, margins, scaling, print area, repeated rows and columns, page breaks, headers and footers; wide sheets on further pages when a percentage is set; prints chips, stars, thumbnails, charts and sparklines as shown |
 | Other | Sheets selected together and edited together, sparklines, pictures, shapes, links, named ranges, trace precedents and dependents, find and replace with wildcards, dark mode, touch |
 
 Where it deliberately differs from Excel:
@@ -30,6 +30,8 @@ Where it deliberately differs from Excel:
 - Panes are not frozen when the frozen part would fill the window. Excel freezes it anyway and the rest cannot be scrolled.
 - Text that only looks like a formula, such as `- call back` or `+1-800-555-0100`, stays text.
 - Printing shrinks wide sheets to the width of the page unless you set a percentage. Excel prints the extra columns on further pages.
+- With several sheets selected, typing, pasting, filling, formatting, inserting, deleting and page setup change all of them, or none when one refuses. Sorting, filters, tables, charts, PivotTables and other single-sheet commands ask you to ungroup first. Going to a sheet outside the group ends it.
+- At most 50,000 rows are printed at once; a print area picks others.
 - Find looks at both what a cell shows and what was typed.
 
 ## Formulas

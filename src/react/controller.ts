@@ -9,6 +9,7 @@ import * as E from '../core/edit.js';
 import { isError } from '../core/errors.js';
 import { isReadOnlyField } from '../core/fields.js';
 import { autoFill, type FillMode } from '../core/fill.js';
+import { pivotCaption, savePivot } from '../core/pivot.js';
 import { FormulaSyntaxError } from '../core/formula/parser.js';
 import type { Attachment, Cell, Drawing, Table, Validation } from '../core/model.js';
 import { parseInput } from '../core/parseInput.js';
@@ -151,12 +152,13 @@ export class Controller {
   dispose() { this.off(); const wb = this.wb, l = GRIDS.get(wb)!; if (l.includes(this)) l.splice(l.indexOf(this), 1); if (wb.captureState === this.capture) { wb.captureState = wb.restoreState = undefined; l[l.length - 1]?.lead(); } this.listeners.clear(); }
   subscribe = (f: () => void) => { this.listeners.add(f); return () => { this.listeners.delete(f); }; };
   /** Re-render UI and repaint the grid. */
-  notify() { this.tick++; this.view?.invalidate(); for (const f of [...this.listeners]) f(); }
+  notify() { if (this.within) return; this.tick++; this.view?.invalidate(); for (const f of [...this.listeners]) f(); }
   cf(s: Sheet = this.sheet) { let e = this.cfs.get(s); if (!e) this.cfs.set(s, (e = new CfEngine(s))); return e; }
   get readOnly() { return !!this.options.readOnly; }
 
   // ---- feedback ----------------------------------------------------------------------------------------------
   toast(text: string, kind: Toast['kind'] = 'info', action?: Toast['action']) {
+    if (kind === 'error') this.refused = true;
     const t: Toast = { id: uid(), text, kind, action };
     this.toasts = [...this.toasts.slice(-2), t]; this.notify();
     setTimeout(() => { this.toasts = this.toasts.filter((x) => x !== t); this.notify(); }, kind === 'error' ? 6000 : 4000);
@@ -194,7 +196,7 @@ export class Controller {
     if (s === this.sheet) return;
     if (this.edit && this.edit.text[0] === '=' && this.canPoint()) { this.saveScroll(); this.sheet = s; this.loadScroll(); this.notify(); return; }
     if (this.edit && !this.commit()) return;
-    this.saveScroll(); this.sheet = s; this.loadScroll(); this.drawing = null; this.traces = []; this.notify();
+    this.saveScroll(); this.sheet = s; this.loadScroll(); this.drawing = null; this.traces = []; this.leaveGroup(); this.notify();
   }
   private saveScroll() { if (this.view) this.scrolls.set(this.sheet.id, { x: this.view.scrollX, y: this.view.scrollY, sel: this.sel }); }
   private loadScroll() {
@@ -356,9 +358,9 @@ export class Controller {
     if (this.edit) return true;
     const { r, c } = this.sel.active, s = this.sheet;
     if (!this.canEdit(r, c)) return false;
-    const spill = s.cell(r, c)?.p;
-    if (spill && opts.text === undefined) return false;
-    const old = editText(s, r, c).replace(/^\{(=.*)\}$/s, '$1'), cur = old[0] === "'" && this.wasText.some((x) => x.s === s && x.r === r && x.c === c) ? old.slice(1) : old, text = opts.text ?? cur;
+    const spill = s.cell(r, c)?.p, own = spill && spill.cell.f?.cse ? spill : null; // every cell of a Ctrl+Shift+Enter array shows its formula
+    if (spill && !own && opts.text === undefined) return false;
+    const old = editText(s, own ? own.r : r, own ? own.c : c).replace(/^\{(=.*)\}$/s, '$1'), cur = old[0] === "'" && this.wasText.some((x) => x.s === s && x.r === r && x.c === c) ? old.slice(1) : old, text = opts.text ?? cur;
     const caret = opts.caret ?? text.length;
     this.edit = { sheet: s, r, c, text, caret, selEnd: caret, mode: opts.mode ?? 'edit', where: opts.where ?? 'cell', original: cur };
     this.menu = null; this.reveal({ r, c }); this.notify();
@@ -369,9 +371,19 @@ export class Controller {
   private wasText: { s: Sheet; r: number; c: number }[] = [];
   /** Sheets selected together with the active one. Typing, clearing and formatting apply to all of them. */
   group = new Set<number>();
+  /** The other sheets selected together with the active one. */
+  get grouped(): Sheet[] { return this.group.size ? this.wb.sheets.filter((s) => s !== this.sheet && this.group.has(s.id) && !s.meta.hidden) : []; }
+  private within = false;
+  private refused = false;
+  /** Run a command on every grouped sheet, as one undo step: all sheets change or none. Stops after the first when a dialog opens; its answer applies to the group again. */
+  together(fn: () => void) {
+    const home = this.sheet, sel = this.sel, l = this.grouped, dialog = this.dialog; if (!l.length || this.within) { fn(); return; }
+    let done = sel; const pass = () => { this.within = true; try { for (const s of [home, ...l]) { this.sheet = s; this.sel = sel; this.refused = false; fn(); if (this.refused) throw new Refused(); if (s === home) done = this.sel; if (this.dialog !== dialog) return; } } finally { this.within = false; this.sheet = home; this.sel = done; } };
+    try { this.wb.transact('Edit Grouped Sheets', pass); this.lastCommand = pass; } catch (e) { if (!(e instanceof Refused)) throw e; } this.notify();
+  }
   /** Run an edit on the active sheet and on the sheets grouped with it, as one undo step. */
   onGroup(label: string, fn: (s: Sheet) => void) {
-    const l = [...this.group].map((id) => this.wb.sheetById(id)).filter((x): x is Sheet => !!x && x !== this.sheet && !x.meta.hidden); if (!l.length) { fn(this.sheet); return; }
+    const l = this.within ? [] : this.grouped; if (!l.length) { fn(this.sheet); return; }
     for (const s of l) if (E.isLocked(s, this.sel.ranges)) throw new E.EditError(`"${s.name}" is protected. Ungroup the sheets or unprotect it first.`);
     this.wb.transact(label, () => { fn(this.sheet); for (const s of l) fn(s); });
   }
@@ -380,7 +392,9 @@ export class Controller {
     this.edit = { ...this.edit, text, caret, selEnd, point: undefined, auto }; this.notify();
   }
   cancelEdit() { if (!this.edit) return; const s = this.edit.sheet; this.edit = null; if (s !== this.sheet) this.activateQuiet(s); this.notify(); this.focus(); }
-  private activateQuiet(s: Sheet) { this.saveScroll(); this.sheet = s; this.loadScroll(); }
+  private activateQuiet(s: Sheet) { this.saveScroll(); this.sheet = s; this.loadScroll(); this.leaveGroup(); }
+  /** Going to a sheet outside the group ends it, as in Excel. */
+  private leaveGroup() { if (this.group.size && !this.group.has(this.sheet.id)) this.group = new Set(); }
   /** Commit the edit. Returns false (and stays editing) when the entry is rejected. */
   private imageHosts = new Set<string>();
   /** An IMAGE formula can send cell contents to its address, so other sites wait for the user. */
@@ -402,9 +416,11 @@ export class Controller {
     const ranges = this.sel.ranges;
     const ok = (() => {
       try {
-        if (how === 'array') E.fillInput(s, [ranges[ranges.length - 1]], { r, c }, e.text, { cse: true });
-        else if (how === 'fill') E.fillInput(s, ranges, { r, c }, e.text);
-        else { const put = (t: Sheet) => this.wb.transact('Typing', () => { const x = t.cell(r, c), fresh = e!.text !== '' && (!x || (x.v === null && !x.f)) && this.options.extendLists !== false; if (fresh) E.continueFormat(t, r, c); E.setInput(t, r, c, e!.text); if (fresh) E.continueList(t, r, c); }); if (s === this.sheet) this.onGroup('Typing', put); else put(s); }
+        const each = (fn: (t: Sheet) => void) => (s === this.sheet ? this.onGroup('Typing', fn) : fn(s)), cap = how === 'normal' ? pivotCaption(s, r, c, e.text) : null;
+        if (cap) this.wb.transact('Rename Field', () => savePivot(this.wb, s, cap));
+        else if (how === 'array') each((t) => E.fillInput(t, [ranges[ranges.length - 1]], { r, c }, e!.text, { cse: true }));
+        else if (how === 'fill') each((t) => E.fillInput(t, ranges, { r, c }, e!.text));
+        else { const put = (t: Sheet) => this.wb.transact('Typing', () => { const x = t.cell(r, c), fresh = e!.text !== '' && (!x || (x.v === null && !x.f)) && this.options.extendLists !== false; if (fresh) E.continueFormat(t, r, c, e!.text); E.setInput(t, r, c, e!.text); if (fresh) E.continueList(t, r, c); }); each(put); }
         return true;
       } catch (err) {
         if (err instanceof FormulaSyntaxError) { this.openDialog('formulaError', { message: err.message, pos: err.pos + 1 }); return false; }
@@ -526,6 +542,7 @@ export class Controller {
   /** Paste from the internal clip. */
   paste(opts: PasteOptions = {}, clip = this.clip, target?: Range) {
     if (!clip) { this.toast('Copy something first.'); return; }
+    if (this.grouped.length && !this.within) { if (clip.cut) this.toast(UNGROUP, 'error'); else this.together(() => this.paste(opts, clip, target)); return; }
     const many = !target && !clip.cut && this.sel.ranges.length > 1 ? this.sel : null, to = target ?? this.range;
     try { if (!this.guard((many?.ranges ?? [to]).map((g) => pasteArea(this.sheet, g, clip, opts)))) return; } catch { /* reported by the paste itself */ }
     this.pasting = true;
@@ -559,11 +576,11 @@ export class Controller {
     if (!d.text) return;
     const rows = parseTsv(d.text), W = Math.max(...rows.map((r) => r.length));
     if (!this.guard([{ r1: target.r1, c1: target.c1, r2: Math.max(target.r1 + rows.length - 1, Math.min(target.r2, target.r1 + 1e5)), c2: Math.max(target.c1 + W - 1, Math.min(target.c2, target.c1 + 1e3)) }])) return;
-    this.run(() => { const res = pasteText(this.sheet, target, rows); this.selectRange(res.range, { r: res.range.r1, c: res.range.c1 }); this.view?.autoRowHeight(this.sheet, res.range.r1, res.range.r2); this.lastPaste = { range: res.range, target, sheet: this.sheet, clip: null }; });
+    this.together(() => this.run(() => { const res = pasteText(this.sheet, target, rows); this.selectRange(res.range, { r: res.range.r1, c: res.range.c1 }); this.view?.autoRowHeight(this.sheet, res.range.r1, res.range.r2); this.lastPaste = { range: res.range, target, sheet: this.sheet, clip: null }; }));
   }
   private pasteHtmlClip(c: Clip, target: Range) {
     if (!this.guard([{ r1: target.r1, c1: target.c1, r2: target.r1 + c.rows.length - 1, c2: target.c1 + c.cols.length - 1 }])) return;
-    this.run(() => { const res = pasteClip(this.sheet, cellRange(target.r1, target.c1), c, {}); this.selectRange(res.range, { r: res.range.r1, c: res.range.c1 }); this.view?.autoRowHeight(this.sheet, res.range.r1, res.range.r2); });
+    this.together(() => this.run(() => { const res = pasteClip(this.sheet, cellRange(target.r1, target.c1), c, {}); this.selectRange(res.range, { r: res.range.r1, c: res.range.c1 }); this.view?.autoRowHeight(this.sheet, res.range.r1, res.range.r2); }));
   }
   async readClipboard(valuesOnly = false) {
     try {
@@ -577,7 +594,7 @@ export class Controller {
     const p = this.painter; if (!p) return;
     if (!p.sticky) this.painter = null;
     const g = this.range;
-    if (this.guard([g])) this.run(() => { pasteClip(this.sheet, g, p.clip, { mode: 'formats' }); });
+    this.together(() => { if (this.guard([g])) this.run(() => { pasteClip(this.sheet, g, p.clip, { mode: 'formats' }); }); });
   }
 
   // ---- files -------------------------------------------------------------------------------------------------
@@ -628,13 +645,12 @@ export class Controller {
   // ---- fill, formatting --------------------------------------------------------------------------------------
   fillTo(dst: Range, mode: FillMode = 'auto') {
     const src = this.range;
-    if (!this.guard([dst])) return;
-    this.run(() => { autoFill(this.sheet, src, dst, mode); this.selectRange(dst, { r: src.r1, c: src.c1 }); this.lastFill = { src, dst, sheet: this.sheet }; });
+    this.together(() => { if (this.guard([dst])) this.run(() => { autoFill(this.sheet, src, dst, mode); this.selectRange(dst, { r: src.r1, c: src.c1 }); this.lastFill = { src, dst, sheet: this.sheet }; }); });
   }
   format(patch: StylePatch, label?: string) {
     if (!this.allowed('formatCells')) return;
     const s = this.sheet; if ('nf' in patch && patch.nf !== '@') { const was: Range[] = []; for (const g of this.sel.ranges) s.each(E.clipToUsed(s, g), (x, r, c) => { if (was.length < 20000 && typeof x.v === 'string' && !x.f && s.wb.styles.get(x.s).nf === '@') was.push(cellRange(r, c)); }); if (was.length) this.wasText.push(...was.map((g) => ({ s, r: g.r1, c: g.c1 }))); }
-    this.run(() => { this.onGroup(label ?? 'Format Cells', (t) => E.setStyle(t, this.sel.ranges, patch, label)); if ('nf' in patch) for (const g of this.sel.ranges) this.view?.widenRange(s, E.clipToUsed(s, g)); if ('size' in patch || 'wrap' in patch || 'font' in patch) { const d = this.data; if (d.r2 - d.r1 < 5000) this.view?.autoRowHeight(this.sheet, d.r1, d.r2); } }, true);
+    this.run(() => { this.onGroup(label ?? 'Format Cells', (t) => E.setStyle(t, this.sel.ranges, patch, label)); if ('nf' in patch) for (const g of this.sel.ranges) this.view?.widenRange(s, E.clipToUsed(s, g)); if ('size' in patch || 'wrap' in patch || 'font' in patch || 'rotate' in patch) { const d = this.data; if (d.r2 - d.r1 < 5000) this.view?.autoRowHeight(this.sheet, d.r1, d.r2); } }, true);
   }
   get activeStyle() { return this.sheet.style(this.sel.active.r, this.sel.active.c); }
   get activeFormat() { return cellFormat(this.sheet, this.sel.active.r, this.sel.active.c); }
@@ -657,11 +673,21 @@ export class Controller {
     const f = COMMANDS[name];
     if (!f) throw new Error(`Unknown command ${name}`);
     if (this.edit && !KEEP_EDIT.has(name) && !this.commit()) return;
+    if (this.group.size && !this.within && this.grouped.length) {
+      if (SINGLE_SHEET.has(name)) { this.toast(UNGROUP, 'error'); return; }
+      if (GROUPED.has(name) && !(name === 'autoSum' && this.single)) { const to = name === 'merge' && (arg ?? 'toggle') === 'toggle' ? (this.sheet.meta.merges.some((m) => this.overlaps(m)) ? 'none' : 'center') : arg; this.together(() => f(this, to)); return; }
+    }
     f(this, arg);
   }
   text(r: number, c: number) { return displayText(this.sheet, r, c); }
   overlaps(g: Range) { return this.sel.ranges.some((x) => intersects(x, g)); }
 }
+class Refused extends Error {}
+const UNGROUP = 'This works on one sheet at a time. Ungroup the sheets first: right-click a sheet tab.';
+/** Commands that change every sheet of a group. Typing, clearing, pasting, filling and formats do so by themselves. */
+const GROUPED = new Set('insertRows insertCols insertCells deleteRows deleteCols deleteCells setSize autofit hide unhide group ungroup outline merge borders setPage printArea pageBreak gridlines showFormulas freeze fill autoSum quickTotal insertCheckbox toggleCheck deleteBlankRows'.split(' '));
+/** Commands that Excel, too, offers for a single sheet only. */
+const SINGLE_SHEET = new Set('sort sortDialog sortDialogFor toggleFilter filterByCell insertTable createTable insertChart addChart recommendedCharts insertPivot insertSlicer addSlicers insertSparkline insertImage placeImage insertShape insertLink conditional manageRules validation removeDuplicates textToColumns flashFill quickAnalysis goalSeek whatIf subtotal protect deleteSheet duplicateSheet hideSheet comment dropCells insertMoved addField addRecord setCell attach'.split(' '));
 export const KEEP_EDIT = new Set<string>(['zoom', 'toggleFormulaBar']);
 export const COMMANDS: Record<string, (c: Controller, arg?: any) => void> = Object.create(null);
 

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { Workbook } from '../../src/core/workbook.js';
-import { clearAll, clearContents, continueFormat, continueList, deleteAxis, fillInput, insertAxis, moveRange, setInput, setStyle, shiftCells } from '../../src/core/edit.js';
+import { autoSum, clearAll, clearContents, continueFormat, continueList, deleteAxis, fillInput, insertAxis, mergeCells, moveRange, setInput, setStyle, shiftCells } from '../../src/core/edit.js';
 import { copy, paste, pasteText } from '../../src/core/clipboard.js';
-import { autoFill } from '../../src/core/fill.js';
-import { savePivot } from '../../src/core/pivot.js';
+import { autoFill, fillSeries } from '../../src/core/fill.js';
+import { pivotCaption, savePivot } from '../../src/core/pivot.js';
 import { fitNumber } from '../../src/core/numfmt.js';
 import { EN } from '../../src/core/locale.js';
 import { parseRange } from '../../src/core/address.js';
@@ -13,7 +13,7 @@ import { checkValidation } from '../../src/core/validation.js';
 
 const R = (t: string) => parseRange(t)!;
 const book = (rows: (string | null)[][]) => { const wb = new Workbook(), s = wb.addSheet('Data'); rows.forEach((x, r) => x.forEach((v, c) => { if (v !== null) setInput(s, r, c, v); })); return { wb, s }; };
-const type = (s: any, a: string, t: string) => { const g = R(a); s.wb.transact('Typing', () => { continueFormat(s, g.r1, g.c1); setInput(s, g.r1, g.c1, t); continueList(s, g.r1, g.c1); }); };
+const type = (s: any, a: string, t: string) => { const g = R(a); s.wb.transact('Typing', () => { continueFormat(s, g.r1, g.c1, t); setInput(s, g.r1, g.c1, t); continueList(s, g.r1, g.c1); }); };
 const f = (s: any, a: string) => { const g = R(a); return s.wb.formulaText(s, g.r1, g.c1) ?? s.value(g.r1, g.c1); };
 
 describe('PivotTables keep their cells', () => {
@@ -66,5 +66,42 @@ describe('text to columns', () => {
     const { s } = book([['a,b,c', 'keep'], ['d,e']]); expect(textToColumnsHits(s, R('A1:A2'), {})).toBe(1); expect(textToColumnsHits(s, R('A1:A2'), { to: { r: 0, c: 3 } })).toBe(0);
     textToColumns(s, R('A1:A2'), { to: { r: 0, c: 3 } }); expect([s.value(0, 0), s.value(0, 1), s.value(0, 3), s.value(0, 5), s.value(1, 4)]).toEqual(['a,b,c', 'keep', 'a', 'c', 'e']);
     textToColumns(s, R('A1:A2'), { to: { r: 1, c: 0 } }); expect([s.value(1, 0), s.value(1, 2), s.value(2, 0), s.value(2, 1)]).toEqual(['a', 'c', 'd', 'e']);
+  });
+});
+
+describe('whole PivotTables and arrays', () => {
+  const make = () => { const { wb, s } = book([['Region', 'Amount'], ['North', '1'], ['South', '2']]), p = wb.addSheet('Pivot'); const pv = savePivot(wb, p, { id: 'p', name: 'P', source: 'Data!A1:B3', r: 2, c: 0, rows: [{ field: 'Region' }], cols: [], values: [{ field: 'Amount', agg: 'sum' }], filters: [] } as any); return { wb, s, p, e: pv.extent! }; };
+  it('go when something else takes their place', () => {
+    for (const act of [(p: any, s: any, e: any) => deleteAxis(p, 'row', [[e.r1, e.r2]]), (p: any) => pasteText(p, R('A1'), Array(12).fill(['x', 'y', 'z'])), (p: any, s: any) => paste(p, R('A1:F20'), copy(s, [R('A1')])), (p: any, s: any) => moveRange(s, R('A1:F20'), p, 0, 0), (p: any) => shiftCells(p, R('A1:F20'), 'up'), (p: any) => fillSeries(p, R('A1:F20'), { by: 'cols', type: 'linear', step: 1 })]) {
+      const { wb, s, p, e } = make(); act(p, s, e); expect(p.meta.pivots.length, act.toString()).toBe(0); wb.undo(); expect(p.meta.pivots.length).toBe(1); expect(p.value(3, 0)).toBe('North');
+    }
+  });
+  it('moves with its cells', () => { const { p, e } = make(); moveRange(p, e, p, e.r1 + 1, 0); expect(p.meta.pivots.map((x) => x.r)).toEqual([3]); expect(p.value(4, 0)).toBe('North'); });
+  it('refuses merging', () => { const { p } = make(); expect(() => mergeCells(p, [R('A4:B4')])).toThrow(/PivotTable/); });
+  it('renames a value by typing over its caption', () => {
+    const { wb, p, e } = make(); let at: number[] = []; p.each(e, (x, r, c) => { if (x.v === 'Sum of Amount') at = [r, c]; }); expect(at.length).toBe(2);
+    savePivot(wb, p, pivotCaption(p, at[0], at[1], 'Money')!); expect(p.value(at[0], at[1])).toBe('Money'); expect(() => pivotCaption(p, at[0], at[1], 'amount')).toThrow(/already/); expect(pivotCaption(p, 3, 0, 'x')).toBeNull();
+  });
+  it('shows formula results in a workbook built with load', () => { const wb = new Workbook(); wb.load(() => { const s = wb.addSheet('Data'); wb.setRange(s, 0, 0, [['K', 'V'], ['a', '=1+1'], ['a', '=2+3']] as any); savePivot(wb, s, { id: 'p', name: 'P', source: 'Data!A1:B3', r: 0, c: 4, rows: [{ field: 'K' }], cols: [], values: [{ field: 'V', agg: 'sum' }], filters: [] } as any); }); let hit = false; wb.sheets.at(-1)!.each(R('E1:H9'), (x) => { if (x.v === 7) hit = true; }); expect(hit).toBe(true); });
+  it('keeps arrays whole', () => {
+    const { s } = book([['1'], ['2'], ['3']]), no = (fn: () => void) => expect(fn).toThrow(/part of an array/); fillInput(s, [R('B1:B3')], { r: 0, c: 1 }, '=A1:A3*2', { cse: true }); expect(s.value(2, 1)).toBe(6);
+    no(() => insertAxis(s, 'row', 1, 1)); no(() => deleteAxis(s, 'row', [[1, 1]])); no(() => mergeCells(s, [R('B2:C2')])); no(() => setInput(s, 1, 1, '5')); fillInput(s, [R('B2')], { r: 1, c: 1 }, '=A1:A3*3', { cse: true }); expect([s.value(0, 1), s.value(2, 1)]).toEqual([3, 9]);
+    insertAxis(s, 'row', 0, 1); insertAxis(s, 'col', 1, 1); expect(s.value(3, 2)).toBe(9); deleteAxis(s, 'row', [[1, 3]]); expect(s.value(1, 2)).toBeNull();
+  });
+});
+describe('lists and totals', () => {
+  it('AutoSum fills empty selected cells', () => {
+    const { s } = book([['1', '2', 'x'], ['3', '4', '5']]); autoSum(s, R('A3:C3')); expect([f(s, 'A3'), f(s, 'B3'), f(s, 'C3')]).toEqual(['=SUM(A1:A2)', '=SUM(B1:B2)', '=SUM(C2)']);
+    autoSum(s, R('E1:E2')); expect([f(s, 'E1'), f(s, 'E2')]).toEqual([null, '=SUM(A2:D2)']);
+  });
+  it('extends every range of a total, also below formulas it filled', () => {
+    const { s } = book([['Q', 'P', 'T'], ['1', '2', '=A2*B2'], ['2', '3', '=A3*B3'], ['3', '4', '=A4*B4'], ['4', '5', '=A5*B5'], [null, null, null], ['=SUM(A2:A5)', '=SUMPRODUCT(A2:A5,B2:B5)', '=SUM(C2:C5)&" A2:A5"']]);
+    type(s, 'B6', '9'); type(s, 'A6', '10'); expect([f(s, 'A7'), f(s, 'B7'), f(s, 'C6'), f(s, 'C7')]).toEqual(['=SUM(A2:A6)', '=SUMPRODUCT(A2:A6,B2:B6)', '=A6*B6', '=SUM(C2:C6)&" A2:A5"']);
+  });
+  it('continues formulas shared by three of five rows', () => { const { s } = book([['1', '=A1*2'], ['1', '5'], ['1', '=A3*2'], ['1', '=A4*2']]); type(s, 'A5', '7'); expect(s.value(4, 1)).toBe(14); });
+  it('leaves locked cells alone', () => { const { wb, s } = book([1, 2, 3, 4].map((i) => ['1', `=A${i}*2`])); setStyle(s, [R('A1:A9')], { locked: false }); wb.setMeta(s, 'protection', {} as any); type(s, 'A5', '7'); expect(s.value(4, 1)).toBeNull(); });
+  it('continues text, but not over a format typed', () => {
+    const { s } = book([[null]]); setStyle(s, [R('A1:A3')], { nf: '@' }); for (const a of ['A1', 'A2', 'A3']) setInput(s, R(a).r1, 0, '007'); type(s, 'A4', '012'); expect(s.value(3, 0)).toBe('012'); type(s, 'A5', '=1+1'); expect(s.value(4, 0)).toBe(2);
+    for (const a of ['C1', 'C2', 'C3']) setInput(s, R(a).r1, 2, '1/5/2026'); type(s, 'C4', '5%'); expect([s.value(3, 2), s.style(3, 2).nf]).toEqual([0.05, '0%']);
   });
 });

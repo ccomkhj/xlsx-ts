@@ -506,10 +506,14 @@ export class Workbook {
     try { fn(); } finally { this.txn = saved; this.loading = false; }
     this.rebuild(!keepValues);
     this.recalc();
+    if (this.later.size) { const l = [...this.later.values()]; this.later.clear(); this.load(() => { for (const f of l) f(); }, true); return; }
     this.version++;
     this.emit('change', { ops: [], label: 'Load', source: 'load' });
   }
   private loading = false;
+  private later = new Map<unknown, () => void>();
+  /** @internal Run `fn` once the workbook being loaded has been calculated; does nothing outside `load`. */
+  afterLoad(fn: () => void, key: unknown = fn) { if (this.loading) this.later.set(key, fn); }
 
   private deriving = 0;
   private push(op: Op) {

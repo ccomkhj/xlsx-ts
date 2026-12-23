@@ -1,14 +1,15 @@
 import { display } from '../core/display.js';
-import { styleCss } from '../core/clipboard.js';
 import { slicerState } from '../core/slicer.js';
-import { colName, inRange } from '../core/address.js';
-import { fitNumber, formatValue } from '../core/numfmt.js';
+import { colName, inRange, MAX_COLS, MAX_ROWS, type Range } from '../core/address.js';
+import { CellError } from '../core/errors.js';
+import { formatValue } from '../core/numfmt.js';
 import { nowSerial } from '../core/fields.js';
-import { fontOf, measure } from './grid/text.js';
+import { fontOf, lineHeight, measure } from './grid/text.js';
+import { Painter, type Item } from './grid/paint.js';
 import { resolveChart } from '../core/chartData.js';
 import { chartToSvgString } from './charts/ChartView.js';
 import type { Controller } from './controller.js';
-import { resolveColor } from './grid/colors.js';
+import { ink, resolveColor } from './grid/colors.js';
 import { lookAt } from './grid/looks.js';
 import { cellImage } from './grid/cellImage.js';
 import { gridTheme } from './grid/theme.js';
@@ -28,32 +29,90 @@ function band(t: string | undefined, edge: 'top' | 'bottom', c: Controller): str
   } flush();
   return Object.entries(part).map(([k, v]) => (v.length ? `@${edge}-${{ L: 'left', C: 'center', R: 'right' }[k]}{content:${v.join(' ')};font:12px Aptos,Calibri,Carlito,sans-serif;white-space:pre-line}` : '')).join('');
 }
-/** HTML page of the active sheet, honouring print area, titles, orientation, scale and page breaks. */
+/** Rows printed at most; more would take the browser minutes. */
+const MAX_PRINT = 50000;
+/** Without a chosen paper: Letter for US and Canadian English, else A4. */
+export const autoPaper = (c: Controller) => (/^en-(us|ca)$|^en$/i.test(c.wb.locale.id) ? 'Letter' : 'A4');
+const size = (p: { paper?: number }, c: Controller) => PAPER[p.paper ?? 0] ?? PAPER[autoPaper(c) === 'A4' ? 9 : 1];
+/** The cells to print: the print area, or everything used including pictures and text that runs past the last column. */
+function printed(c: Controller): { g: Range; cut: boolean } {
+  const s = c.sheet, a = s.meta.print?.area, u = a ? { ...a } : { ...(s.usedRange(true) ?? { r1: 0, c1: 0, r2: 0, c2: 0 }) };
+  if (a) { if (u.r1 === 0 && u.r2 >= MAX_ROWS - 1) u.r2 = Math.max(0, s.rowCount - 1); if (u.c1 === 0 && u.c2 >= MAX_COLS - 1) u.c2 = Math.max(0, s.colCount - 1); }
+  else {
+    let x = 0, y = 0; for (const { anchor: d } of s.meta.drawings) { x = Math.max(x, s.colGeom.offset(d.c) + +d.dx + +d.w); y = Math.max(y, s.rowGeom.offset(d.r) + +d.dy + +d.h); }
+    for (let r = u.r1; r <= Math.min(u.r2, u.r1 + 5000); r++) { const row = s.rows[r]; if (!row) continue; let k = Math.min(row.length - 1, u.c2); while (k >= 0 && (!row[k] || (row[k]!.v === null && !row[k]!.f))) k--; const v = k >= 0 ? row[k]!.v : null; if (typeof v !== 'string' || v.length < 4 || s.mergeAt(r, k)) continue; const st = s.style(r, k); if (!st.wrap && !st.rotate && (!st.align || st.align === 'left') && !s.tableAt(r, k)) x = Math.max(x, s.colGeom.offset(k) + measure(fontOf(st, 1), v) + 5); }
+    if (x) u.c2 = Math.max(u.c2, s.colGeom.indexAt(x - 1)); if (y) u.r2 = Math.max(u.r2, s.rowGeom.indexAt(y - 1));
+  }
+  const cut = u.r2 - u.r1 >= MAX_PRINT; if (cut) u.r2 = u.r1 + MAX_PRINT - 1; return { g: u, cut };
+}
+const line = (b: { style: string; color?: any }, c: Controller) => `${b.style === 'double' ? '3px double' : `${b.style === 'thick' ? 3 : /^medium/.test(b.style) ? 2 : 1}px ${/dash/i.test(b.style) ? 'dashed' : b.style === 'dotted' ? 'dotted' : 'solid'}`} ${resolveColor(b.color, c.wb.meta.theme) ?? '#000'}`;
+
+/** HTML pages of the active sheet, honouring print area, titles, orientation, scale and page breaks. Cells are laid out like on screen. */
 export function printHtml(c: Controller): string {
-  const s = c.sheet, p = s.meta.print ?? {}, u = p.area ?? s.usedRange(true) ?? { r1: 0, c1: 0, r2: 0, c2: 0 }, th = gridTheme(false, '#117a55'), cf = c.cf(s), rows: string[] = [], head: string[] = [], mg = p.margins ?? { l: 0.7, r: 0.7, t: 0.75, b: 0.75 }, m = { l: +mg.l || 0, r: +mg.r || 0, t: +mg.t || 0, b: +mg.b || 0 }, land = p.orientation === 'landscape', [pw, ph] = PAPER[p.paper ?? 0] ?? (/^en-(us|ca)$|^en$/i.test(c.wb.locale.id) ? PAPER[1] : PAPER[9]), wpx = ((land ? ph : pw) - m.l - m.r) * 96, hpx = ((land ? pw : ph) - m.t - m.b) * 96;
-  let c2 = u.c2; for (const d of s.meta.drawings) if (!p.area) { const x = s.colGeom.offset(d.anchor.c) + d.anchor.dx + d.anchor.w; c2 = Math.max(c2, s.colGeom.indexAt(x)); } const cols: number[] = []; for (let k = u.c1; k <= c2; k++) if (s.colGeom.size(k) > 0) cols.push(k); const total = cols.reduce((n, k) => n + s.colGeom.size(k), 0);
-  let r2 = Math.min(u.r2, u.r1 + 20000); if (!p.area) for (const d of s.meta.drawings) r2 = Math.max(r2, s.rowGeom.indexAt(s.rowGeom.offset(d.anchor.r) + d.anchor.dy + d.anchor.h));
-  const own = (t: string) => `<td class="h">${t}</td>`, letters = p.headings ? `<tr>${own('')}${cols.map((k) => own(colName(k))).join('')}</tr>` : '', wide = p.headings ? 40 : 0;
-  /** Text runs over empty neighbours like on screen and is cut at filled ones. */
-  const room = (r: number, k: number, d: 1 | -1, want: number) => { let got = 0, i = cols.indexOf(k) + d; for (; got < want && i >= 0 && i < cols.length; i += d) { const x = s.cell(r, cols[i]); if ((x && (x.v !== null || x.f || x.x?.files)) || s.mergeAt(r, cols[i])) break; got += s.colGeom.size(cols[i]); } return Math.min(got, want); };
-  const line = (r: number) => {
-    if (!s.rowGeom.size(r)) return ''; const td = cols.map((k) => {
-      const g = s.mergeAt(r, k); if (g && (g.r1 !== r || g.c1 !== k) && !(r === u.r1 && k === g.c1)) return ''; const l = lookAt(s, cf, r, k, th), v = display(s, r, k), st = l.st, num = typeof s.value(r, k) === 'number', css = [styleCss({ ...st, bg: undefined, color: undefined, bt: undefined, bb: undefined, bl: undefined, br: undefined }), l.bg ? `background:${l.bg}` : '', `color:${v.color ?? l.fg}`, !st.align && num ? 'text-align:right' : '', p.gridlines ? 'border:1px solid #d0d4d8' : ''];
-      for (const [q, n] of [['bt', 'top'], ['bb', 'bottom'], ['bl', 'left'], ['br', 'right']] as const) { const b = (l as any)[q] ?? st[q]; if (b) css.push(`border-${n}:${b.style === 'double' ? '3px double' : `${b.style === 'thick' ? 2 : /^medium/.test(b.style) ? 1.5 : 1}px ${/dash/i.test(b.style) ? 'dashed' : b.style === 'dotted' ? 'dotted' : 'solid'}`} ${resolveColor(b.color, c.wb.meta.theme) ?? '#000'}`); }
-      const im = cellImage(s.cell(r, k)), pic = im && c.imageState(im.url) === 'show' ? `<img referrerpolicy="no-referrer" src="${esc(im.url)}" style="display:block;margin:auto;${im.sizing === 2 ? '' : im.sizing === 3 ? `${im.width ? `width:${im.width}px;` : ''}${im.height ? `height:${im.height}px;` : ''}` : `width:100%;height:${(g ? s.rowGeom.offset(g.r2 + 1) - s.rowGeom.offset(g.r1) : s.rowGeom.size(r)) - 1}px;object-fit:${im.sizing ? 'fill' : 'contain'}`}">` : null;
-      const wpc = g ? s.colGeom.offset(g.c2 + 1) - s.colGeom.offset(g.c1) : s.colGeom.size(k), w = wpc - 7 - (st.indent ?? 0) * 9, hc = (g ? s.rowGeom.offset(g.r2 + 1) - s.rowGeom.offset(g.r1) : s.rowGeom.size(r)) - 1, font = fontOf(st, 1); const art = c.view?.painter.art(r, k, wpc - 1, hc, l, th) ?? {}, hide = l.cf?.icon?.hideValue || l.cf?.bar?.hideValue; let text = hide ? '' : v.text, box = `max-height:${hc}px`; if (art.under) css.push(`background-image:url(${art.under});background-size:${wpc - 1}px ${hc}px;background-repeat:no-repeat`, l.cf?.icon && !num ? 'padding-left:20px' : '');
-      if (text && !st.rotate && !pic) { const tw = measure(font, st.wrap ? '' : text); if (num && tw > w + 1 && !st.shrink) text = ((!st.nf || st.nf === 'General') && !l.field?.type ? fitNumber(s.value(r, k) as number, c.wb.locale, (q) => measure(font, q) <= w + 1) : null) ?? '#'.repeat(Math.max(1, Math.floor(w / measure(font, '#')))); else if (tw > w && !st.wrap && typeof s.value(r, k) === 'string' && !g && !l.field) { const al = st.align, q = tw - w + 2, a = al === 'right' ? room(r, k, -1, q) : al === 'center' ? room(r, k, -1, q / 2) : 0, b = al === 'right' ? 0 : room(r, k, 1, al === 'center' ? q / 2 : q); box += `;width:${w + a + b}px${a ? `;margin-left:-${a}px` : ''}`; } else if (st.shrink && tw > w) box += `;font-size:${Math.max(0.2, w / tw).toFixed(3)}em`; }
-      return `<td${g ? ` colspan="${cols.filter((x) => x >= g.c1 && x <= g.c2).length}" rowspan="${g.r2 - g.r1 + 1}"` : ''} style="${esc(css.filter(Boolean).join(';'))}">${pic ?? (art.over ? `<img src="${art.over}" style="display:block;margin:0 -3px;width:${wpc - 1}px;height:${hc}px" alt="${esc(v.text)}">` : `<div style="${box}">${esc(text)}</div>`)}</td>`;
-    }).join(''); return `<tr style="height:${s.rowGeom.size(r)}px${p.breaks?.includes(r) ? ';break-before:page' : ''}">${wide ? own(String(r + 1)) : ''}${td}</tr>`;
+  const s = c.sheet, p = s.meta.print ?? {}, u = printed(c).g, th = gridTheme(false, '#117a55'), cf = c.cf(s), mg = p.margins ?? { l: 0.7, r: 0.7, t: 0.75, b: 0.75 }, m = { l: +mg.l || 0, r: +mg.r || 0, t: +mg.t || 0, b: +mg.b || 0 }, land = p.orientation === 'landscape', [pw, ph] = size(p, c), wpx = Math.max(50, ((land ? ph : pw) - m.l - m.r) * 96), hpx = Math.max(50, ((land ? pw : ph) - m.t - m.b) * 96);
+  const X = (k: number) => s.colGeom.offset(k), Y = (r: number) => s.rowGeom.offset(r), H = p.headings ? 20 : 0, W = p.headings ? 40 : 0, pt = Painter.still(c, c.view?.images ?? ({ get: () => null, failed: () => false } as any)), covered = new Set<number>();
+  type Bit = { x: number; w: number; under: string; over: (dx: number, dy: number) => string };
+  const pos = (x: number, y: number, w: number, h: number) => `left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
+  /** One cell, or a merged range, as pieces placed relative to the sheet. */
+  const bit = (r: number, k: number, g: Range | null): Bit | null => {
+    const cell = s.cell(r, k), l = lookAt(s, cf, r, k, th), st = l.st, x = X(k), y = Y(r), w = (g ? X(g.c2 + 1) : X(k + 1)) - x, h = (g ? Y(g.r2 + 1) : Y(r + 1)) - y; if (!w || !h) return null;
+    const it: Item = { r, c: k, x, y, w, h, cell, look: l, merge: g }, art = pt.art(r, k, w - 1, h - 1, l, th), im = cellImage(cell), pic = im && c.imageState(im.url) === 'show', edge = (q: 'bt' | 'bb' | 'bl' | 'br') => (l.cf?.style as any)?.[q] ?? (g && (q === 'bb' || q === 'br') ? s.style(g.r2, g.c2)[q] : undefined) ?? st[q];
+    const bs = ([['bt', 'top'], ['bb', 'bottom'], ['bl', 'left'], ['br', 'right']] as const).flatMap(([q, n]) => { const b = edge(q); return b ? [`border-${n}:${line(b, c)}`] : []; });
+    let hold = '';
+    const parts: ((dx: number, dy: number) => string)[] = [], q = art.over || pic ? null : pt.layout(it, th, 1, covered); let x0 = x, x1 = x + w;
+    if (l.bg || g) hold = `background:${l.bg ?? '#fff'}`;
+    if (art.under) parts.push((dx, dy) => `<img src="${art.under}" style="${pos(x - dx, y - dy, w - 1, h - 1)}">`);
+    if (pic) parts.push((dx, dy) => `<img referrerpolicy="no-referrer" src="${esc(im!.url)}" style="${pos(x - dx, y - dy, im!.sizing === 3 && im!.width ? im!.width : w - 1, im!.sizing === 3 && im!.height ? im!.height : h - 1)};object-fit:${im!.sizing === 1 ? 'fill' : im!.sizing === 2 ? 'none' : im!.sizing ? 'fill' : 'contain'}">`);
+    if (art.over) parts.push((dx, dy) => `<img src="${art.over}" alt="${esc(display(s, r, k).text)}" style="${pos(x - dx, y - dy, w - 1, h - 1)}">`);
+    if (q) {
+      const lh = lineHeight(st, 1), lines = q.lines ?? [q.text], link = cell?.x?.link, err = cell?.v instanceof CellError, color = !l.hasColor && link ? '#0563c1' : !l.hasColor && err && !l.bg ? th.error : q.fmt.color ? ink(q.fmt.color, l.bg, th) : l.fg, n = lines.length, va = st.valign ?? 'bottom', sup = st.vertAlign === 'super' ? -0.35 : st.vertAlign === 'sub' ? 0.12 : 0;
+      let top = va === 'top' ? 1 : va === 'middle' ? (h - 1 - n * lh) / 2 : h - 1 - n * lh; if (va !== 'top' && top < 0 && n > 1) top = 1; if (sup) top += sup * lh; x0 = q.ox; x1 = q.ox + q.ow;
+      const deco = [st.underline || link ? 'underline' : '', st.strike ? 'line-through' : ''].filter(Boolean).join(' '), css = `top:${Math.round(top * 2) / 2}px;${deco ? `text-decoration:${deco}${st.underline === 'double' ? ' double' : ''};` : ''}`, side = (a: 'left' | 'right' | 'center', t: string) => `<span style="${css}${a === 'left' ? `left:${q.x - q.ox}px` : a === 'right' ? `right:${q.ox + q.ow - 1 - q.x - q.w}px;text-align:right` : `left:${q.x + q.w / 2 - q.ox}px;transform:translateX(-50%);text-align:center`}">${t}</span>`;
+      const f = q.fmt.fill !== undefined && q.fmt.fillAt !== undefined && !q.lines && q.text === q.fmt.text ? q.fmt.fillAt : -1, body = f >= 0 ? side('left', esc(q.text.slice(0, f))) + side('right', esc(q.text.slice(f))) : side(q.align, lines.map(esc).join('<br>'));
+      parts.push((dx, dy) => `<div class="t" style="${esc(`${pos(q.ox - dx, y - dy, q.ow - 1, h - 1)};font:${q.font};line-height:${lh}px;color:${color}`)}">${body}</div>`);
+    }
+    if (bs.length) parts.push((dx, dy) => `<div style="${pos(x - 1 - dx, y - 1 - dy, w + 1, h + 1)};${esc(bs.join(';'))}"></div>`);
+    if (!hold && !parts.length) return null;
+    return { x: x0, w: x1 - x0, under: hold ? `${hold}|${x - 1}|${y - 1}|${w + 1}|${h + 1}` : '', over: (dx, dy) => parts.map((f) => f(dx, dy)).join('') };
   };
-  if (letters) head.push(letters);
-  if (p.titleRows) for (let r = p.titleRows[0]; r <= p.titleRows[1]; r++) head.push(line(r)); for (let r = u.r1; r <= r2; r++) if (!p.titleRows || r < p.titleRows[0] || r > p.titleRows[1]) rows.push(line(r));
-  const x0 = s.colGeom.offset(u.c1), y0 = s.rowGeom.offset(u.r1), draw = s.meta.drawings.filter((d) => !p.area || inRange(u, d.anchor.r, d.anchor.c)).map((d) => { const q = d.anchor, a = { r: q.r, c: q.c, dx: +q.dx || 0, dy: +q.dy || 0, w: +q.w || 0, h: +q.h || 0 }, pos = `position:absolute;left:${s.colGeom.offset(a.c) + a.dx - x0 + wide}px;top:${s.rowGeom.offset(a.r) + a.dy - y0 + (wide ? 20 : 0)}px;width:${a.w}px;height:${a.h}px`; return d.kind === 'chart' ? `<div style="${pos};background:#fff">${chartToSvgString(resolveChart(c.wb, s, d.chart), d.chart, a.w, a.h)}</div>` : d.kind === 'slicer' ? (() => { const x = slicerState(c.wb, d.slicer); return `<div style="${pos};border:1px solid #b9c0c6;background:#fff;padding:6px;box-sizing:border-box;overflow:hidden"><b>${esc(d.slicer.title || x?.name || d.slicer.field)}</b>${(x?.items ?? []).map((i) => `<div style="margin-top:3px;padding:2px 6px;border:1px solid #d0d4d8;${i.on ? 'background:#cfe8dc' : 'color:#8a9299'}">${esc(i.label || '(blank)')}</div>`).join('')}</div>`; })() : d.kind === 'image' ? `<img src="${esc(d.src)}" style="${pos}">` : `<div style="${pos};border:${+(d.strokeWidth ?? 1) || 0}px solid ${esc(resolveColor(d.stroke) ?? 'transparent')};background:${esc(resolveColor(d.fill) ?? 'none')};border-radius:${d.shape === 'ellipse' ? '50%' : d.shape === 'roundRect' ? '10px' : 0};padding:6px;box-sizing:border-box">${esc(d.text ?? '')}</div>`; }).join('');
-  const full = total + wide, tall = s.rowGeom.offset(r2 + 1) - s.rowGeom.offset(u.r1) + (wide ? 20 : 0), zoom = p.scale && p.fitWidth === undefined && p.fitHeight === undefined ? p.scale / 100 : Math.max(0.1, Math.min(1, p.fitWidth === 0 ? 1 : (wpx * Math.max(1, p.fitWidth ?? 1)) / Math.max(1, full), p.fitHeight ? (hpx * p.fitHeight * 0.995) / Math.max(1, tall) : 1));
+  const memo = new Map<number, Bit[]>(), rowBits = (r: number) => { let l = memo.get(r); if (!l) { if (memo.size > 400) memo.clear(); l = []; for (let k = u.c1; k <= u.c2; k++) if (s.colGeom.size(k) && !s.mergeAt(r, k)) { const b = bit(r, k, null); if (b) l.push(b); } memo.set(r, l); } return l; };
+  const drawings = new Map<string, string>(), drawn = (d: (typeof s.meta.drawings)[number], w: number, h: number): string => { let t = drawings.get(d.id); if (t === undefined) drawings.set(d.id, (t = d.kind === 'chart' ? `<div class="d" style="background:#fff">${chartToSvgString(resolveChart(c.wb, s, d.chart), d.chart, w, h)}</div>` : d.kind === 'slicer' ? (() => { const x = slicerState(c.wb, d.slicer); return `<div class="d" style="border:1px solid #b9c0c6;background:#fff;padding:6px"><b>${esc(d.slicer.title || x?.name || d.slicer.field)}</b>${(x?.items ?? []).map((i) => `<div style="margin-top:3px;padding:2px 6px;border:1px solid #d0d4d8;${i.on ? 'background:#cfe8dc' : 'color:#8a9299'}">${esc(i.label || '(blank)')}</div>`).join('')}</div>`; })() : d.kind === 'image' ? `<img class="d" src="${esc(d.src)}">` : `<div class="d" style="border:${+(d.strokeWidth ?? 1) || 0}px solid ${esc(resolveColor(d.stroke) ?? 'transparent')};background:${esc(resolveColor(d.fill) ?? 'none')};border-radius:${d.shape === 'ellipse' ? '50%' : d.shape === 'roundRect' ? '10px' : 0};padding:6px">${esc(d.text ?? '')}</div>`)); return t; };
+  /** A block of rows and columns, cut at its edges. */
+  const quad = (r1: number, r2: number, c1: number, c2: number, x: number, y: number): string => {
+    const dx = X(c1) - 1, dy = Y(r1) - 1, w = X(c2 + 1) - X(c1), h = Y(r2 + 1) - Y(r1), end = dx + 1 + w, out: string[] = [], bits: Bit[] = [];
+    for (let r = r1; r <= r2; r++) if (s.rowGeom.size(r)) for (const b of rowBits(r)) if (b.x < end && b.x + b.w > dx) bits.push(b);
+    for (const g of s.meta.merges) if (g.r1 <= r2 && g.r2 >= r1 && g.c1 <= c2 && g.c2 >= c1) { const b = bit(g.r1, g.c1, g); if (b) bits.push(b); }
+    if (p.gridlines) { for (let r = r1; r <= r2 + 1; r++) out.push(`<i style="${pos(0, Y(r) - 1 - dy, w + 1, 1)}"></i>`); for (let k = c1; k <= c2 + 1; k++) { let a = r1; for (let r = r1; r <= r2 + 1; r++) if (r > r2 || covered.has(r * MAX_COLS + k - 1)) { if (r > a) out.push(`<i style="${pos(X(k) - 1 - dx, Y(a) - dy, 1, Y(r) - Y(a))}"></i>`); a = r + 1; } } }
+    for (const b of bits) if (b.under) { const [css, bx, by, bw, bh] = b.under.split('|'); out.push(`<div style="${esc(css)};${pos(+bx - dx, +by - dy, +bw, +bh)}"></div>`); }
+    for (const b of bits) out.push(b.over(dx, dy));
+    for (const d of s.meta.drawings) { const a = d.anchor, w1 = +a.w || 0, h1 = +a.h || 0, x1 = X(a.c) + (+a.dx || 0), y1 = Y(a.r) + (+a.dy || 0); if (x1 >= end || x1 + w1 <= dx + 1 || y1 >= dy + 1 + h || y1 + h1 <= dy + 1 || (p.area && !inRange(u, a.r, a.c))) continue; out.push(`<div style="${pos(x1 - dx, y1 - dy, w1, h1)}">${drawn(d, w1, h1)}</div>`); }
+    return `<div class="q" style="${pos(x, y, w + 1, h + 1)}">${out.join('')}</div>`;
+  };
+  const vis = (geom: typeof s.rowGeom, a: number, b: number) => { for (let i = a; i <= b; i++) if (geom.size(i)) return true; return false; }, tr = p.titleRows && vis(s.rowGeom, ...p.titleRows) ? p.titleRows : null, tc = p.titleCols && vis(s.colGeom, ...p.titleCols) ? p.titleCols : null, len = (geom: typeof s.rowGeom, t: [number, number] | null) => (t ? geom.offset(t[1] + 1) - geom.offset(t[0]) : 0);
+  /** Split lines into pages. Repeated lines appear on every page after their own. */
+  const split = (geom: typeof s.rowGeom, a: number, b: number, room: number, title: [number, number] | null, breaks: number[]): { a: number; b: number; t: boolean }[] => {
+    const out: { a: number; b: number; t: boolean }[] = [], tl = len(geom, title), bs = [...breaks].sort((x, y) => x - y); let i = a, bi = 0;
+    while (i <= b) {
+      const t = !!title && i > title[0]; let k = t && i <= title![1] ? title![1] + 1 : i; if (k > b) break; const start = k, max = Math.max(20, room - (t ? tl : 0)); let used = 0; while (bi < bs.length && bs[bi] <= start) bi++;
+      while (k <= b) { const z = geom.size(k); if (k > start && ((bi < bs.length && bs[bi] <= k) || (z && used && used + z > max + 0.5))) break; used += z; k++; }
+      if (used || !out.length) out.push({ a: start, b: k - 1, t }); i = k;
+    } return out;
+  };
+  const wide = X(u.c2 + 1) - X(u.c1) + W, fixed = p.scale && p.fitWidth === undefined && p.fitHeight === undefined; let zoom = fixed ? Math.max(0.1, Math.min(4, p.scale! / 100)) : Math.max(0.1, Math.min(1, p.fitWidth === 0 ? 1 : (wpx * Math.max(1, p.fitWidth ?? 1)) / Math.max(1, wide)));
+  const across = () => split(s.colGeom, u.c1, u.c2, wpx / zoom - W + 1, tc, []), down = () => split(s.rowGeom, u.r1, u.r2, (hpx - 2) / zoom - H - 1, tr, p.breaks ?? []); let rows = down(); const most = Math.max(p.fitHeight ?? 0, (p.breaks ?? []).filter((b) => b > u.r1 && b <= u.r2).length + 1);
+  if (!fixed && p.fitHeight) while (rows.length > most && zoom > 0.1) { zoom *= 0.97; rows = down(); } const cols = across(), pages: string[] = [];
+  const own = (x: number, y: number, w: number, h: number, t: string) => `<b style="${pos(x, y, w + 1, h + 1)};line-height:${h - 1}px">${t}</b>`;
+  for (const k of cols) for (const r of rows) {
+    const tw = k.t ? len(s.colGeom, tc) : 0, tall = r.t ? len(s.rowGeom, tr) : 0, w = X(k.b + 1) - X(k.a), h = Y(r.b + 1) - Y(r.a), out: string[] = [], xs: [number, number, number][] = [...(k.t ? [[tc![0], tc![1], W] as [number, number, number]] : []), [k.a, k.b, W + tw]], ys: [number, number, number][] = [...(r.t ? [[tr![0], tr![1], H] as [number, number, number]] : []), [r.a, r.b, H + tall]];
+    for (const [r1, r2, y] of ys) for (const [c1, c2, x] of xs) out.push(quad(r1, r2, c1, c2, x, y));
+    if (W) { for (const [c1, c2, x] of xs) for (let q = c1; q <= c2; q++) if (s.colGeom.size(q)) out.push(own(x + X(q) - X(c1), 0, s.colGeom.size(q), H, colName(q))); for (const [r1, r2, y] of ys) for (let q = r1; q <= r2; q++) if (s.rowGeom.size(q)) out.push(own(0, y + Y(q) - Y(r1), W, s.rowGeom.size(q), String(q + 1))); }
+    pages.push(`<section style="width:${W + tw + w + 1}px;height:${H + tall + h + 1}px">${out.join('')}</section>`);
+  }
   const hf = `${band(p.header, 'top', c)}${band(p.footer, 'bottom', c)}`;
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(c.options.printTitle ?? s.name)}</title><style>@page{size:${PAPER[p.paper ?? 0] ? `${land ? ph : pw}in ${land ? pw : ph}in` : land ? 'landscape' : 'portrait'};margin:${m.t}in ${m.r}in ${m.b}in ${m.l}in;${hf}}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{margin:0;font:14.67px Aptos,Calibri,Carlito,sans-serif}main{position:relative;zoom:${zoom.toFixed(4)};width:${full}px}table{border-collapse:collapse;table-layout:fixed;width:${full}px}td{padding:0 3px;vertical-align:bottom;white-space:nowrap}td>div{overflow:hidden}td.h{background:#f1f3f4;color:#444;border:1px solid #c5cace;text-align:center;vertical-align:middle;font-size:12px;height:19px}tr{break-inside:avoid}</style></head><body><main><table><colgroup>${wide ? `<col style="width:${wide}px">` : ''}${cols.map((k) => `<col style="width:${s.colGeom.size(k)}px">`).join('')}</colgroup>${head.length ? `<thead>${head.join('')}</thead>` : ''}<tbody>${rows.join('')}</tbody></table>${draw}</main></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(c.options.printTitle ?? s.name)}</title><style>@page{size:${land ? ph : pw}in ${land ? pw : ph}in;margin:${m.t}in ${m.r}in ${m.b}in ${m.l}in;${hf}}*{-webkit-print-color-adjust:exact;print-color-adjust:exact;box-sizing:border-box}body{margin:0;font:14.67px Aptos,Calibri,Carlito,sans-serif}main{zoom:${zoom.toFixed(4)}}section{position:relative;overflow:hidden;contain:strict}section+section{break-before:page}.q,.q>*,section>b,.t>span{position:absolute}.q,.t{overflow:hidden;contain:strict}.t>span{white-space:pre}.d{width:100%;height:100%;overflow:hidden}i{background:#d0d4d8}section>b{background:#f1f3f4;color:#444;border:1px solid #c5cace;text-align:center;font:12px sans-serif;overflow:hidden}</style></head><body><main>${pages.join('')}</main></body></html>`;
 }
 export function printSheet(c: Controller) {
+  if (printed(c).cut) c.toast(`Only the first ${MAX_PRINT.toLocaleString()} rows are printed. Set a print area for the rest.`, 'error');
   const f = document.createElement('iframe'); f.style.cssText = 'position:fixed;width:0;height:0;border:0;right:0;bottom:0'; f.setAttribute('aria-hidden', 'true'); f.setAttribute('sandbox', 'allow-same-origin allow-modals'); /* the page needs no scripts */ document.body.appendChild(f); const w = f.contentWindow!, d = w.document; d.open(); d.write(printHtml(c)); d.close();
   const go = () => { w.focus(); w.print(); setTimeout(() => f.remove(), 60000); }; const imgs = [...d.images].filter((i) => !i.complete); if (!imgs.length) setTimeout(go, 30); else void Promise.all(imgs.map((i) => new Promise((r) => { i.onload = i.onerror = r; }))).then(go);
 }
