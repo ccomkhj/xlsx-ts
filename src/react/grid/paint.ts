@@ -8,6 +8,7 @@ import { matrix } from '../../core/formula/coerce.js';
 import type { Attachment, Cell, Sparkline } from '../../core/model.js';
 import type { Sheet } from '../../core/sheet.js';
 import { isFilterActive } from '../../core/sortfilter.js';
+import { partsOf } from '../../core/fields.js';
 import { drawSparkline } from '../charts/sparkline.js';
 import type { Controller } from '../controller.js';
 import { ink, resolveColor } from './colors.js';
@@ -118,7 +119,7 @@ export class Painter {
       const hits: FieldHit[] = [];
       c.save(); c.beginPath(); c.rect(box.x, box.y, box.w, box.h); c.clip();
       const v = cell?.v ?? null, txt = v === null ? '' : display(s, it.r, it.c).text;
-      paintField(c, look.field, v, txt, cell?.x?.files, box, look.bg ? { ...t, fg: look.fg } : t, z, this.img, fontOf(look.st, z), active, hits);
+      paintField(c, look.field, v, txt, cell?.x?.files, box, look.bg ? { ...t, fg: look.fg } : t, z, this.img, fontOf(look.st, z), active, hits, look.field.type === 'link' ? partsOf(s, look.field, v) : undefined);
       c.restore();
       for (const h of hits) this.hits.push({ box: h.box, r: it.r, c: it.c, kind: 'field', hit: h });
       return;

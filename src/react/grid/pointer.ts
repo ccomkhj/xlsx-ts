@@ -185,7 +185,7 @@ export class Pointer {
       case 'addFile': ctl.exec('attach', p); return true;
       case 'button': ctl.selectCell(p.r, p.c, false); ctl.exec('pressButton', p); return true;
       case 'link': if (!wasActive && !add) return false; ctl.exec('followLink', { url: h.hit.value }); return true;
-      case 'record': if (!wasActive) return false; ctl.exec('openLinked', { ...p, name: h.hit.value }); return true;
+      case 'record': if (!wasActive) return false; ctl.exec('openLinked', { ...p, name: h.hit.value, index: h.hit.index }); return true;
     }
     return false;
   }

@@ -560,7 +560,7 @@ export class Workbook {
   private store(s: Sheet, r: number, c: number, now: Cell | undefined) {
     const row = s.rows[r], old = row?.[c];
     if (this.loading) { if (now) { (s.rows[r] ??= [])[c] = now; if (c >= s.colCount) s.colCount = c + 1; } else if (row) delete row[c]; return; }
-    if (old && now && old !== now && old.f === now.f && (old.f || (old.p ? now.v === null : old.v === now.v))) {
+    if (old && now && old !== now && old.f === now.f && old.x?.links === now.x?.links && (old.f || (old.p ? now.v === null : old.v === now.v))) {
       // formatting/annotation change only: keep the calculation state
       const n = old.node;
       now.v = old.v; now.p = old.p; now.node = n;

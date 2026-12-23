@@ -3,7 +3,7 @@ import { copy as copyClip, paste as pasteClip, putLines, type Clip } from '../co
 import { dateToSerial } from '../core/dates.js';
 import { cellFormat, fieldAt, valueToEdit } from '../core/display.js';
 import * as E from '../core/edit.js';
-import { ensureOptions, isReadOnlyField, isTextField, splitMulti } from '../core/fields.js';
+import { ensureOptions, isReadOnlyField, isTextField, linksOf, setLinks, splitMulti } from '../core/fields.js';
 import { fillDir, flashFill } from '../core/fill.js';
 import type { Attachment, ChartSpec, ChartType, CommentEntry, Drawing, Pivot, Table, TableView } from '../core/model.js';
 import { adjustDecimals } from '../core/numfmt.js';
@@ -133,7 +133,7 @@ add({
     c.run(() => s.wb.transact('Checkbox', () => { const g = many ? c.sel.ranges.map((x) => E.clipToUsed(s, x)) : [cellRange(q.r, q.c)]; for (const x of g) for (let r = x.r1; r <= x.r2; r++) for (let k = x.c1; k <= x.c2; k++) if ((s.cell(r, k)?.x?.checkbox || fieldAt(s, r, k)?.type === 'checkbox') && !s.isRowHidden(r)) { E.setValue(s, r, k, on); T.afterTableEdit(s, cellRange(r, k)); } }));
   },
   setRating: (c, { n, ...p }) => { const q = at(c, p); if (c.canEdit(q.r, q.c)) c.run(() => c.wb.transact('Rating', () => { E.setValue(c.sheet, q.r, q.c, c.sheet.value(q.r, q.c) === n ? null : n); T.afterTableEdit(c.sheet, cellRange(q.r, q.c)); })); },
-  setChoices: (c, { r, c: k, names }: { r: number; c: number; names: string[] }) => { const f = fieldAt(c.sheet, r, k); if (!f || !c.canEdit(r, k)) return; c.run(() => c.wb.transact('Edit', () => { const n = /Select$/.test(f.type!) ? ensureOptions(c.sheet, f, names) : names; E.setValue(c.sheet, r, k, n.length ? n.join(', ') : null); T.afterTableEdit(c.sheet, cellRange(r, k)); })); },
+  setChoices: (c, { r, c: k, names }: { r: number; c: number; names: string[] }) => { const f = fieldAt(c.sheet, r, k); if (!f || !c.canEdit(r, k)) return; c.run(() => c.wb.transact('Edit', () => { const n = /Select$/.test(f.type!) ? ensureOptions(c.sheet, f, names) : names; if (f.type === 'link') setLinks(c.sheet, f, r, k, n); else E.setValue(c.sheet, r, k, n.length ? n.join(', ') : null); T.afterTableEdit(c.sheet, cellRange(r, k)); })); },
   attach: async (c, p?: Pos) => { const q = at(c, p), s = c.sheet; if (!c.guard([cellRange(q.r, q.c)])) return; const f = await c.pickFiles(fieldAt(s, q.r, q.c)?.options?.accept); if (f.length) await c.attachFiles(f, q, s); c.focus(); },
   dropFiles: (c, { files, r, c: k }: { files: File[] } & Pos) => {
     const sheetFile = files.length === 1 && /\.(xlsx|xlsm|csv|tsv)$/i.test(files[0].name), f = fieldAt(c.sheet, r, k);
@@ -151,9 +151,9 @@ add({
     if (url[0] === '#') { if (!c.goTo(url.slice(1))) c.toast('Reference isn\'t valid.', 'error'); return; }
     if (/^(https?:|mailto:|tel:)/i.test(url)) window.open(url, '_blank', 'noopener,noreferrer'); else if (/^[\w.-]+\.[a-z]{2,}([/?#]|$)/i.test(url)) window.open('https://' + url, '_blank', 'noopener,noreferrer'); else c.toast("This link can't be opened.", 'error');
   },
-  openLinked: (c, { r, c: k, name }) => {
+  openLinked: (c, { r, c: k, name, index }: { r: number; c: number; name: string; index?: number }) => {
     const f = fieldAt(c.sheet, r, k), t = f?.options?.table ? c.wb.tableByName(f.options.table) : null; if (!t) return; const sh = t.sheet, d = T.dataRange(t);
-    for (let i = d.r1; i <= d.r2; i++) if (c.wb && String(sh.value(i, d.c1) ?? '').toLowerCase() === String(name).toLowerCase()) { c.record = { sheet: sh, table: t.id, row: i }; c.notify(); return; }
+    const l = linksOf(c.sheet, f!, r, k), q = (index !== undefined ? l[index] : undefined) ?? l.find((x) => x.name === name); if (q && q.row >= d.r1 && q.row <= d.r2) { c.record = { sheet: sh, table: t.id, row: q.row }; c.notify(); return; }
     c.toast(`"${name}" isn't in ${t.name}.`);
   },
   insertDate: (c) => c.startEdit({ text: today(c.sheet) }), insertTime: (c) => c.startEdit({ text: now() }),
@@ -272,7 +272,7 @@ add({
     const t = tableOf(c, table); if (!t || c.readOnly || !need(c, 'insertRows')) return; let r = -1; c.run(() => { r = T.addRecord(c.sheet, t.id, values ?? {}, row); c.lastRecord = r; if (!viewOf(c)) c.selectCell(r, t.ref.c1); }); if (open && r >= 0) { c.record = { sheet: c.sheet, table: t.id, row: r }; c.notify(); }
   },
   deleteRecords: (c, { table, rows }: { table?: string; rows?: number[] } = {}) => { const t = tableOf(c, table); if (!t || !c.guard([t.ref]) || !need(c, 'deleteRows')) return; const d = T.dataRange(t), rs = rows ?? c.sel.ranges.flatMap((g) => { const o: number[] = []; for (let r = Math.max(g.r1, d.r1); r <= Math.min(g.r2, d.r2); r++) if (!c.sheet.rowInfo.get(r)?.filtered) o.push(r); return o; }); if (rs.length) c.run(() => { T.deleteRecords(c.sheet, t.id, [...new Set(rs)]); c.record = null; }); },
-  duplicateRecord: (c, { table, row }: { table: string; row: number }) => { const t = tableOf(c, table); if (!t || c.readOnly) return; c.run(() => c.wb.transact('Duplicate Record', () => { const s = c.sheet; const n = T.addRecord(s, t.id, {}, row + 1); t.columns.forEach((k, i) => { if (isReadOnlyField(k.type) || k.formula) return; const x = s.cell(row, t.ref.c1 + i); if (x && !x.f) c.wb.putCell(s, n, t.ref.c1 + i, { v: x.v, s: x.s, x: x.x && { ...x.x, thread: undefined } }); }); c.lastRecord = n; })); },
+  duplicateRecord: (c, { table, row }: { table: string; row: number }) => { const t = tableOf(c, table); if (!t || c.readOnly) return; c.run(() => c.wb.transact('Duplicate Record', () => { const s = c.sheet; const n = T.addRecord(s, t.id, {}, row + 1); t.columns.forEach((k, i) => { if (isReadOnlyField(k.type) || k.formula) return; const x = s.cell(row, t.ref.c1 + i); if (x && !x.f) c.wb.putCell(s, n, t.ref.c1 + i, { v: x.v, s: x.s, x: x.x && { ...x.x, thread: undefined, rid: undefined } }); }); c.lastRecord = n; })); },
   addField: (c, o: { table?: string; at?: number; x?: number; y?: number } = {}) => { const t = tableOf(c, o.table); if (t && !c.readOnly) c.openDialog('field', { table: t.id, at: o.at }); },
   editField: (c, o: { table?: string; col?: string } = {}) => { const t = tableOf(c, o.table); if (t && !c.readOnly) c.openDialog('field', { table: t.id, col: o.col ?? t.columns[c.sel.active.c - t.ref.c1]?.id }); },
   deleteField: (c, o: { table?: string; col?: string } = {}) => { const t = tableOf(c, o.table), id = o.col ?? t?.columns[c.sel.active.c - t.ref.c1]?.id; if (t && id && c.guard([t.ref])) c.run(() => T.deleteColumn(c.sheet, t.id, id)); },

@@ -65,6 +65,30 @@ export function splitLinks(s: Sheet, col: TableColumn, v: Scalar, also?: string)
   for (let i = 0; i < p.length; i++) { let j = p.length; for (; j > i + 1; j--) { const k = p.slice(i, j).join(', ').toLowerCase(); if (keys?.has(k) || k === extra) break; } out.push(p.slice(i, j).join(', ')); i = j - 1; }
   return out;
 }
+export interface LinkPart { name: string; /** Row of the record in the linked table, or -1. */ row: number }
+/** Table a link field points to. */
+export const linkTarget = (s: Sheet, col: TableColumn) => (col.options?.table ? s.wb.tableByName(col.options.table) : undefined);
+const targetIndex = (t: NonNullable<ReturnType<typeof linkTarget>>) => {
+  const d = dataRange(t), names = new Map<string, number>(), ids = new Map<string, number>(); for (let r = d.r1; r <= d.r2; r++) { const n = displayText(t.sheet, r, d.c1).trim().toLowerCase(), id = t.sheet.cell(r, d.c1)?.x?.rid; if (n && !names.has(n)) names.set(n, r); if (id && !ids.has(id)) ids.set(id, r); } return { names, ids };
+};
+/** The records a link cell points to. A link made by choosing a record follows that record, also when others have the same name. */
+export function linksOf(s: Sheet, col: TableColumn, r: number, c: number, live = false): LinkPart[] {
+  const t = linkTarget(s, col), p = splitLinks(s, col, s.value(r, c)); if (!t || !p.length) return p.map((name) => ({ name, row: -1 }));
+  const ix = live ? targetIndex(t) : s.wb.cached(`linkix|${s.wb.version}|${t.id}`, () => targetIndex(t)), l = s.cell(r, c)?.x?.links, ids = l?.length === p.length ? l : null; return p.map((name, i) => ({ name, row: (ids?.[i] ? ix.ids.get(ids[i]!) : undefined) ?? ix.names.get(name.toLowerCase()) ?? -1 }));
+}
+/** What a picker works with: one key per record, also when names repeat. */
+export const linkKey = (row: number, name: string) => `\u0001${row}\u0001${name}`;
+export const linkName = (key: string) => (key[0] === '\u0001' ? key.slice(key.indexOf('\u0001', 1) + 1) : key);
+/** Link a cell to records, given as keys from `linkKey` or as names. */
+export function setLinks(s: Sheet, col: TableColumn, r: number, c: number, keys: string[]) {
+  const t = linkTarget(s, col);
+  s.wb.transact('Link Records', () => {
+    const ids = keys.map((k) => { const m = /^\u0001(\d+)\u0001/.exec(k); if (!m || !t || displayText(t.sheet, +m[1], t.ref.c1).trim() !== linkName(k).trim()) return null; return recordId(t.sheet, +m[1], t.ref.c1); });
+    const st = s.styleId(r, c), old = s.cell(r, c)?.x, x = { ...old }; delete x.files; delete x.rich; if (ids.some(Boolean)) x.links = ids; else delete x.links;
+    s.wb.putCell(s, r, c, { v: keys.length ? keys.map(linkName).join(', ') : null, s: st, ...(Object.keys(x).length ? { x } : {}) });
+  });
+}
+export function recordId(s: Sheet, r: number, c: number): string { const x = s.cell(r, c); if (x?.x?.rid) return x.x.rid; const rid = uid(); s.wb.putCell(s, r, c, { v: x?.p ? null : x?.v ?? null, ...(x?.f ? { f: x.f } : {}), s: x?.s ?? s.styleId(r, c), x: { ...x?.x, rid } }); return rid; }
 /** Parts of a cell that can hold several values. */
 export const partsOf = (s: Sheet, col: TableColumn, v: Scalar) => (col.type === 'link' ? splitLinks(s, col, v) : col.type === 'singleSelect' ? (v === null || v === '' ? [] : [String(v)]) : splitMulti(v));
 

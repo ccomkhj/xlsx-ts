@@ -18,6 +18,8 @@ export interface CellExtra {
   thread?: CommentThread;
   files?: Attachment[];
   rich?: RichRun[];
+  /** Identity of a record that others link to, kept in its first cell. */ rid?: string;
+  /** Records behind the names in a link field, in their order; null where only the name is known. */ links?: (string | null)[];
   /** Marks the cell to render as a checkbox control. */
   checkbox?: boolean;
 }

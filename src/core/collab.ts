@@ -1,8 +1,8 @@
 import type { Range } from './address.js';
-import { applyChange, checkChange, encode, splicesOf, transform, type Change, type Splice } from './change.js';
+import { applyChange, checkChange, encode, rebaseHistory, splicesOf, transform, type Change, type Splice } from './change.js';
 import { fromJSON, toJSON, type WorkbookJSON } from './io/json.js';
 import { isPeer } from './shape.js';
-import { Workbook, type ChangeEvent, type HistoryEntry, type Op } from './workbook.js';
+import { Workbook, type ChangeEvent, type Op } from './workbook.js';
 
 /** One edit, or several made while waiting for the server. `base` is the last sequence number its author had seen. */
 interface Edit { client: string; n: number; base: number; changes: Change[] }
@@ -95,17 +95,7 @@ export class Collab {
       wb.announce(ops.filter((o, i) => o.t !== 'splice' || i >= ops.length - l.length), 'Edit by ' + (this.peers.find((p) => p.id === e.client)?.name ?? 'someone else'), 'remote');
     } finally { this.busy = false; }
   }
-  /** Rewrite undo steps so they only take back their own changes, at the place they are now. */
-  private history(l: Splice[]) {
-    const wb = this.workbook; let k = l;
-    for (const h of wb.undoStack.slice().reverse()) k = this.step(h, true, k); k = l;
-    for (const h of wb.redoStack.slice().reverse()) k = this.step(h, false, k);
-  }
-  private steps = new WeakMap<HistoryEntry, { ops: Op[]; len: number; c: Change }>();
-  private step(h: HistoryEntry, undo: boolean, l: Splice[]): Splice[] {
-    const wb = this.workbook, known = this.steps.get(h), c0 = (h.undoWith || h.redoWith) && known && known.ops === h.ops && known.len === h.ops.length ? known.c : encode(wb, h.ops, undo, false), [c, k] = transform(c0, l);
-    this.steps.set(h, { ops: h.ops, len: h.ops.length, c }); const run = () => applyChange(wb, c); if (undo) h.undoWith = run; else h.redoWith = run; return k;
-  }
+  private history(l: Splice[]) { rebaseHistory(this.workbook, l); }
 }
 
 interface Link<User> { send: (m: string) => void; user?: User; peer?: Peer }

@@ -3,13 +3,14 @@ import { cellRange, type Range } from '../../core/address.js';
 import { dateToSerial, serialToParts } from '../../core/dates.js';
 import { displayText, editText, fieldAt } from '../../core/display.js';
 import { setInput, setValue } from '../../core/edit.js';
-import { ensureOptions, isReadOnlyField, OPTION_COLORS, partsOf, splitMulti } from '../../core/fields.js';
+import { ensureOptions, isReadOnlyField, linkKey, linkName, linksOf, OPTION_COLORS, partsOf, setLinks, splitMulti } from '../../core/fields.js';
 import { CellError } from '../../core/errors.js';
 import type { Scalar } from '../../core/formula/values.js';
 import type { Attachment, Table, TableColumn, TableView } from '../../core/model.js';
 import { fieldIndex, viewRows } from '../../core/sortfilter.js';
 import { afterTableEdit, dataRange } from '../../core/tables.js';
 import type { Sheet } from '../../core/sheet.js';
+import type { Place } from '../../core/workbook.js';
 import type { Controller } from '../controller.js';
 import { fileBadge } from '../grid/fields.js';
 import { Avatar, Calendar, ChoiceList, fieldChoices } from '../Menus.js';
@@ -30,7 +31,7 @@ export const canWrite = (c: Controller, f: TableColumn) => !c.readOnly && !isRea
 const write = (c: Controller, s: Sheet, r: number, k: number, label: string, fn: () => void) => { const f = fieldAt(s, r, k) ?? s.tableAt(r, k)?.columns[k - s.tableAt(r, k)!.ref.c1]; if (!c.guard([cellRange(r, k)], s)) return false; if (f && !canWrite(c, f)) { c.toast(`"${f.name}" is a computed column.`); return false; } return c.run(() => c.wb.transact(label, () => { fn(); afterTableEdit(s, cellRange(r, k)); })); };
 export const setCell = (c: Controller, s: Sheet, r: number, k: number, v: Scalar) => write(c, s, r, k, 'Edit Record', () => setValue(s, r, k, v));
 export const typeCell = (c: Controller, s: Sheet, r: number, k: number, text: string) => { const f = s.tableAt(r, k)?.columns[k - s.tableAt(r, k)!.ref.c1]; return write(c, s, r, k, 'Edit Record', () => { if (f?.type) setInput(s, r, k, text); else setInput(s, r, k, text); }); };
-export const setNames = (c: Controller, s: Sheet, r: number, k: number, names: string[]) => write(c, s, r, k, 'Edit Record', () => { const f = fieldAt(s, r, k)!; const n = /Select$/.test(f.type!) ? ensureOptions(s, f, names) : names; setValue(s, r, k, n.length ? n.join(', ') : null); });
+export const setNames = (c: Controller, s: Sheet, r: number, k: number, names: string[]) => write(c, s, r, k, 'Edit Record', () => { const f = fieldAt(s, r, k)!; if (f.type === 'link') { setLinks(s, f, r, k, names); return; } const n = /Select$/.test(f.type!) ? ensureOptions(s, f, names) : names; setValue(s, r, k, n.length ? n.join(', ') : null); });
 export const setFiles = (c: Controller, s: Sheet, r: number, k: number, files: Attachment[]) => write(c, s, r, k, 'Attachments', () => c.putFiles(s, r, k, files));
 export const filesOf = (s: Sheet, r: number, k: number): Attachment[] => s.cell(r, k)?.x?.files ?? [];
 /** Only addresses a browser can safely load. */
@@ -62,7 +63,7 @@ export function FieldValue({ c, s, r, k, f, line = true }: { c: Controller; s: S
     case 'multiSelect': return <span className="xts-chips">{splitMulti(v).map((n) => <span key={n} className="xts-chip" style={{ background: optionColor(f, n) }}>{n}</span>)}</span>;
     case 'user': return <span className="xts-chips">{splitMulti(v).map((n) => <span key={n} className="xts-person"><Avatar name={n} />{n}</span>)}</span>;
     case 'createdBy': case 'modifiedBy': return text ? <span className="xts-person"><Avatar name={text} />{text}</span> : null;
-    case 'link': return <span className="xts-chips">{partsOf(s, f, v).map((n) => <button key={n} type="button" className="xts-chip xts-linkchip" onClick={(e) => { e.stopPropagation(); openLinked(c, s, r, k, n); }}>{n}</button>)}</span>;
+    case 'link': return <span className="xts-chips">{linksOf(s, f, r, k).map((n, i) => <button key={i} type="button" className="xts-chip xts-linkchip" onClick={(e) => { e.stopPropagation(); openLinked(c, s, r, k, n.name, i); }}>{n.name}</button>)}</span>;
     case 'progress': { const p = Math.max(0, Math.min(1, typeof v === 'number' ? v : 0)); return v === null ? null : <span className="xts-prog"><i><b style={{ width: `${p * 100}%` }} /></i>{Math.round(p * 100)}%</span>; }
     case 'button': return <button type="button" className="xts-button xts-small" onClick={(e) => { e.stopPropagation(); press(c, s, r, k); }}>{o.buttonLabel || f.name}</button>;
     case 'url': case 'email': case 'phone': { if (!text) return null; const h = f.type === 'email' ? 'mailto:' + text : f.type === 'phone' ? 'tel:' + text.replace(/[^\d+]/g, '') : /^https?:\/\//i.test(text) ? text : 'https://' + text; return <a className="xts-a" href={h} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>{text}</a>; }
@@ -71,12 +72,20 @@ export function FieldValue({ c, s, r, k, f, line = true }: { c: Controller; s: S
 }
 const at = (c: Controller, s: Sheet, r: number, k: number, fn: () => void) => { const old = c.sheet; if (old !== s) { c.sheet = s; try { fn(); } finally { c.sheet = old; } c.notify(); } else fn(); void r; void k; };
 const press = (c: Controller, s: Sheet, r: number, k: number) => at(c, s, r, k, () => c.exec('pressButton', { r, c: k }));
-export const openLinked = (c: Controller, s: Sheet, r: number, k: number, name: string) => at(c, s, r, k, () => c.exec('openLinked', { r, c: k, name }));
+export const openLinked = (c: Controller, s: Sheet, r: number, k: number, name: string, index?: number) => at(c, s, r, k, () => c.exec('openLinked', { r, c: k, name, index }));
+/** What a picker shows as chosen: names, or keys of linked records. */
+export const chosen = (s: Sheet, f: TableColumn, r: number, k: number): string[] => (f.type === 'link' ? linksOf(s, f, r, k).map((q) => (q.row >= 0 ? linkKey(q.row, q.name) : q.name)) : partsOf(s, f, s.value(r, k)));
 export const Tick = ({ on, onChange, label }: { on: boolean; onChange?: (v: boolean) => void; label: string }) => <input type="checkbox" className="xts-tick" aria-label={label} checked={on} disabled={!onChange} onClick={(e) => e.stopPropagation()} onChange={(e) => onChange?.(e.target.checked)} />;
 
 /** Where a field editor reads and writes: a record on the sheet, or a draft in a form. */
-export interface Slot { f: TableColumn; value: Scalar; text: string; edit: string; files: Attachment[]; set: (v: Scalar) => void; type: (t: string) => void; names: (n: string[]) => void; putFiles: (f: Attachment[]) => void; parts: string[]; ro?: boolean; show: ReactNode }
-export const slotOf = (c: Controller, s: Sheet, r: number, k: number, f: TableColumn): Slot => ({ f, value: s.value(r, k), text: displayText(s, r, k), edit: editText(s, r, k), files: filesOf(s, r, k), set: (v) => setCell(c, s, r, k, v), type: (t) => typeCell(c, s, r, k, t), names: (n) => setNames(c, s, r, k, n), putFiles: (l) => setFiles(c, s, r, k, l), parts: partsOf(s, f, s.value(r, k)), ro: !canWrite(c, f), show: <FieldValue c={c} s={s} r={r} k={k} f={f} line={false} /> });
+export interface Slot { f: TableColumn; value: Scalar; text: string; edit: string; files: Attachment[]; set: (v: Scalar) => void; type: (t: string) => void; names: (n: string[]) => void; putFiles: (f: Attachment[]) => void; /** Chosen options, or keys of linked records. */ parts: string[]; ro?: boolean; show: ReactNode; /** Reserve the place for files that are still being read or uploaded. */ hold: () => (l: Attachment[]) => void }
+export const slotOf = (c: Controller, s: Sheet, r: number, k: number, f: TableColumn, at?: Place): Slot => {
+  // `at` follows the record: whatever others insert or delete meanwhile, the entry goes to the record it was made for
+  const go = (fn: (r: number, k: number) => void) => { if (!at) { fn(r, k); return; } if (at.gone) { c.toast('This record was deleted, so your last entry was not saved.', 'error'); return; } const t = s.tableAt(at.r, at.c), i = t ? t.columns.findIndex((q) => q.id === f.id) : -1; if (t && i >= 0) fn(at.r, t.ref.c1 + i); };
+  return { f, value: s.value(r, k), text: displayText(s, r, k), edit: editText(s, r, k), files: filesOf(s, r, k), set: (v) => go((r, k) => setCell(c, s, r, k, v)), type: (t) => go((r, k) => typeCell(c, s, r, k, t)), names: (n) => go((r, k) => setNames(c, s, r, k, n)), putFiles: (l) => go((r, k) => setFiles(c, s, r, k, l)), hold: () => holdFiles(c, s, r, k), parts: chosen(s, f, r, k), ro: !canWrite(c, f), show: <FieldValue c={c} s={s} r={r} k={k} f={f} line={false} /> };
+};
+/** Add files to a cell once they have arrived, wherever it is by then. */
+export const holdFiles = (c: Controller, s: Sheet, r: number, k: number) => { const p = c.wb.place(s, r, k); return (l: Attachment[]) => { p.release(); if (!l.length) return; if (p.gone) c.toast('The record was deleted, so the files were not attached.', 'error'); else setFiles(c, s, p.r, p.c, [...filesOf(s, p.r, p.c), ...l]); }; };
 
 /** Full editor for one field, used by the record dialog and forms. */
 export function FieldInput({ c, slot: x, id, invalid }: { c: Controller; slot: Slot; id: string; invalid?: boolean }) {
@@ -86,7 +95,7 @@ export function FieldInput({ c, slot: x, id, invalid }: { c: Controller; slot: S
     case 'checkbox': return <input id={id} type="checkbox" className="xts-tick" checked={x.value === true} onChange={(e) => x.set(e.target.checked)} />;
     case 'rating': return <Stars n={typeof x.value === 'number' ? x.value : 0} max={o.max ?? 5} icon={o.ratingIcon} size={21} onPick={x.set} />;
     case 'progress': return <Slide x={x} id={id} />;
-    case 'attachment': return <FileDrop c={c} files={x.files} onChange={x.putFiles} accept={o.accept} />;
+    case 'attachment': return <FileDrop c={c} files={x.files} onChange={x.putFiles} hold={x.hold} accept={o.accept} />;
     case 'singleSelect': case 'multiSelect': case 'user': case 'link': return <ChoiceBox c={c} x={x} id={id} invalid={invalid} />;
     case 'date': case 'datetime': return <DateBox x={x} id={id} invalid={invalid} />;
     default: return <DraftText id={id} value={x.edit} area={f.type === 'longText' || x.edit.includes('\n')} type={f.type === 'email' ? 'email' : f.type === 'url' ? 'url' : f.type === 'phone' ? 'tel' : 'text'} label={f.name} invalid={invalid} onCommit={x.type} />;
@@ -104,16 +113,16 @@ function DraftText({ value, onCommit, area, label, id, type, invalid }: { value:
 }
 function ChoiceBox({ c, x, id, invalid }: { c: Controller; x: Slot; id: string; invalid?: boolean }) {
   const ref = useRef<HTMLButtonElement>(null), [open, setOpen] = useState(false), { f } = x, multi = f.type === 'multiSelect' || (f.type === 'link' && f.options?.multiple !== false) || (f.type === 'user' && !!f.options?.multiple), v = x.parts;
-  return <><button ref={ref} id={id} type="button" className={cx('xts-input xts-choicebox', invalid && 'xts-invalid')} aria-haspopup="listbox" aria-expanded={open} aria-label={`${f.name}: ${v.join(', ') || 'none'}`} onClick={() => setOpen(true)}><span className="xts-chips xts-grow">{v.map((n) => f.type === 'user' ? <span key={n} className="xts-person"><Avatar name={n} />{n}</span> : <span key={n} className="xts-chip" style={{ background: f.type === 'link' ? undefined : optionColor(f, n) }}>{n}</span>)}</span><Icon name="chevron-down" size={13} /></button>{open && <Popover anchor={ref.current} focus width={260} onClose={() => setOpen(false)}><ChoiceList options={fieldChoices(c, f)} value={v} multi={multi} create={/Select$/.test(f.type!)} user={f.type === 'user'} chips={f.type !== 'link'} onChange={x.names} onDone={() => { setOpen(false); ref.current?.focus(); }} /></Popover>}</>;
+  return <><button ref={ref} id={id} type="button" className={cx('xts-input xts-choicebox', invalid && 'xts-invalid')} aria-haspopup="listbox" aria-expanded={open} aria-label={`${f.name}: ${v.map(linkName).join(', ') || 'none'}`} onClick={() => setOpen(true)}><span className="xts-chips xts-grow">{v.map((n) => f.type === 'user' ? <span key={n} className="xts-person"><Avatar name={n} />{n}</span> : <span key={n} className="xts-chip" style={{ background: f.type === 'link' ? undefined : optionColor(f, n) }}>{linkName(n)}</span>)}</span><Icon name="chevron-down" size={13} /></button>{open && <Popover anchor={ref.current} focus width={260} onClose={() => setOpen(false)}><ChoiceList options={fieldChoices(c, f, true)} value={v} multi={multi} create={/Select$/.test(f.type!)} user={f.type === 'user'} chips={f.type !== 'link'} onChange={x.names} onDone={() => { setOpen(false); ref.current?.focus(); }} /></Popover>}</>;
 }
 function DateBox({ x, id, invalid }: { x: Slot; id: string; invalid?: boolean }) {
   const ref = useRef<HTMLSpanElement>(null), [open, setOpen] = useState(false), n = typeof x.value === 'number' ? x.value : null, time = x.f.type === 'datetime', m = n === null ? 0 : Math.round((n % 1) * 1440);
   return <span ref={ref} className="xts-line"><span className="xts-grow" style={{ position: 'relative' }}><DraftText id={id} value={x.edit} area={false} type="text" label={x.f.name} invalid={invalid} onCommit={x.type} /></span><Btn icon="calendar" title={`Choose ${x.f.name}`} onClick={() => setOpen(!open)} />{open && <Popover anchor={ref.current} onClose={() => setOpen(false)}><Calendar value={n} onPick={(d) => { x.set(d + (n ?? 0) % 1); if (!time) setOpen(false); }} />{time && <div className="xts-pad"><input className="xts-input" type="time" aria-label="Time" value={`${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`} onChange={(e) => { const [a, b] = e.target.value.split(':').map(Number); x.set(Math.floor(n ?? todaySerial()) + ((a || 0) * 60 + (b || 0)) / 1440); }} /></div>}</Popover>}</span>;
 }
 /** Attachment list with drop target, paste, rename and remove. */
-export function FileDrop({ c, files, onChange, accept }: { c: Controller; files: Attachment[]; onChange: (f: Attachment[]) => void; accept?: string }) {
-  const [hot, setHot] = useState(false), [busy, setBusy] = useState(0), [mv, setMv] = useState<string | null>(null), cur = useRef(files); cur.current = files;
-  const add = async (l: File[]) => { if (!l.length) return; setBusy((n) => n + l.length); try { const a = await Promise.all(l.map((f) => c.toAttachment(f))); onChange([...cur.current, ...a]); } catch (e) { c.toast(e instanceof Error ? e.message : 'Upload failed.', 'error'); } finally { setBusy((n) => n - l.length); } };
+export function FileDrop({ c, files, onChange, hold, accept }: { c: Controller; files: Attachment[]; onChange: (f: Attachment[]) => void; hold: () => (l: Attachment[]) => void; accept?: string }) {
+  const [hot, setHot] = useState(false), [busy, setBusy] = useState(0), [mv, setMv] = useState<string | null>(null);
+  const add = async (l: File[]) => { if (!l.length) return; setBusy((n) => n + l.length); const put = hold(); put((await c.upload(l)).filter((a) => a !== null)); setBusy((n) => n - l.length); };
   return <div className={cx('xts-drop', hot && 'xts-hot')} onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.stopPropagation(); setHot(true); } }} onDragLeave={() => setHot(false)} onDrop={(e) => { if (!e.dataTransfer.files.length) return; e.preventDefault(); e.stopPropagation(); setHot(false); void add([...e.dataTransfer.files]); }} onPaste={(e) => { const l = [...e.clipboardData.files]; if (l.length) { e.preventDefault(); e.stopPropagation(); void add(l); } }}>
     {files.map((a, i) => <figure key={a.id} className={cx('xts-file-card', mv === a.id && 'xts-drag')} draggable={files.length > 1} onDragStart={(e) => { setMv(a.id); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', a.name); }} onDragEnd={() => setMv(null)} onDragOver={(e) => { if (mv) { e.preventDefault(); e.stopPropagation(); } }} onDrop={(e) => { if (!mv) return; e.preventDefault(); e.stopPropagation(); const l = files.slice(), from = l.findIndex((q) => q.id === mv); if (from >= 0 && from !== i) { const [q] = l.splice(from, 1); l.splice(i, 0, q); onChange(l); } setMv(null); }}><Thumb a={a} onClick={() => { c.viewer = { files, index: i }; c.notify(); }} /><figcaption title={a.name}><span>{a.name}</span><small>{fmtSize(a.size)}</small></figcaption><Btn icon="x" title={`Remove ${a.name}`} onClick={() => onChange(files.filter((q) => q !== a))} /></figure>)}
     <button type="button" className="xts-addfile" onClick={async () => add(await c.pickFiles(accept))}><Icon name="paperclip" />{busy ? `Adding ${busy} file${busy > 1 ? 's' : ''}…` : 'Attach files'}<small>or drop them here</small></button></div>;
@@ -128,10 +137,11 @@ export function summarize(s: Sheet, rows: number[], k: number, f: TableColumn, f
   return formatLike(s, rows, k, +n.toPrecision(12));
 }
 /** State that outlives a view while it is closed, e.g. a half-filled form. */
-const kept = new WeakMap<Controller, Map<string, unknown>>();
+const kept = new WeakMap<Controller, Map<string, { v: unknown; subs: Set<() => void> }>>();
 export function useKept<T>(c: Controller, key: string, init: () => T): [T, (v: T | ((o: T) => T)) => void] {
-  let m = kept.get(c); if (!m) kept.set(c, (m = new Map())); const mm = m, [v, setV] = useState<T>(() => (mm.has(key) ? (mm.get(key) as T) : init()));
-  return [v, (n) => setV((o) => { const q = typeof n === 'function' ? (n as (o: T) => T)(o) : n; mm.set(key, q); return q; })];
+  let m = kept.get(c); if (!m) kept.set(c, (m = new Map())); let e = m.get(key); if (!e) m.set(key, (e = { v: init(), subs: new Set() })); const x = e, [, tick] = useState(0);
+  useEffect(() => { const f = () => tick((n) => n + 1); x.subs.add(f); return () => { x.subs.delete(f); }; }, [x]);
+  return [x.v as T, (n) => { x.v = typeof n === 'function' ? (n as (o: T) => T)(x.v as T) : n; for (const f of x.subs) f(); }];
 }
 /** After an action moves a card or event, put the focus back on it. */
 export function useRefocus(root: React.RefObject<HTMLElement | null>) { const want = useRef<number | null>(null); useEffect(() => { if (want.current === null) return; const el = root.current?.querySelector<HTMLElement>(`[data-r="${want.current}"]`); want.current = null; el?.focus(); }); return (r: number) => { want.current = r; }; }

@@ -321,6 +321,7 @@ class Writer {
         if (e.link) { if (!this.link(e.link, r, c, path, links)) keep.link = e.link; }
         if (e.note || e.thread?.entries.length) notes.push([r, c, e.note, e.thread?.entries.length ? e.thread : undefined]);
         if (e.note && e.thread?.entries.length) keep.note = e.note;
+        if (e.rid) keep.rid = e.rid; if (e.links) keep.links = e.links;
         if (e.checkbox && typeof v !== 'boolean' && v !== null) keep.checkbox = true;
         if (e.files) { keep.files = e.files; if (v === null && e.files.length) { v = e.files.map((f) => f.name).join(', ').slice(0, MAX_TEXT); vis = true; } }
         if (Object.keys(keep).length) (sp.x ??= []).push([r, c, keep, vis ? String(v) : displayText(s, r, c), vis]);

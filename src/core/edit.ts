@@ -2,13 +2,13 @@ import { cellRange, contains, inRange, intersect, intersects, MAX_COLS, MAX_ROWS
 import { cellFormat, displayText, fieldAt } from './display.js';
 import type { Formula } from './formula/formula.js';
 import type { Scalar } from './formula/values.js';
-import type { Cell, CellExtra } from './model.js';
+import type { Cell, CellExtra, TableColumn } from './model.js';
 import { formatKind } from './numfmt.js';
 import { parseInput } from './parseInput.js';
 import type { Sheet } from './sheet.js';
 import type { Border, Style, StylePatch } from './style.js';
 import { afterTableEdit, renameRecordKey } from './tables.js';
-import { coerceField, isTextField } from './fields.js';
+import { coerceField, isReadOnlyField, isTextField } from './fields.js';
 import type { Workbook } from './workbook.js';
 
 export const isFullCols = (g: Range) => g.r1 === 0 && g.r2 === MAX_ROWS - 1;
@@ -17,6 +17,13 @@ export const isFullRows = (g: Range) => g.c1 === 0 && g.c2 === MAX_COLS - 1;
 export function clipToUsed(s: Sheet, g: Range): Range {
   return { r1: g.r1, c1: g.c1, r2: isFullCols(g) ? Math.max(g.r1, Math.min(g.r2, s.rowCount - 1)) : g.r2, c2: isFullRows(g) ? Math.max(g.c1, Math.min(g.c2, s.colCount - 1)) : g.c2 };
 }
+/** The field of a cell that the workbook fills in itself, such as an autonumber, or null. `below`: rows about to join a table count as part of it. */
+export function computedCells(s: Sheet, below?: Range): ((r: number, c: number) => TableColumn | null) | null {
+  const l = s.meta.tables.flatMap((t) => { if (!t.columns.some((c) => isReadOnlyField(c.type))) return []; let r2 = t.ref.r2 - (t.totals ? 1 : 0); if (below && !t.totals && below.r1 <= t.ref.r2 + 1 && below.r2 > r2 && below.c1 >= t.ref.c1 && below.c2 <= t.ref.c2) { let free = true; s.each({ ...t.ref, r1: t.ref.r2 + 1, r2: below.r2 }, (x) => { if (x.v !== null || x.f) free = false; }); if (free) r2 = below.r2; } return [{ t, r1: t.ref.r1 + (t.header ? 1 : 0), r2 }]; });
+  return l.length ? (r, c) => { for (const { t, r1, r2 } of l) if (r >= r1 && r <= r2 && c >= t.ref.c1 && c <= t.ref.c2) { const q = t.columns[c - t.ref.c1]; return q && isReadOnlyField(q.type) ? q : null; } return null; } : null;
+}
+export const computedError = (q: TableColumn) => new EditError(`"${q.name}" is a computed column and can't be edited.`);
+
 export class EditError extends Error { constructor(m: string) { super(m); this.name = 'EditError'; } }
 
 const mk = (s: Sheet, r: number, c: number, v: Scalar, f: Formula | undefined, st?: number, x?: CellExtra): Cell | undefined => {
@@ -27,7 +34,7 @@ const mk = (s: Sheet, r: number, c: number, v: Scalar, f: Formula | undefined, s
 };
 const keepExtra = (x: CellExtra | undefined): CellExtra | undefined => {
   if (!x) return undefined;
-  const { files, rich, ...rest } = x; void files; void rich;
+  const { files, rich, links, ...rest } = x; void files; void rich; void links;
   return Object.keys(rest).length ? rest : undefined;
 };
 /** Store a value, preserving formatting and comments. */
@@ -81,7 +88,7 @@ export function setInput(s: Sheet, r: number, c: number, text: string, opts: { r
   s.wb.transact('Typing', () => {
     const t = s.tableAt(r, c), key = t && c === t.ref.c1 && fieldAt(s, r, c) ? displayText(s, r, c) : null;
     writeInput(s, r, c, text, opts.raw);
-    if (key !== null) renameRecordKey(s, t!, key, displayText(s, r, c));
+    if (key !== null) renameRecordKey(s, t!, key, displayText(s, r, c), r);
     afterTableEdit(s, cellRange(r, c), true);
   });
 }
@@ -146,8 +153,9 @@ function eachCell(s: Sheet, ranges: Range[], cb: (cell: Cell, r: number, c: numb
 /** Delete key. */
 export function clearContents(s: Sheet, ranges: Range[]) {
   s.wb.transact('Clear', () => {
-    const list: [Cell, number, number][] = [];
-    eachCell(s, ranges, (x, r, c) => { if (!x.p && (x.v !== null || x.f || x.x?.files || x.x?.rich || x.x?.link)) list.push([x, r, c]); }, true);
+    const list: [Cell, number, number][] = [], fixed = computedCells(s); let kept: TableColumn | null = null;
+    eachCell(s, ranges, (x, r, c) => { const q = fixed?.(r, c); if (q) { kept = q; return; } if (!x.p && (x.v !== null || x.f || x.x?.files || x.x?.rich || x.x?.link)) list.push([x, r, c]); }, true);
+    if (kept && !list.length) throw computedError(kept);
     for (const [x, r, c] of list) {
       const { link, ...rest } = keepExtra(x.x) ?? {}; void link;
       const checkbox = rest.checkbox;

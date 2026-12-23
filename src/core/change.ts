@@ -5,7 +5,7 @@ import type { Cell, CellExtra, DimInfo, SheetMeta, Table, WorkbookMeta } from '.
 import { cleanExtra, cleanStyle, isChange, validSetting } from './shape.js';
 import type { Sheet } from './sheet.js';
 import type { Style } from './style.js';
-import { invert, type Op, type Workbook } from './workbook.js';
+import { invert, type HistoryEntry, type Op, type Workbook } from './workbook.js';
 
 /** Insert (n > 0) or delete (n < 0) of rows or columns. */
 export type Splice = [sheet: number, axis: Axis, at: number, n: number];
@@ -239,3 +239,13 @@ export function transform(ch: Change, first: Splice[]): [Change, Splice[]] {
   return [{ ...ch, steps, cells, ...(into ? { into } : {}) }, l];
 }
 export const splicesOf = (ch: Change): Splice[] => ch.steps.flatMap((s) => (s.t === 'splice' ? [s.s] : []));
+
+const steps = new WeakMap<HistoryEntry, { ops: Op[]; len: number; c: Change }>();
+/** Rewrite undo steps after lines were inserted or deleted from outside, so they only take back their own changes, at the place they are now. */
+export function rebaseHistory(wb: Workbook, l: Splice[]) {
+  const step = (h: HistoryEntry, undo: boolean, l: Splice[]): Splice[] => {
+    const known = steps.get(h), c0 = (h.undoWith || h.redoWith) && known && known.ops === h.ops && known.len === h.ops.length ? known.c : encode(wb, h.ops, undo, false), [c, k] = transform(c0, l);
+    steps.set(h, { ops: h.ops, len: h.ops.length, c }); const run = () => applyChange(wb, c); if (undo) h.undoWith = run; else h.redoWith = run; return k;
+  };
+  let k = l; for (const h of wb.undoStack.slice().reverse()) k = step(h, true, k); k = l; for (const h of wb.redoStack.slice().reverse()) k = step(h, false, k);
+}

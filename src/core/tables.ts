@@ -3,7 +3,7 @@ import { displayText } from './display.js';
 import { EditError, deleteAxis, moveRange, setFormula, setValue, shiftCells } from './edit.js';
 import type { Formula } from './formula/formula.js';
 import type { Scalar } from './formula/values.js';
-import { coerceField, isTextField, nowSerial, relationFormula, splitLinks, splitMulti } from './fields.js';
+import { coerceField, isTextField, linkKey, linkName, linksOf, nowSerial, relationFormula, setLinks, splitMulti, splitLinks } from './fields.js';
 import type { FieldOptions, FieldType, Table, TableColumn, TableView } from './model.js';
 import type { Sheet } from './sheet.js';
 import { uid } from './workbook.js';
@@ -213,11 +213,11 @@ export function extendRow(s: Sheet, t: Table, r: number, from = r - 1, given?: S
   stampRows(s, t, r, r);
 }
 /** Maintain autonumber, created and modified columns for changed rows. */
-function stampRows(s: Sheet, t: Table, r1: number, r2: number) {
+function stampRows(s: Sheet, t: Table, r1: number, r2: number, only?: string) {
   if (!t.columns.some((c) => c.type && /^(autoNumber|created|modified)/.test(c.type))) return;
   const d = dataRange(t), now = nowSerial();
   t.columns.forEach((col, i) => {
-    const c = d.c1 + i;
+    const c = d.c1 + i; if (only && col.id !== only) return;
     if (col.type === 'autoNumber') {
       let max = 0;
       for (let r = d.r1; r <= d.r2; r++) { const v = s.value(r, c); if (typeof v === 'number' && v > max) max = v; }
@@ -226,16 +226,21 @@ function stampRows(s: Sheet, t: Table, r1: number, r2: number) {
     else if (col.type === 'modifiedTime' || col.type === 'modifiedBy') { for (let r = r1; r <= r2; r++) setValue(s, r, c, col.type === 'modifiedTime' ? now : s.wb.user); }
   });
 }
-/** Links store the target's primary value, so renaming a record rewrites the links that point at it. */
-export function renameRecordKey(s: Sheet, t: Table, old: string, now: string) {
-  if (!old || !now || old === now) return;
+/** Links show the target's primary value, so renaming a record rewrites the links that point at it, and only those. */
+export function renameRecordKey(s: Sheet, t: Table, old: string, now: string, row: number) {
+  if (!old || !now || old === now) return; const g = dataRange(t), lo = old.toLowerCase(), ln = now.toLowerCase(); let first = -1, twin = -1;
+  for (let r = g.r1; r <= g.r2; r++) { const n = r === row ? null : displayText(s, r, g.c1).toLowerCase(); if (first < 0 && n === lo) first = r; if (twin < 0 && n === ln) twin = r; }
+  const id = s.cell(row, g.c1)?.x?.rid, mine = first < 0 || row < first; // a link by name alone means the first record of that name
   for (const sh of s.wb.sheets) for (const q of sh.meta.tables) q.columns.forEach((col, i) => {
     if (col.type !== 'link' || col.options?.table !== t.name) return;
     const d = dataRange(q);
-    for (let r = d.r1; r <= d.r2; r++) { const v = sh.value(r, d.c1 + i), parts = splitLinks(sh, col, v, old); if (parts.some((p) => p === old)) setValue(sh, r, d.c1 + i, parts.map((p) => (p === old ? now : p)).join(', ')); }
+    for (let r = d.r1; r <= d.r2; r++) { const v = sh.value(r, d.c1 + i), parts = splitLinks(sh, col, v, old), l = sh.cell(r, d.c1 + i)?.x?.links, ids: (string | null)[] = l?.length === parts.length ? l : parts.map(() => null); let hit = false;
+      const names = parts.map((p, k) => { if (p === old && (ids[k] ? ids[k] === id : mine)) { hit = true; return now; } return p; }); if (!hit && !(twin >= 0 && parts.some((p, k) => !ids[k] && p.toLowerCase() === ln))) continue;
+      setLinks(sh, col, r, d.c1 + i, names.map((n, k) => (n !== parts[k] ? linkKey(row, n) : ids[k] ? idKey(s, g, ids[k]!, n) : twin >= 0 && n.toLowerCase() === ln ? linkKey(twin, displayText(s, twin, g.c1)) : n))); }
   });
 }
 
+const idKey = (s: Sheet, g: Range, id: string, name: string) => { for (let r = g.r1; r <= g.r2; r++) if (s.cell(r, g.c1)?.x?.rid === id) return linkKey(r, displayText(s, r, g.c1)); return name; };
 const TOTAL_FN: Record<string, number> = { average: 101, countNums: 102, count: 103, max: 104, min: 105, stdDev: 107, sum: 109, var: 110 };
 export function setTotalsRow(s: Sheet, id: string, on: boolean) {
   const t = getTable(s, id);
@@ -338,10 +343,9 @@ function growRow(s: Sheet, id: string, at: number, n: number) {
 function unlinkRecords(s: Sheet, t: Table, rows: number[]) {
   if (!s.wb.sheets.some((sh) => sh.meta.tables.some((q) => q.columns.some((c) => c.type === 'link' && c.options?.table === t.name)))) return;
   const d = dataRange(t), going = new Set(rows), gone = new Set<string>(); for (const r of going) if (r >= d.r1 && r <= d.r2) { const n = displayText(s, r, d.c1); if (n) gone.add(n); }
-  for (let r = d.r1; r <= d.r2 && gone.size; r++) if (!going.has(r)) gone.delete(displayText(s, r, d.c1));
   if (gone.size) for (const sh of s.wb.sheets) for (const q of sh.meta.tables) q.columns.forEach((col, i) => {
     if (col.type !== 'link' || col.options?.table !== t.name) return; const e = dataRange(q);
-    for (let r = e.r1; r <= e.r2; r++) { const p = splitLinks(sh, col, sh.value(r, e.c1 + i)), keep = p.filter((n) => !gone.has(n)); if (keep.length < p.length) setValue(sh, r, e.c1 + i, keep.length ? keep.join(', ') : null); }
+    for (let r = e.r1; r <= e.r2; r++) { const p = linksOf(sh, col, r, e.c1 + i), keep = p.filter((q) => !(q.row >= 0 ? going.has(q.row) : gone.has(q.name))); if (keep.length < p.length) setLinks(sh, col, r, e.c1 + i, keep.map((q) => (q.row >= 0 ? linkKey(q.row, q.name) : q.name))); }
   });
 }
 export function deleteRecords(s: Sheet, id: string, rows: number[]) {
@@ -430,7 +434,7 @@ export function setColumnType(s: Sheet, id: string, colId: string, type: FieldTy
       else if (isTextField(type) && typeof v !== 'string' && v !== null) setValue(s, r, c, v === false ? null : txt);
       else if (typeof v === 'string' && v.trim() && /^(number|currency|percent|rating|progress|date|datetime|duration)$/.test(type ?? '')) { try { const n = coerceField(s, col, v); if (typeof n === 'number') setValue(s, r, c, n); } catch { /* keep the text */ } }
     }
-    stampRows(s, getTable(s, id)!, d.r1, d.r2);
+    if (type !== was.type) stampRows(s, getTable(s, id)!, d.r1, d.r2, colId);
   });
 }
 const PAL = ['#cfe2ff', '#d1f0d9', '#ffe5b4', '#ffd6d6', '#e6d9fb', '#c9f0ef', '#ffd9ec', '#ece6d6', '#dfe3e8', '#fff3b0'];

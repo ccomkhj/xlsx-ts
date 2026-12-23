@@ -1,7 +1,8 @@
 import type { Range } from '../core/address.js';
 import { dateToSerial, serialToDate } from '../core/dates.js';
 import { splitMulti } from '../core/fields.js';
-import type { Attachment, FieldOptions, FieldType, Table } from '../core/model.js';
+import { rebaseHistory, type Splice } from '../core/change.js';
+import type { Attachment, Cell, FieldOptions, FieldType, Table } from '../core/model.js';
 import type { Scalar } from '../core/formula/values.js';
 import type { Sheet } from '../core/sheet.js';
 import { EditError } from '../core/edit.js';
@@ -48,17 +49,41 @@ export function bindRows(wb: Workbook, props: () => Props): RowBinding {
     const ops = wb.capture(() => rows.forEach((row, i) => { if (row === order[i]) return; const r = d.r1 + pos.get(order[i])!; cols.forEach((c, k) => { if (c.formula) return; const n = cellOf(c, row), x = t.sheet.cell(r, d.c1 + at[k]); if ((x?.v ?? null) === n.v && (n.files === x?.x?.files || JSON.stringify(n.files) === JSON.stringify(x?.x?.files)) && !x?.f) return; const e = { ...x?.x, files: n.files }; if (!n.files) delete e.files; wb.putCell(t.sheet, r, d.c1 + at[k], { v: n.v, s: x?.s ?? 0, x: Object.keys(e).length ? e : undefined }); }); }));
     const p = order.map((r) => pos.get(r)!); rows.forEach((r, i) => { track[p[i]] = r; }); order = [...rows]; if (ops.length) wb.announce(ops, 'Update', 'remote'); return true;
   };
+  const lineOf = (c: Column, row: any, r: number, col: number, was?: Cell) => { const nf = c.format, s = was?.s ?? (nf ? wb.styles.intern({ nf }) : 0); if (c.formula) return { v: null, s, f: wb.compile(c.formula.replace(/^=/, ''), r, col), x: was?.x }; const { v, files } = cellOf(c, row), x = { ...was?.x, files }; if (!files) delete x.files; return v === null && !s && !Object.keys(x).length ? undefined : { v, s, x: Object.keys(x).length ? x : undefined }; };
+  /** Records were added, removed or moved: insert and delete rows, so that formats, comments, open editors and undo stay with their records. False when rebuilding is simpler. */
+  const splice = (rows: readonly any[]): boolean => {
+    const t = table(), gid = props().getRowId, s = t?.sheet; if (!t || !s || !rows.length || !order.length || t.columns.length !== cols.length) return false; const d = dataRange(t), at = cols.map((c) => t.columns.findIndex((x) => x.id === key.get(c.field))); if (at.some((k) => k < 0)) return false;
+    for (let r = d.r1; r < s.rows.length; r++) if (s.rows[r]?.some((x, c) => x && (x.v !== null || x.f) && (c < d.c1 || c > d.c2))) return false; // something stands beside the records: it must not move
+    const ids = gid ? new Map(track.flatMap((r, i) => (r === undefined ? [] : [[String(gid(r)), i] as const]))) : new Map(), same = new Map(track.map((r, i) => [r, i])), from = rows.map((r) => (gid ? ids.get(String(gid(r))) : same.get(r)) ?? -1); if (new Set(from.filter((i) => i >= 0)).size !== from.filter((i) => i >= 0).length) return false;
+    // the longest run of records that keep their order stays; the others are taken out and put back
+    const tails: number[] = [], prev = new Array<number>(rows.length).fill(-1); from.forEach((v, i) => { if (v < 0) return; let lo = 0, hi = tails.length; while (lo < hi) { const m = (lo + hi) >> 1; if (from[tails[m]] < v) lo = m + 1; else hi = m; } prev[i] = lo ? tails[lo - 1] : -1; tails[lo] = i; });
+    const stay = new Set<number>(); for (let i = tails.length ? tails[tails.length - 1] : -1; i >= 0; i = prev[i]) stay.add(i); if (!stay.size) return false;
+    const keep = new Set([...stay].map((i) => from[i])), known = new Set(from), out: number[] = []; track.forEach((r, i) => { if (!keep.has(i) && (r !== undefined || known.has(i))) out.push(i); }); // rows being filled in by the user stay
+    const drop = new Set(out); let runs = 0; out.forEach((v, i) => { if (out[i - 1] !== v - 1) runs++; });
+    const adds: { before: number; list: number[] }[] = []; { let list: number[] = []; const old = [...stay].sort((a, b) => a - b); let q = 0; for (let i = 0; i <= rows.length; i++) if (i === rows.length || stay.has(i)) { if (list.length) adds.push({ before: i === rows.length ? -1 : from[old[q]], list }); list = []; q++; } else list.push(i); }
+    if (runs + adds.length > 60) return false; const cells = new Map(from.flatMap((v, i) => (v >= 0 && !stay.has(i) ? [[i, at.map((k) => s.cell(d.r1 + v, d.c1 + k))]] : []))), next: any[] = track.slice(), mark = next.map((_, i) => i), l: Splice[] = [];
+    const put = (a: number, n: number) => { l.push([s.id, 'row', a, n]); wb.spliceAxis(s, 'row', a, n); };
+    const ops = wb.capture(() => {
+      for (const { before, list } of adds) { let i = before < 0 ? mark.length : mark.indexOf(before); if (before < 0) while (i > 0 && next[i - 1] === undefined && mark[i - 1] >= 0) i--; const r = d.r1 + i, end = r > getRef().r2; put(r, list.length); if (end) { const ref = { ...getRef(), r2: getRef().r2 + list.length }; updateTable(s, id, { ref, filter: tableNow().filter && { ...tableNow().filter!, ref } }); }
+        list.forEach((n, q) => cols.forEach((c, k) => { const y = lineOf(c, rows[n], r + q, d.c1 + at[k], cells.get(n)?.[k]); if (y) wb.putCell(s, r + q, d.c1 + at[k], y); })); next.splice(i, 0, ...list.map((n) => rows[n])); mark.splice(i, 0, ...list.map(() => -1)); }
+      for (let e = mark.length - 1; e >= 0; e--) { if (!drop.has(mark[e])) continue; let a = e; while (a > 0 && drop.has(mark[a - 1])) a--; const n = e - a + 1; put(d.r1 + a, -n); next.splice(a, n); mark.splice(a, n); e = a; }
+    });
+    rebaseHistory(wb, l); track = next; order = track.filter((r) => r !== undefined); top = dataRange(table()!).r1; wb.announce(ops, 'Update', 'remote');
+    return order.length === rows.length && update(rows);
+  };
+  const tableNow = () => table()!, getRef = () => tableNow().ref;
   const write = (rows: readonly any[]) => {
+    const was = new Map<unknown, (Cell | undefined)[]>(), gid = props().getRowId, idOf = (r: any) => (gid ? String(gid(r)) : r); { const t = table(); if (t) { const d = dataRange(t); track.forEach((r, i) => { if (r !== undefined) was.set(idOf(r), cols.map((c) => { const k = t.columns.findIndex((x) => x.id === key.get(c.field)); return k < 0 ? undefined : t.sheet.cell(d.r1 + i, d.c1 + k); })); }); } }
     const old = table(), more = old ? Math.max(1, rows.length) - (old.ref.r2 - old.ref.r1) : 0; if (old && more > 0 && old.sheet.usedRange() && old.sheet.usedRange()!.r2 > old.ref.r2) wb.capture(() => wb.spliceAxis(old.sheet, 'row', old.ref.r2 + 1, more)); // push down what is below the table
     wb.load(() => {
       if (old) { const g = old.ref; wb.setMeta(old.sheet, 'tables', old.sheet.meta.tables.filter((t) => t.id !== id)); for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) if (old.sheet.cell(r, c)) wb.putCell(old.sheet, r, c, undefined); }
       const head = names(cols), n = Math.max(1, rows.length), ref: Range = { r1: 0, c1: 0, r2: n, c2: cols.length - 1 }; head.forEach((h, c) => wb.putCell(sheet, 0, c, { v: h, s: 0 }));
-      rows.forEach((row, i) => cols.forEach((c, k) => { if (c.formula) return; const { v, files } = cellOf(c, row), nf = c.format; if (v !== null || nf || files) wb.putCell(sheet, i + 1, k, { v, s: nf ? wb.styles.intern({ nf }) : 0, x: files ? { files } : undefined }); }));
+      rows.forEach((row, i) => { const l = was.get(idOf(row)); cols.forEach((c, k) => { if (c.formula) return; const y = lineOf(c, row, i + 1, k, l?.[k]); if (y) wb.putCell(sheet, i + 1, k, y); }); });
       cols.forEach((c, k) => { if (c.width) wb.putDim(sheet, 'col', k, { size: c.width }); });
       const t = createTable(sheet, ref, { header: true, fields: Object.fromEntries(cols.map((c, k) => [head[k], c.type ? { type: c.type, options: c.options } : null]).filter((x) => x[1])) as any }); { // the table and its fields keep their identity, so open views and view settings stay valid
         const nid = old?.id ?? t.id; wb.setMeta(sheet, 'tables', sheet.meta.tables.map((x) => (x.id === t.id ? { ...x, id: nid, columns: x.columns.map((q, k) => ({ ...q, id: (old && key.get(cols[k].field)) || q.id })) } : x))); id = nid;
       } const now = sheet.meta.tables.find((x) => x.id === id)!; now.columns.forEach((x, k) => key.set(cols[k].field, x.id));
-      cols.forEach((c, k) => { if (!c.formula) return; for (let r = 1; r <= n; r++) wb.putCell(sheet, r, k, { v: null, s: c.format ? wb.styles.intern({ nf: c.format }) : 0, f: wb.compile(c.formula.replace(/^=/, ''), r, k) }); });
+      cols.forEach((c, k) => { if (!c.formula) return; for (let r = 1; r <= n; r++) { const w = rows[r - 1] === undefined ? undefined : was.get(idOf(rows[r - 1]))?.[k]; wb.putCell(sheet, r, k, { v: null, s: w?.s ?? (c.format ? wb.styles.intern({ nf: c.format }) : 0), x: w?.x, f: wb.compile(c.formula.replace(/^=/, ''), r, k) }); } });
       if (cols.some((c) => c.formula)) updateTable(sheet, id, { columns: now.columns.map((x, k) => (cols[k].formula ? { ...x, formula: cols[k].formula!.replace(/^=/, '') } : x)) });
       if (old) { const v = sheet.meta.tables.find((x) => x.id === id)!; updateTable(sheet, id, { views: old.views, style: old.style, name: old.name }); } if (!sheet.meta.freeze.r) wb.setMeta(sheet, 'freeze', { r: 1, c: 0 });
     }); wb.undoStack.length = 0; wb.redoStack.length = 0; order = [...rows]; track = [...rows]; top = 1; gone.length = 0; wb.recalc();
@@ -94,7 +119,7 @@ export function bindRows(wb: Workbook, props: () => Props): RowBinding {
     if (removed.length) { gone.push(removed.map((rec) => ({ sig: sigRec(rec), rec }))); if (gone.length > 200) gone.shift(); }
     order = next; emitted = next; const entry = wb.undoStack[wb.undoStack.length - 1];
     if ((p.onRowsChange?.(next, { label: e.label, added, updated, removed }) as unknown) === false) queueMicrotask(() => { // refused: put the records back
-      if (order !== next) return; busy = true; try { if (e.source === 'user' && wb.undoStack[wb.undoStack.length - 1] === entry) { wb.undo(); wb.redoStack.pop(); top = dataRange(table()!).r1; order = before; track = was; } else if (!update(before)) write(before); emitted = props().rows ?? before; } finally { busy = false; }
+      if (order !== next) return; busy = true; try { if (e.source === 'user' && wb.undoStack[wb.undoStack.length - 1] === entry) { wb.undo(); wb.redoStack.pop(); top = dataRange(table()!).r1; order = before; track = was; } else if (!update(before) && !splice(before)) write(before); emitted = props().rows ?? before; } finally { busy = false; }
     });
   });
   /** Read-only columns and `validate`: values may move with their record, but not change. */
@@ -117,7 +142,7 @@ export function bindRows(wb: Workbook, props: () => Props): RowBinding {
     sync() {
       const p = props(); if (!p.rows && !p.columns) return; const rows = p.rows ?? [], c = p.columns ?? guess(rows), k = JSON.stringify(c.map((x) => ({ ...x, validate: undefined })));
       const same = k === sig; cols = c; sig = k; if (same && rows === emitted) return;
-      emitted = rows; if (same && (rows === order || (rows.length === order.length && rows.every((r, i) => r === order[i])))) return; busy = true; try { if (!same || !update(rows)) write(rows); } finally { busy = false; }
+      emitted = rows; if (same && (rows === order || (rows.length === order.length && rows.every((r, i) => r === order[i])))) return; busy = true; try { if (!same || !(update(rows) || splice(rows))) write(rows); } finally { busy = false; }
     }, home(c) { c.sheet = sheet; c.ui = { ...c.ui, tab: 'Home' }; }, dispose() { off(); wb.checks.delete(check); },
   }; api.sync(); return api;
 }

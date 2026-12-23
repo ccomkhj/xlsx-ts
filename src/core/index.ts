@@ -22,7 +22,7 @@ export { copy, paste, pasteText, clipToHtml, clipToText, type Clip, type PasteOp
 export { validationAt, checkValidation, listItems, invalidCells } from './validation.js';
 export * from './tools.js';
 export { CfEngine, ICON_SETS, type CfResult } from './cf.js';
-export { FIELD_TYPES, OPTION_COLORS, fieldInfo, isReadOnlyField, newOption } from './fields.js';
+export { FIELD_TYPES, OPTION_COLORS, fieldInfo, isReadOnlyField, linkKey, linksOf, newOption, setLinks, type LinkPart } from './fields.js';
 export { duplicateSheet } from './sheets.js';
 export { resolveChart, recommendChart, recommendCharts, switchRowCol, type ResolvedChart, type ResolvedSeries } from './chartData.js';
 export { computePivot, renderPivot, savePivot, removePivot, refreshPivots, pivotFields, pivotDetails } from './pivot.js';

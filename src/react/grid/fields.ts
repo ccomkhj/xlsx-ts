@@ -51,7 +51,7 @@ export function checkbox(c: CanvasRenderingContext2D, b: Box, on: boolean, t: Gr
 export interface FieldHit { box: Box; kind: 'check' | 'rating' | 'image' | 'file' | 'addFile' | 'link' | 'button' | 'record'; index: number; value?: string }
 
 /** Paint a typed cell. Returns true when it handled the content; `hits` collects clickable zones. */
-export function paintField(c: CanvasRenderingContext2D, col: TableColumn, v: Scalar, text: string, files: Attachment[] | undefined, b: Box, t: GridTheme, z: number, img: ImageCache, font: string, active: boolean, hits?: FieldHit[]): boolean {
+export function paintField(c: CanvasRenderingContext2D, col: TableColumn, v: Scalar, text: string, files: Attachment[] | undefined, b: Box, t: GridTheme, z: number, img: ImageCache, font: string, active: boolean, hits?: FieldHit[], names?: string[]): boolean {
   const pad = 4 * z, mid = b.y + b.h / 2;
   switch (col.type) {
     case 'checkbox': { const q = checkbox(c, b, v === true, t, z); hits?.push({ box: q, kind: 'check', index: 0 }); return true; }
@@ -68,7 +68,7 @@ export function paintField(c: CanvasRenderingContext2D, col: TableColumn, v: Sca
       c.font = font; c.fillStyle = t.fg; c.textAlign = 'right'; c.textBaseline = 'middle'; c.fillText(/%/.test(lab) ? lab : Math.round(v * 100) + '%', b.x + b.w - pad, mid + 0.5); return true;
     }
     case 'singleSelect': case 'multiSelect': case 'user': case 'link': {
-      const parts = col.type === 'singleSelect' ? (text ? [text] : []) : splitMulti(typeof v === 'string' ? v : text);
+      const parts = names ?? (col.type === 'singleSelect' ? (text ? [text] : []) : splitMulti(typeof v === 'string' ? v : text));
       const h = Math.min(18 * z, b.h - 3), f = font; let x = b.x + pad, y = b.y + (b.h - h) / 2;
       const rowsFit = Math.max(1, Math.floor((b.h - 2) / (h + 3 * z)));
       if (rowsFit > 1) y = b.y + 3 * z;

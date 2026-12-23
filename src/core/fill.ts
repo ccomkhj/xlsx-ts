@@ -1,9 +1,9 @@
 import { type Range } from './address.js';
 import { daysInMonth, serialToParts, ymdToSerial } from './dates.js';
 import { cellFormat, displayText } from './display.js';
-import { EditError, setValue } from './edit.js';
+import { computedCells, computedError, EditError, setValue } from './edit.js';
 import type { Scalar } from './formula/values.js';
-import type { Cell } from './model.js';
+import type { Cell, TableColumn } from './model.js';
 import { formatKind, isDateFormat } from './numfmt.js';
 import type { Sheet } from './sheet.js';
 import { LISTS } from './sortfilter.js';
@@ -76,6 +76,7 @@ export function autoFill(s: Sheet, src: Range, dst: Range, mode: FillMode = 'aut
   const cross = vert ? src.c2 - src.c1 + 1 : src.r2 - src.r1 + 1;
   const pos = (line: number, i: number): [number, number] => (vert ? [src.r1 + i, src.c1 + line] : [src.r1 + line, src.c1 + i]);
   s.wb.transact('AutoFill', () => {
+    const fixed = mode === 'formats' ? null : computedCells(s, dst); let kept: TableColumn | null = null, wrote = false;
     const skipHidden = vert && [...s.rowInfo].some(([r, d]) => d.filtered && r >= dst.r1 && r <= dst.r2);
     for (let line = 0; line < cross; line++) {
       const cells: (Cell | undefined)[] = [];
@@ -99,7 +100,7 @@ export function autoFill(s: Sheet, src: Range, dst: Range, mode: FillMode = 'aut
       for (let t = 1; t <= total; t++) {
         const i = back ? -t : n - 1 + t; // position relative to source start
         const [r, c] = pos(line, i);
-        if (skipHidden && s.rowInfo.get(r)?.filtered) continue;
+        if (skipHidden && s.rowInfo.get(r)?.filtered) continue; const q0 = fixed?.(r, c); if (q0) { kept = q0; continue; } wrote = true;
         const si = ((i % n) + n) % n, x = cells[si], q = genOf[si], period = Math.floor(i / n);
         const st = mode === 'values' ? s.styleId(r, c) : x ? x.s : s.styleId(...pos(line, si));
         if (mode === 'formats') { const o = s.cell(r, c); s.wb.putCell(s, r, c, { v: o?.p ? null : o?.v ?? null, f: o?.f, s: st, x: o?.x }); continue; }
@@ -107,9 +108,10 @@ export function autoFill(s: Sheet, src: Range, dst: Range, mode: FillMode = 'aut
         const v = q.g ? q.g(period * q.len + (si - q.at)) : x?.v ?? null;
         const old = s.cell(r, c);
         if (v === null && !st && !old && !x?.x) continue;
-        s.wb.putCell(s, r, c, { v, s: st, x: x?.x?.files || x?.x?.checkbox ? { files: x.x.files, checkbox: x.x.checkbox } : undefined });
+        s.wb.putCell(s, r, c, { v, s: st, x: x?.x?.files || x?.x?.checkbox || x?.x?.links ? { files: x.x.files, checkbox: x.x.checkbox, ...(x.x.links ? { links: x.x.links } : {}) } : undefined });
       }
     }
+    if (kept && !wrote) throw computedError(kept);
     // merged pattern repeats when it divides evenly
     const merges = s.meta.merges.filter((m) => m.r1 >= src.r1 && m.r2 <= src.r2 && m.c1 >= src.c1 && m.c2 <= src.c2);
     if (merges.length) {

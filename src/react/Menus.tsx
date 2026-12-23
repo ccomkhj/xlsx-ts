@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { dateToSerial, serialToParts } from '../core/dates.js';
 import { cellFormat, displayText, fieldAt } from '../core/display.js';
-import { splitMulti } from '../core/fields.js';
+import { linkKey, linksOf, partsOf } from '../core/fields.js';
 import type { ColumnFilter, FilterOp } from '../core/model.js';
 import { isDateFormat } from '../core/numfmt.js';
 import { parseInput } from '../core/parseInput.js';
@@ -106,16 +106,16 @@ function FilterMenu({ r, col, close }: { r: number; col: number; close: () => vo
 }
 
 /** Option picker for select, collaborator and link fields. */
-export function ChoiceList({ options, value, multi, create, onChange, onDone, user, chips = true, start = '' }: { options: { name: string; color?: string; sub?: string }[]; value: string[]; multi: boolean; create?: boolean; onChange: (v: string[]) => void; onDone: () => void; user?: boolean; chips?: boolean; start?: string }) {
+export function ChoiceList({ options, value, multi, create, onChange, onDone, user, chips = true, start = '' }: { options: { name: string; key?: string; color?: string; sub?: string }[]; value: string[]; multi: boolean; create?: boolean; onChange: (v: string[]) => void; onDone: () => void; user?: boolean; chips?: boolean; start?: string }) {
   const [q, setQ] = useState(start), [at, setAt] = useState(0), list = options.filter((o) => o.name.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 300), exact = options.some((o) => o.name.toLowerCase() === q.trim().toLowerCase()), add = !!create && !!q.trim() && !exact, n = list.length + (add ? 1 : 0), ref = useRef<HTMLDivElement>(null);
   useEffect(() => { ref.current?.querySelector('.xts-hot')?.scrollIntoView({ block: 'nearest' }); }, [at]);
   const has = (x: string) => value.some((v) => v.toLowerCase() === x.toLowerCase()), pick = (x: string) => { if (!multi) { onChange(has(x) ? [] : [x]); onDone(); return; } onChange(has(x) ? value.filter((v) => v.toLowerCase() !== x.toLowerCase()) : [...value, x]); setQ(''); };
-  const go = (i: number) => { if (i < list.length) pick(list[i].name); else if (add) pick(q.trim().replace(/,/g, ' ')); };
+  const go = (i: number) => { if (i < list.length) pick(list[i].key ?? list[i].name); else if (add) pick(q.trim().replace(/,/g, ' ')); };
   return (
     <div className="xts-choices" onKeyDown={(e) => { if (e.key === 'ArrowDown') { e.preventDefault(); setAt((at + 1) % Math.max(1, n)); } else if (e.key === 'ArrowUp') { e.preventDefault(); setAt((at + n - 1) % Math.max(1, n)); } else if (e.key === 'Enter') { e.preventDefault(); if (n) go(Math.min(at, n - 1)); } else if (e.key === 'Tab') { e.preventDefault(); onDone(); } else if (e.key === 'Backspace' && !q && value.length) onChange(value.slice(0, -1)); }}>
       <div className="xts-pad"><input className="xts-input" data-autofocus aria-label="Find an option" placeholder={create ? 'Find or create an option' : 'Find'} value={q} onChange={(e) => { setQ(e.target.value); setAt(0); }} /></div>
       <div ref={ref} className="xts-scroll" role="listbox" aria-multiselectable={multi} style={{ maxHeight: 260 }}>
-        {list.map((o, i) => <div key={o.name} role="option" aria-selected={has(o.name)} className={cx('xts-choice', i === at && 'xts-hot')} onMouseEnter={() => setAt(i)} onClick={() => pick(o.name)}>{user && <Avatar name={o.name} />}{chips && !user ? <span className="xts-chip" style={{ background: o.color ?? '#dfe3e8' }}>{o.name}</span> : <span>{o.name}</span>}{o.sub && <small>{o.sub}</small>}{has(o.name) && <Icon name="check" size={14} />}</div>)}
+        {list.map((o, i) => <div key={o.key ?? o.name} role="option" aria-selected={has(o.key ?? o.name)} className={cx('xts-choice', i === at && 'xts-hot')} onMouseEnter={() => setAt(i)} onClick={() => pick(o.key ?? o.name)}>{user && <Avatar name={o.name} />}{chips && !user ? <span className="xts-chip" style={{ background: o.color ?? '#dfe3e8' }}>{o.name}</span> : <span>{o.name}</span>}{o.sub && <small>{o.sub}</small>}{has(o.key ?? o.name) && <Icon name="check" size={14} />}</div>)}
         {add && <div role="option" aria-selected={false} className={cx('xts-choice', at === list.length && 'xts-hot')} onMouseEnter={() => setAt(list.length)} onClick={() => go(list.length)}><Icon name="plus" size={14} /> Create <b>{q.trim()}</b></div>}{!n && <div className="xts-hint xts-pad">Nothing found</div>}
       </div>
     </div>
@@ -123,14 +123,15 @@ export function ChoiceList({ options, value, multi, create, onChange, onDone, us
 }
 export const Avatar = ({ name, size = 20 }: { name: string; size?: number }) => <span className="xts-avatar" style={{ background: avatarColor(name), width: size, height: size, fontSize: size * 0.42 }}>{initials(name)}</span>;
 /** Choices offered by a relational or select field. */
-export function fieldChoices(c: Controller, f: { type?: string; options?: any }): { name: string; color?: string; sub?: string }[] {
+/** `keyed`: one entry per linked record, also when names repeat. */
+export function fieldChoices(c: Controller, f: { type?: string; options?: any }, keyed = false): { name: string; key?: string; color?: string; sub?: string }[] {
   if (f.type === 'user') return c.wb.meta.users.map((u) => ({ name: u.name, sub: u.email })); if (f.type !== 'link') return f.options?.options ?? [];
-  const t = c.wb.tableByName(f.options?.table ?? ''); if (!t) return []; const d = dataRange(t), o: { name: string; sub?: string }[] = [], seen = new Set<string>();
-  for (let r = d.r1; r <= d.r2 && o.length < 5000; r++) { const n = displayText(t.sheet, r, d.c1); if (n && !seen.has(n)) { seen.add(n); o.push({ name: n, sub: d.c2 > d.c1 ? displayText(t.sheet, r, d.c1 + 1) : undefined }); } } return o;
+  const t = c.wb.tableByName(f.options?.table ?? ''); if (!t) return []; const d = dataRange(t), o: { name: string; key?: string; sub?: string }[] = [], seen = new Set<string>();
+  for (let r = d.r1; r <= d.r2 && o.length < 50000; r++) { const n = displayText(t.sheet, r, d.c1); if (n && (keyed || !seen.has(n))) { seen.add(n); o.push({ name: n, key: keyed ? linkKey(r, n) : undefined, sub: d.c2 > d.c1 ? displayText(t.sheet, r, d.c1 + 1) : undefined }); } } return o;
 }
 function Choices({ r, col, close }: { r: number; col: number; close: () => void }) {
-  const c = useCtl(), f = fieldAt(c.sheet, r, col); if (!f) return null; const v = c.sheet.value(r, col), value = f.type === 'singleSelect' ? (typeof v === 'string' && v ? [v] : []) : splitMulti(v), multi = f.type === 'multiSelect' || (f.type !== 'singleSelect' && f.options?.multiple !== false && f.type === 'link') || !!f.options?.multiple;
-  return <ChoiceList options={fieldChoices(c, f)} value={value} multi={multi} create={/Select$/.test(f.type!)} user={f.type === 'user'} chips={f.type !== 'link'} onChange={(names) => c.exec('setChoices', { r, c: col, names })} onDone={close} />;
+  const c = useCtl(), f = fieldAt(c.sheet, r, col); if (!f) return null; const v = c.sheet.value(r, col), value = f.type === 'link' ? linksOf(c.sheet, f, r, col).map((q) => (q.row >= 0 ? linkKey(q.row, q.name) : q.name)) : partsOf(c.sheet, f, v), multi = f.type === 'multiSelect' || (f.type !== 'singleSelect' && f.options?.multiple !== false && f.type === 'link') || !!f.options?.multiple;
+  return <ChoiceList options={fieldChoices(c, f, true)} value={value} multi={multi} create={/Select$/.test(f.type!)} user={f.type === 'user'} chips={f.type !== 'link'} onChange={(names) => c.exec('setChoices', { r, c: col, names })} onDone={close} />;
 }
 const DAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'], MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 export { MONTHS, DAYS };

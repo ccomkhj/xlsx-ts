@@ -332,21 +332,26 @@ def('IMAGE', 'Lookup', 'source, [alt_text], [sizing], [height], [width]', 'Shows
 
 // ---- linked records ---------------------------------------------------------------------------------------------
 const AGGS = ['SUM', 'AVERAGE', 'MIN', 'MAX', 'COUNT', 'COUNTA', 'UNIQUE', 'AND', 'OR', 'JOIN'];
-def('LINKLOOKUP', 'Custom', 'link_text, key_range, value_range, [aggregate]', 'Looks up each key of a comma separated list and returns or aggregates the matching values', 'saas', ([t, kr, vr, ag], cx) => {
+def('LINKLOOKUP', 'Custom', 'link_text, key_range, value_range, [aggregate]', 'Looks up each key of a comma separated list and returns or aggregates the matching values', 'aaas', ([t0, kr, vr, ag], cx) => {
+  const t = t0 instanceof RangeVal ? t0.at(0, 0) : isMatrix(t0) ? t0[0][0] : (t0 as Scalar), ids = t0 instanceof RangeVal ? t0.sheet.cell(t0.r1, t0.c1)?.x?.links : undefined;
   const ka = arrayArg(kr), va = arrayArg(vr), how = ag === undefined || ag === null ? '' : str(ag).toUpperCase();
   if (how && !AGGS.includes(how)) throw ERR.VALUE;
   const kd = breadth(ka) === 1, vd = breadth(va) === 1;
   if ((!kd && height(ka) !== 1) || (!vd && height(va) !== 1) || (kd ? height(ka) : breadth(ka)) !== (vd ? height(va) : breadth(va))) throw ERR.VALUE;
-  const build = () => { const m = new Map<string, number>(), v = vec(cx, ka, kd); for (let i = 0; i < v.n; i++) { const x = v.at(i); if (x === null || x instanceof CellError) continue; const k = str(x).trim().toLowerCase(); if (!m.has(k)) m.set(k, i); } return m; };
+  const build = () => { const m = new Map<string, number>(), v = vec(cx, ka, kd); for (let i = 0; i < v.n; i++) { const x = v.at(i); if (x === null || x instanceof CellError) continue; const k = str(x).trim().toLowerCase(); if (!m.has(k)) m.set(k, i); if (typeof x !== 'string' && ka instanceof RangeVal) { const q = displayText(ka.sheet, ka.r1 + (kd ? i : 0), ka.c1 + (kd ? 0 : i)).trim().toLowerCase(); if (q && !m.has(q)) m.set(q, i); } } if (ka instanceof RangeVal && kd) for (let i = 0; i < Math.min(ka.rows, ka.sheet.rows.length - ka.r1); i++) { const id = ka.sheet.cell(ka.r1 + i, ka.c1)?.x?.rid; if (id && !m.has('\u0001' + id)) m.set('\u0001' + id, i); } return m; };
   const keys = ka instanceof RangeVal ? cx.wb.cached(`link|${cx.wb.version}|${ka.sheet.id}|${ka.r1}|${ka.c1}|${ka.r2}|${ka.c2}`, build) : build();
   const parts = str(t).split(',').map((s) => s.trim()), vals: Scalar[] = [], shown: string[] = [];
+  const found: number[] = [];
   for (let i = 0; i < parts.length; i++) {
     // keys may themselves contain commas: take the longest run of parts that is a key
     for (let j = parts.length; j > i; j--) {
       const k = parts.slice(i, j).join(', ').toLowerCase(), h = k ? keys.get(k) : undefined;
-      if (h !== undefined) { const v = vd ? cellAt(va, h, 0) : cellAt(va, 0, h); if (v instanceof CellError) throw v; vals.push(v); if (v !== null && v !== '') shown.push(typeof v !== 'string' && va instanceof RangeVal ? displayText(va.sheet, vd ? va.r1 + h : va.r1, vd ? va.c1 : va.c1 + h) : str(v)); i = j - 1; break; }
+      if (h !== undefined) { found.push(h); i = j - 1; break; } if (j === i + 1) found.push(-1);
     }
   }
+  // links made by choosing a record know which one is meant when names repeat
+  if (ids?.length === found.length) ids.forEach((id, i) => { const h = id ? keys.get('\u0001' + id) : undefined; if (h !== undefined) found[i] = h; });
+  for (const h of found) if (h >= 0) { const v = vd ? cellAt(va, h, 0) : cellAt(va, 0, h); if (v instanceof CellError) throw v; vals.push(v); if (v !== null && v !== '') shown.push(typeof v !== 'string' && va instanceof RangeVal ? displayText(va.sheet, vd ? va.r1 + h : va.r1, vd ? va.c1 : va.c1 + h) : str(v)); }
   const nums = vals.filter((v): v is number => typeof v === 'number'), filled = vals.filter((v) => v !== null && v !== '');
   const flag = (v: Scalar) => { try { return bool(v); } catch { return v !== ''; } };
   switch (how) {

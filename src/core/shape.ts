@@ -33,7 +33,7 @@ const SHEET: Record<string, Check> = {
   print: nil(O({}, { orientation: S, paper: N, area: isRange, titleRows: rows2, titleCols: rows2, ...all(N, 'scale', 'fitWidth', 'fitHeight'), margins: O(all(N, 'l', 'r', 't', 'b')), header: S, footer: S, breaks: A(N) })),
 };
 const BOOK: Record<string, Check> = { names: A(O({ name: S, ref: S }, { scope: N, comment: S })), users: A(O({ id: S, name: S }, all(S, 'email', 'avatar', 'color'))), calc: O({ mode: S }, { maxIterations: N, maxChange: N }), props: nil(map(nil(S))), theme: nil(A(S)), protected: nil(lock), active: nil(N) };
-const extra = O({}, { link: O({ url: S }, { tip: S }), note: S, thread: O({ entries: A(O({ text: S }, all(S, 'id', 'author', 'at'))) }), files: A(O({ name: S, url: S }, { ...all(S, 'id', 'type', 'thumbnail'), ...all(N, 'size', 'width', 'height') })), rich: A(O({ text: S }, { style: stylePatch })) });
+const extra = O({}, { link: O({ url: S }, { tip: S }), note: S, thread: O({ entries: A(O({ text: S }, all(S, 'id', 'author', 'at'))) }), files: A(O({ name: S, url: S }, { ...all(S, 'id', 'type', 'thumbnail'), ...all(N, 'size', 'width', 'height') })), rich: A(O({ text: S }, { style: stylePatch })), rid: S, links: A(nil(S)) });
 
 export const validSetting = (book: boolean, k: string, v: unknown): boolean => { const t = book ? BOOK : SHEET; return Object.hasOwn(t, k) && t[k](v); };
 /** The usable part of a setting read from a file, or undefined. */

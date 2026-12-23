@@ -16,7 +16,7 @@ import type { Sheet } from '../core/sheet.js';
 import type { StylePatch } from '../core/style.js';
 import { dataRange } from '../core/tables.js';
 import { checkValidation } from '../core/validation.js';
-import { uid, type Workbook } from '../core/workbook.js';
+import { uid, type Place, type Workbook } from '../core/workbook.js';
 import type { GridView } from './grid/view.js';
 
 export interface Pos { r: number; c: number }
@@ -79,7 +79,6 @@ export class Controller {
   cursors: RemoteCursor[] = []; collab: Collab | null = null;
   /** Table views chosen per sheet: null shows the spreadsheet grid. */
   viewOf = new Map<number, { table: string; view: string } | null>();
-  record: { sheet: Sheet; table: string; row: number } | null = null;
   viewer: { files: Attachment[]; index: number } | null = null;
   /** Text in the search box of the active record view. */
   viewSearch = '';
@@ -97,6 +96,10 @@ export class Controller {
   root: HTMLElement | null = null;
   lastCommand: (() => void) | null = null;
   tick = 0;
+  private open: { sheet: Sheet; table: string; at: Place; id: number } | null = null; private opened = 0;
+  /** The record shown in the record dialog. It stays the same record when rows are inserted, deleted or sorted. */
+  get record(): { sheet: Sheet; table: string; row: number; id: number; at: Place } | null { const o = this.open; return !o || o.at.gone ? null : { sheet: o.sheet, table: o.table, row: o.at.r, id: o.id, at: o.at }; }
+  set record(v: { sheet: Sheet; table: string; row: number } | null) { this.open?.at.release(); this.open = v && { sheet: v.sheet, table: v.table, at: this.wb.place(v.sheet, v.row, v.sheet.meta.tables.find((t) => t.id === v.table)?.ref.c1 ?? 0), id: ++this.opened }; }
 
   private cfs = new WeakMap<Sheet, CfEngine>();
   private scrolls = new Map<number, { x: number; y: number; sel: Selection }>();
@@ -129,7 +132,7 @@ export class Controller {
     const mv = (p: Pos): Pos => { const i = axis === 'row' ? p.r : p.c, k = n > 0 ? (i >= at ? i + n : i) : i < at ? i : Math.max(at, i + n); return axis === 'row' ? { r: k, c: p.c } : { r: p.r, c: k }; };
     const active = mv(this.sel.active), ranges = this.sel.ranges.map((g) => shiftRange(g, axis, at, n) ?? cellRange(active.r, active.c));
     this.sel = { ...this.sel, ranges: ranges.some((g) => inRange(g, active.r, active.c)) ? ranges : [cellRange(active.r, active.c)], active, anchor: mv(this.sel.anchor) };
-    if (this.edit && this.edit.sheet === this.sheet) this.edit = { ...this.edit, ...mv(this.edit) }; this.clip = null;
+    if (this.edit && this.edit.sheet === this.sheet) { const i = axis === 'row' ? this.edit.r : this.edit.c; if (n < 0 && i >= at && i < at - n) { this.edit = null; this.toast(`The ${axis} you were typing in was deleted.`); } else this.edit = { ...this.edit, ...mv(this.edit) }; } this.clip = null;
   }
 /** Several grids can show one workbook: undo restores the selection in the one used last. */
   private lead() {
@@ -568,18 +571,23 @@ export class Controller {
     if (a.type.startsWith('image/')) { const d = await imageSize(a.url).catch(() => null); if (d) { a.width = d.w; a.height = d.h; } }
     return a;
   }
+  /** Read or upload files. Those that fail are reported and null in the result; the others are kept. */
+  async upload(files: File[]): Promise<(Attachment | null)[]> {
+    const bad: string[] = [], l = await Promise.all(files.map((f) => this.toAttachment(f).catch((e) => { bad.push(e instanceof E.EditError ? e.message : `${f.name} could not be uploaded${e instanceof Error && e.message ? ': ' + e.message : ''}.`); return null; })));
+    for (const m of bad) { this.options.onError?.(m); this.toast(m, 'error'); } return l;
+  }
   /** Attach files to a cell (default: the active one). One file per row when `spread`. */
   async attachFiles(files: File[], at: Pos = this.sel.active, sheet = this.sheet, spread = false): Promise<void> {
     if (!files.length || !this.guard([cellRange(at.r, at.c)], sheet)) return;
+    const to = (spread ? files : [0]).map((_, i) => this.wb.place(sheet, at.r + i, at.c)); // other people may insert or delete rows meanwhile
     try {
       const pending = this.options.uploadFile ? 'Uploading ' + (files.length > 1 ? `${files.length} files…` : `${files[0].name}…`) : null;
       if (pending) this.toast(pending);
-      const list = await Promise.all(files.map((f) => this.toAttachment(f)));
-      this.run(() => this.wb.transact('Attach Files', () => {
-        if (spread) list.forEach((a, i) => this.putFiles(sheet, at.r + i, at.c, [...(sheet.cell(at.r + i, at.c)?.x?.files ?? []), a]));
-        else this.putFiles(sheet, at.r, at.c, [...(sheet.cell(at.r, at.c)?.x?.files ?? []), ...list]);
-      }));
-    } catch (e) { this.toast(e instanceof Error ? e.message : 'Upload failed.', 'error'); }
+      const list = await this.upload(files); if (!list.some(Boolean)) return; if (!to[0].gone && this.readOnly) return;
+      const put = (p: Place, l: Attachment[]) => { if (l.length && !p.gone) this.putFiles(sheet, p.r, p.c, [...(sheet.cell(p.r, p.c)?.x?.files ?? []), ...l]); }, all = list.filter((a) => a !== null);
+      if (to.every((p) => p.gone)) { this.toast('The cell was deleted, so the files were not attached.', 'error'); return; }
+      this.run(() => this.wb.transact('Attach Files', () => { if (spread) list.forEach((a, i) => put(to[i], a ? [a] : [])); else put(to[0], all); }));
+    } finally { for (const p of to) p.release(); }
   }
   /** Replace a cell's attachments; its value becomes the file names, so formulas, filters and search see them. */
   putFiles(sheet: Sheet, r: number, c: number, files: Attachment[]) {
