@@ -101,7 +101,7 @@ export function CellEditor({ box }: { box: RefObject<HTMLDivElement | null> }) {
   return (
     <div ref={box} className={cx('xts-editor', hiddenCell && 'xts-idle')} style={style}>
       {!hiddenCell && <div className="xts-editor-back" style={font} aria-hidden="true"><Highlighted text={e!.text} caret={e!.caret} /></div>}
-      <textarea ref={ta} style={font} spellCheck={false} autoComplete="off" autoCapitalize="off" autoCorrect="off" wrap={undefined} aria-label={e ? 'Cell editor' : 'Spreadsheet grid'} aria-describedby="xts-live" aria-roledescription="spreadsheet" data-gramm="false" className={cx(e?.text[0] === '=' && 'xts-formula')}
+      <textarea ref={ta} style={font} spellCheck={false} autoComplete="off" autoCapitalize="off" autoCorrect="off" aria-label={e ? 'Cell editor' : 'Spreadsheet grid'} aria-describedby="xts-live" aria-roledescription="spreadsheet" data-gramm="false" className={cx(e?.text[0] === '=' && 'xts-formula')}
         onInput={input} onCompositionStart={() => { composing.current = true; if (!c.edit) { ta.current!.value = ''; c.startEdit({ text: '', mode: 'enter' }); } }} onCompositionEnd={() => { composing.current = false; input(); force((n) => n + 1); }}
         onSelect={() => { const cur = c.edit; if (!cur || composing.current || cur.where !== 'cell') return; const [s0, s1] = sel(); if (s0 !== Math.min(cur.caret, cur.selEnd) || s1 !== Math.max(cur.caret, cur.selEnd)) { c.edit = { ...cur, caret: s0, selEnd: s1, point: undefined }; c.notify(); } }}
         onFocus={() => { if (c.edit && c.edit.where === 'bar') { c.edit = { ...c.edit, where: 'cell' }; c.notify(); } c.focused = true; c.notify(); }} onBlur={() => { c.focused = false; c.notify(); }}

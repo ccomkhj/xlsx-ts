@@ -478,8 +478,4 @@ export function isLocked(s: Sheet, ranges: Range[]): boolean {
   }
   return false;
 }
-export async function hashPassword(pw: string, salt: string): Promise<string> {
-  const d = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + pw));
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
 export type { Workbook };

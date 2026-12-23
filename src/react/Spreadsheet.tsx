@@ -1,0 +1,129 @@
+import { Component, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
+import type { Range } from '../core/address.js';
+import type { Scalar } from '../core/formula/values.js';
+import { sheetToCsv } from '../core/io/csv.js';
+import { fromJSON, toJSON, type WorkbookJSON } from '../core/io/json.js';
+import { readXlsx } from '../core/io/xlsxRead.js';
+import { writeXlsx } from '../core/io/xlsxWrite.js';
+import type { Attachment, Table, UserInfo } from '../core/model.js';
+import type { Sheet } from '../core/sheet.js';
+import { Workbook, type ChangeEvent, type ChangeSource } from '../core/workbook.js';
+import './commands.js';
+import { bindRows, type Column, type RowBinding, type RowsChange } from './binding.js';
+import { Controller, type ControllerOptions, type MenuState, type RemoteCursor } from './controller.js';
+import { Dialogs } from './Dialogs.js';
+import './files.js';
+import { FormulaBar } from './FormulaBar.js';
+import { Grid } from './Grid.js';
+import { viewOf } from './commands.js';
+import { Menus } from './Menus.js';
+import { Panels } from './Panels.js';
+import { Ribbon } from './Ribbon.js';
+import { injectCss } from './styles.js';
+import { SheetTabs, StatusBar } from './Tabs.js';
+import { Btn, Ctx, cx, Icon, useCtl, type Items } from './ui.js';
+import { FileViewer, RecordDialog, ViewArea, ViewBar } from './views/index.js';
+
+export type CellInput = Scalar | Date;
+export type SheetInput = { name: string; data: CellInput[][] };
+export interface SpreadsheetProps<Row extends object = any> {
+  /** Workbook to show. Create it yourself to share it, load a file on the server, or keep it in a store. */
+  workbook?: Workbook;
+  /** Initial content when no `workbook` is given: saved JSON, xlsx bytes, a 2-D array (text starting with `=` is a formula) or named sheets. */
+  defaultValue?: WorkbookJSON | ArrayBuffer | Uint8Array | CellInput[][] | SheetInput[];
+  /** Bind an array of records, as in a data grid. Edits, new and deleted rows are reported through `onRowsChange`. */
+  rows?: readonly Row[]; columns?: readonly Column<Row>[]; onRowsChange?: (rows: Row[], change: RowsChange<Row>) => void; /** Stable key for a record. */ getRowId?: (row: Row) => string | number;
+  onChange?: (e: ChangeEvent & { workbook: Workbook }) => void;
+  onSelectionChange?: (e: { sheet: string; ranges: Range[]; active: { row: number; column: number } }) => void;
+  /** Ctrl+S. Without it, Ctrl+S downloads the workbook as xlsx. */
+  onSave?: (wb: Workbook) => void;
+  /** A file was opened from the File menu. The workbook is swapped in unless you pass `workbook` yourself. */
+  onOpen?: (wb: Workbook, fileName: string) => void;
+  /** Store an attached file and return its URL. Without it, files are embedded as data URLs. */
+  uploadFile?: (file: File) => Promise<{ url: string; thumbnail?: string } | string>; maxFileSize?: number;
+  onButton?: ControllerOptions['onButton']; onError?: (message: string) => void;
+  /** Name written on comments and created-by fields, and people offered by user fields. */
+  user?: string; users?: UserInfo[];
+  readOnly?: boolean; theme?: 'light' | 'dark' | 'auto'; /** Accent colour as #rrggbb. */ accent?: string;
+  /** `full` shows everything, `compact` drops the ribbon, `minimal` shows the grid alone. */
+  chrome?: 'full' | 'compact' | 'minimal'; ribbon?: boolean; formulaBar?: boolean; sheetTabs?: boolean; statusBar?: boolean;
+  toolbarLeft?: ReactNode; toolbarRight?: ReactNode; menuItems?: (m: MenuState, c: Controller) => Items;
+  /** Selections of other people, drawn in the grid. */
+  cursors?: RemoteCursor[];
+  fileName?: string; autoFocus?: boolean; className?: string; style?: CSSProperties; height?: number | string; width?: number | string;
+}
+export interface SpreadsheetRef {
+  readonly workbook: Workbook; readonly controller: Controller; readonly sheet: Sheet;
+  toJSON(): WorkbookJSON; toXlsx(): Uint8Array; toCsv(sheet?: string): string;
+  /** Replace the content. */ load(data: WorkbookJSON | ArrayBuffer | Uint8Array | Workbook): void;
+  /** Go to and select e.g. `B2:C5`, `Sheet2!A1` or a defined name. */ select(ref: string): boolean;
+  /** Read a value. */ get(ref: string): Scalar; /** Type into cells: text is parsed as if entered, starting with `=` for formulas. */ set(ref: string, value: CellInput | CellInput[][]): void;
+  exec(command: string, arg?: unknown): void; undo(): void; redo(): void; focus(): void;
+}
+export type { Attachment, ChangeSource, Table };
+
+export function toWorkbook(v: SpreadsheetProps['defaultValue']): Workbook {
+  if (v instanceof Workbook) return v; if (v instanceof ArrayBuffer || v instanceof Uint8Array) return readXlsx(v);
+  if (!v) return new Workbook(); if (!Array.isArray(v)) return fromJSON(v as WorkbookJSON);
+  const sheets: SheetInput[] = v.length && !Array.isArray(v[0]) ? (v as SheetInput[]) : [{ name: 'Sheet1', data: v as CellInput[][] }], wb = new Workbook({ empty: true });
+  wb.load(() => { const l = sheets.map((s) => wb.loadSheet(s.name)); sheets.forEach((s, i) => wb.setRange(l[i], 0, 0, s.data)); }); wb.recalc(true); return wb;
+}
+
+/** Excel-grade spreadsheet with Airtable-style tables. Renders nothing but a placeholder on the server. */
+export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetProps, ref: Ref<SpreadsheetRef>) {
+  const root = useRef<HTMLDivElement>(null), live = useRef(props); live.current = props;
+  const [own, setOwn] = useState<Workbook | null>(null), [ctl, setCtl] = useState<Controller | null>(null), [portal, setPortal] = useState<HTMLElement | null>(null), [sysDark, setSysDark] = useState(false), binding = useRef<RowBinding | null>(null), opened = useRef('');
+  const dark = props.theme === 'dark' || (props.theme === 'auto' && sysDark), accent = /^#[0-9a-f]{6}$/i.test(props.accent ?? '') ? props.accent! : dark ? '#2f9e73' : '#117a55';
+  useEffect(() => { if (props.theme !== 'auto') return; const m = matchMedia('(prefers-color-scheme: dark)'), f = () => setSysDark(m.matches); f(); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, [props.theme]);
+  useLayoutEffect(() => { injectCss(root.current!); }, []);
+  // one controller per workbook; made in an effect so StrictMode and SSR are safe
+  const fresh = useRef<Workbook | null>(null), wbOf = () => live.current.workbook ?? own ?? (fresh.current ??= live.current.rows || live.current.columns ? new Workbook() : toWorkbook(live.current.defaultValue));
+  useEffect(() => {
+    const wb = wbOf(), P = () => live.current, opts: ControllerOptions = {
+      get readOnly() { return P().readOnly; }, get uploadFile() { return P().uploadFile; }, get maxFileSize() { return P().maxFileSize; }, get printTitle() { return P().fileName; },
+      onButton: (e) => P().onButton?.(e), onError: (m) => P().onError?.(m), get onSave() { return P().onSave ? () => P().onSave!(wb) : undefined; },
+      onOpen: (w, name) => { opened.current = name.replace(/\.\w+$/, ''); P().onOpen?.(w, name); if (!P().workbook) setOwn(w); },
+    };
+    if (props.user) wb.user = props.user; if (props.users && !wb.meta.users.length) wb.load(() => wb.setWb('users', props.users!));
+    if ((P().rows || P().columns) && !own) binding.current = bindRows(wb, () => live.current as any);
+    const c = new Controller(wb, opts); c.fileName = P().fileName ?? opened.current; const act = wb.meta.active !== undefined && wb.sheetById(wb.meta.active); if (act && !act.meta.hidden) c.sheet = act; if (binding.current) binding.current.home(c);
+    let last = c.sel, sheet = c.sheet; const offs = [wb.on('change', (e) => { if (e.ops.length || e.source !== 'load') P().onChange?.({ ...e, workbook: wb }); }), c.subscribe(() => { if (c.sel !== last || c.sheet !== sheet) { last = c.sel; sheet = c.sheet; P().onSelectionChange?.({ sheet: c.sheet.name, ranges: c.sel.ranges, active: { row: c.sel.active.r, column: c.sel.active.c } }); } })];
+    c.root = root.current; setCtl(c); return () => { offs.forEach((f) => f()); binding.current?.dispose(); binding.current = null; c.dispose(); setCtl((x) => (x === c ? null : x)); };
+  }, [props.workbook, own]);
+  useEffect(() => { const el = document.createElement('div'); const host = root.current!.getRootNode(); (host instanceof ShadowRoot ? host : document.body).appendChild(el); setPortal(el); return () => el.remove(); }, []);
+  useLayoutEffect(() => { if (portal) { portal.className = cx('xts-root xts-portal', dark && 'xts-dark'); portal.style.setProperty('--xa', accent); } }, [portal, dark, accent]);
+  useEffect(() => { binding.current?.sync(); }, [props.rows, props.columns, ctl]);
+  useEffect(() => { if (ctl) { ctl.cursors = props.cursors ?? []; ctl.notify(); } }, [ctl, props.cursors, props.readOnly]);
+  useEffect(() => { if (ctl && props.user) ctl.wb.user = props.user; if (ctl && props.fileName) ctl.fileName = props.fileName; }, [ctl, props.user, props.fileName]);
+  useEffect(() => { if (ctl && props.autoFocus) ctl.focus(); }, [ctl, portal]);
+  useImperativeHandle(ref, () => {
+    const c = ctl!; if (!c) return null as unknown as SpreadsheetRef;
+    const at = (t: string) => { const v = c.wb.evaluate(t, c.sheet, 0, 0); if (!v || typeof v !== 'object' || !('r1' in v) || !('sheet' in v)) throw new Error(`${t} is not a cell reference.`); return v as Range & { sheet: Sheet }; };
+    return { get workbook() { return c.wb; }, get controller() { return c; }, get sheet() { return c.sheet; }, toJSON: () => toJSON(c.wb), toXlsx: () => writeXlsx(c.wb), toCsv: (s) => sheetToCsv(s ? c.wb.sheet(s)! : c.sheet), load: (d) => setOwn(d instanceof Workbook ? d : toWorkbook(d)), select: (t) => c.goTo(t), get: (t) => { const g = at(t); return g.sheet.value(g.r1, g.c1); }, set: (t, v) => { const g = at(t); c.wb.setRange(g.sheet, g.r1, g.c1, Array.isArray(v) ? v : [[v]]); }, exec: (n, a) => c.exec(n, a), undo: () => c.exec('undo'), redo: () => c.exec('redo'), focus: () => c.focus() };
+  }, [ctl]);
+  const ui = useMemo(() => (ctl ? { ctl, dark, accent, portal } : null), [ctl, dark, accent, portal]);
+  return (
+    <div ref={root} className={cx('xts-root xts-app', dark && 'xts-dark', props.className)} style={{ '--xa': accent, height: props.height ?? '100%', width: props.width, ...props.style } as CSSProperties} data-testid="spreadsheet">
+      {ui && portal && <Boundary><Ctx.Provider value={ui}><Shell p={props} /></Ctx.Provider></Boundary>}
+    </div>
+  );
+}) as <Row extends object = any>(p: SpreadsheetProps<Row> & { ref?: Ref<SpreadsheetRef> }) => ReactNode;
+
+function Shell({ p }: { p: SpreadsheetProps }) {
+  const c = useCtl(), full = (p.chrome ?? 'full') === 'full', min = p.chrome === 'minimal', v = viewOf(c), grid = !v;
+  return (<>
+    {(p.ribbon ?? full) && <Ribbon left={p.toolbarLeft} right={p.toolbarRight} />}
+    <ViewBar />
+    {(p.formulaBar ?? !min) && c.ui.bar && grid && <FormulaBar />}
+    <div className="xts-main">{grid ? <Grid key={c.wb.sheets[0].id + 'g'} /> : <ViewArea />}<Panels /></div>
+    {(p.sheetTabs ?? !min) && <SheetTabs />}
+    {(p.statusBar ?? !min) && <StatusBar />}
+    <Menus extra={p.menuItems} /><Dialogs /><RecordDialog /><FileViewer />
+    <div className="xts-toasts" role="status" aria-live="polite">{c.toasts.map((t) => <div key={t.id} className={cx('xts-toast', t.kind === 'error' && 'xts-error')}>{t.kind !== 'info' && <Icon name={t.kind === 'error' ? 'triangle-alert' : 'check'} />}<span>{t.text}</span>{t.action && <button type="button" onClick={t.action.run}>{t.action.label}</button>}</div>)}</div>
+  </>);
+}
+/** A crash in the interface must not take the host page down or lose the workbook. */
+class Boundary extends Component<{ children: ReactNode }, { err: Error | null }> {
+  state = { err: null as Error | null }; static getDerivedStateFromError(err: Error) { return { err }; }
+  render() { return this.state.err ? <div style={{ padding: 24, display: 'grid', gap: 10, justifyItems: 'start' }} role="alert"><b>The spreadsheet view stopped working.</b><span className="xts-hint">{this.state.err.message}. Your data is still in memory.</span><Btn label="Reload view" title="Reload view" onClick={() => this.setState({ err: null })} /></div> : this.props.children; }
+}

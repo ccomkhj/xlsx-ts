@@ -40,6 +40,9 @@ export interface ControllerOptions {
   onError?: (message: string) => void;
   /** Ctrl+S. */
   onSave?: () => void;
+  /** File › Open replaced the workbook. */
+  onOpen?: (wb: Workbook, name: string) => void;
+  printTitle?: string;
 }
 const REF_BEFORE = /(^=|[-+*/^&=<>,;(:{@\s!])$/;
 
@@ -69,6 +72,8 @@ export class Controller {
   record: { sheet: Sheet; table: string; row: number } | null = null;
   viewer: { files: Attachment[]; index: number } | null = null;
   recalcMs = 0;
+  /** Used for downloads. */
+  fileName = '';
   /** Chrome state. */
   ui = { tab: 'Home', ribbon: true, bar: true };
   view: GridView | null = null;

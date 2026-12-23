@@ -1,4 +1,5 @@
 import { cellRange, contains, inRange, intersects, MAX_COLS, MAX_ROWS, shiftRange, type Axis, type Range } from './address.js';
+import { dateToSerial } from './dates.js';
 import { CellError, ERR } from './errors.js';
 import './formula/functions/index.js';
 import type { Ref, SRef } from './formula/ast.js';
@@ -746,6 +747,15 @@ export class Workbook {
     if (/[\\/?*[\]:]/.test(name)) return 'The name cannot contain \\ / ? * [ ] or :';
     if (/^'|'$/.test(name)) return 'The name cannot start or end with an apostrophe.';
     return null;
+  }
+  /** Enter a block of values in one undo step. Text is taken as typed when it starts with `=`; other text stays text. */
+  setRange(s: Sheet, r: number, c: number, rows: readonly (readonly (Scalar | Date | undefined)[])[]) {
+    this.transact('Set Cells', () => rows.forEach((row, i) => row.forEach((v, j) => {
+      if (v === undefined) return; const o = s.cell(r + i, c + j), st = s.styleId(r + i, c + j);
+      if (typeof v === 'string' && v.length > 1 && v[0] === '=') { this.putCell(s, r + i, c + j, { v: null, s: st, x: o?.x, f: this.compile(v.slice(1), r + i, c + j) }); return; }
+      const d = v instanceof Date, n = d ? dateToSerial(v) : v; if (n === null && !st && !o?.x) { if (o) this.putCell(s, r + i, c + j, undefined); return; }
+      this.putCell(s, r + i, c + j, { v: n, s: d && !this.styles.get(st).nf ? this.styles.patch(st, { nf: (n as number) % 1 ? 'm/d/yyyy h:mm' : 'm/d/yyyy' }) : st, x: o?.x });
+    })));
   }
   addSheet(name?: string, index = this.sheets.length): Sheet {
     const s = new Sheet(this, this.nextSheetId++, name ?? this.uniqueSheetName());

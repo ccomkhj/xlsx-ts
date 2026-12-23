@@ -1,4 +1,4 @@
-import { uniqueTableName } from './tables.js';
+import { renameTable, uniqueTableName } from './tables.js';
 import { Formula } from './formula/formula.js';
 import type { Sheet } from './sheet.js';
 import { uid, type Workbook } from './workbook.js';
@@ -33,3 +33,30 @@ export function duplicateSheet(s: Sheet, index = s.wb.sheets.indexOf(s) + 1): Sh
   return out;
 }
 export function visibleSheets(wb: Workbook) { return wb.sheets.filter((s) => !s.meta.hidden); }
+
+/** Append every sheet of another workbook. Clashing sheet and table names get a number; formulas follow. `from` is modified. */
+export function importWorkbook(wb: Workbook, from: Workbook): Sheet[] {
+  const out: Sheet[] = [];
+  from.load(() => {
+    for (const s of from.sheets) { let n = s.name; for (let i = 2; wb.sheet(n) || from.sheets.some((x) => x !== s && x.name.toLowerCase() === n.toLowerCase()); i++) n = `${s.name.slice(0, 26)} (${i})`; if (n !== s.name) from.renameSheet(s, n); }
+    for (const s of from.sheets) for (const t of s.meta.tables) if (wb.tableByName(t.name)) { let n = '', b = t.name.replace(/\d+$/, '') || 'Table'; for (let i = 1; !n || wb.tableByName(n) || from.tableByName(n); i++) n = b + i; renameTable(s, t.id, n); }
+  });
+  wb.transact('Import', () => {
+    const ids = new Map<number, number>(), styles = new Map<number, number>(), st = (i: number) => { let n = styles.get(i); if (n === undefined) styles.set(i, (n = i ? wb.styles.intern(from.styles.get(i)) : 0)); return n; };
+    const sheets = from.sheets.map((s) => { const n = wb.addSheet(s.name); ids.set(s.id, n.id); out.push(n); wb.setMeta(n, 'tables', s.meta.tables); return [s, n] as const; });
+    const names = from.meta.names.filter((n) => !wb.meta.names.some((m) => m.name.toLowerCase() === n.name.toLowerCase() && (m.scope ?? -1) === (n.scope === undefined ? -1 : ids.get(n.scope)))).map((n) => ({ ...n, scope: n.scope === undefined ? undefined : ids.get(n.scope) }));
+    if (names.length) wb.setWb('names', [...wb.meta.names, ...names]);
+    const users = from.meta.users.filter((u) => !wb.meta.users.some((x) => x.id === u.id || x.name === u.name)); if (users.length) wb.setWb('users', [...wb.meta.users, ...users]);
+    for (const [s, n] of sheets) {
+      for (const axis of ['row', 'col'] as const) for (const [i, d] of axis === 'row' ? s.rowInfo : s.colInfo) wb.putDim(n, axis, i, d.s ? { ...d, s: st(d.s) } : d);
+      for (const k of ['merges', 'freeze', 'cf', 'dv', 'filter', 'sparklines', 'drawings', 'pivots', 'tabColor', 'hidden', 'protection', 'gridlines', 'headings', 'showZeros', 'showFormulas', 'defaultRowHeight', 'defaultColWidth', 'summaryBelow', 'summaryRight', 'print'] as const) if (s.meta[k] !== undefined) wb.setMeta(n, k, s.meta[k] as any);
+      n.meta = { ...n.meta, zoom: s.meta.zoom };
+      s.each({ r1: 0, c1: 0, r2: s.rowCount - 1, c2: s.colCount - 1 }, (x, r, c) => {
+        if (x.p) { if (x.s || x.x) wb.putCell(n, r, c, { v: null, s: st(x.s), x: x.x }); return; }
+        let f: Formula | undefined; if (x.f) { const t = from.formulaText(s, r, c)!; try { f = wb.compile(t.replace(/^\{?=/, '').replace(/\}$/, (q) => (x.f!.cse ? '' : q)), r, c); if (x.f.cse) f = new Formula(f.src, f.ops, f.ast, f.volatile, x.f.cse); } catch { f = undefined; } }
+        wb.putCell(n, r, c, { v: x.v, s: st(x.s), x: x.x, f });
+      });
+    }
+  });
+  return out;
+}
