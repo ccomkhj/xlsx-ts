@@ -477,7 +477,10 @@ export class Controller {
         if ('cells' in c) { this.paste(valuesOnly ? { mode: 'values' } : {}, c); return; }
       }
     }
-    if (d.files.length && !d.text.trim()) { void this.attachFiles(d.files); return; }
+    if (d.files.length && !d.text.trim()) { // a picture lands on the sheet as in Excel, or in the cell when the field holds attachments
+      const a = this.sel.active, inCell = fieldAt(this.sheet, a.r, a.c)?.type === 'attachment'; if (inCell || !d.files.every((f) => /^image\//.test(f.type))) void this.attachFiles(d.files); else if (this.allowed('objects')) for (const file of d.files) this.exec('placeImage', { file, r: a.r, c: a.c });
+      return;
+    }
     this.clip = null;
     const target = this.range;
     if (d.html && !valuesOnly && /<(table|td)\b/i.test(d.html)) { const g = this.view?.parseHtmlTable(d.html); if (g) { const c = { ...copyClip(this.sheet, [cellRange(0, 0)]), id: uid(), ...g } as Clip; this.pasteHtmlClip(c, target); return; } }

@@ -4,6 +4,7 @@ import { splitMulti } from '../core/fields.js';
 import type { Attachment, FieldOptions, FieldType, Table } from '../core/model.js';
 import type { Scalar } from '../core/formula/values.js';
 import type { Sheet } from '../core/sheet.js';
+import { EditError } from '../core/edit.js';
 import { createTable, dataRange, updateTable } from '../core/tables.js';
 import type { Workbook } from '../core/workbook.js';
 import type { Controller } from './controller.js';
@@ -71,12 +72,28 @@ export function bindRows(wb: Workbook, props: () => Props): RowBinding {
     const removed = before.filter((r) => !used.has(r)); if (!added.length && !updated.length && !removed.length && next.length === before.length && next.every((r, i) => r === before[i])) return;
     order = next; emitted = next; p.onRowsChange?.(next, { label: e.label, added, updated, removed });
   });
+  /** Read-only columns and `validate`: values may move with their record, but not change. */
+  const check = (ops: readonly any[]) => {
+    if (!cols.some((c) => c.readOnly || c.validate)) return; const t = table(); if (!t) return; const d = dataRange(t), touched = new Map<number, { r: number; was: Scalar; now: Scalar }[]>();
+    if (ops.some((o) => o.t === 'splice' && o.sheet === t.sheet.id)) return; // whole rows moved, nothing typed
+    for (const o of ops) if (o.t === 'cells' && o.sheet === t.sheet.id) for (const [r, c, a, b] of o.ch) { if (r < d.r1 || r > d.r2 || c < d.c1 || c > d.c2) continue; const l = touched.get(c) ?? []; touched.set(c, l); const e = l.find((x) => x.r === r); if (e) e.now = b?.v ?? null; else l.push({ r, was: a?.v ?? null, now: b?.v ?? null }); }
+    const blank = (r: number) => t.columns.every((_, i) => { const v = t.sheet.cell(r, d.c1 + i); return !v || v.f || v.v === null || v.v === false; });
+    cols.forEach((c) => {
+      if (!c.readOnly && !c.validate) return; const k = d.c1 + t.columns.findIndex((x) => x.id === key.get(c.field)), l = touched.get(k)?.filter((x) => x.was !== x.now); if (!l?.length) return; const pool = l.map((x) => x.was), left = [...pool];
+      for (const x of l) {
+        const i = left.indexOf(x.now), moved = i >= 0 && x.now !== null; if (moved) left.splice(i, 1);
+        if (c.readOnly && !moved && !(x.now === null && (blank(x.r) || l.some((y) => y.now === x.was)))) throw new EditError(`"${c.header ?? c.field}" can't be edited.`);
+        if (c.validate && !moved && !(x.now === null && blank(x.r))) { const base = track[x.r - d.r1], files = t.sheet.cell(x.r, k)?.x?.files, m = c.validate(fromCell(x.now, files, base?.[c.field], c.type), readRow(t, x.r, base)); if (m) throw new EditError(m); }
+      }
+    });
+  };
+  wb.checks.add(check);
   const api: RowBinding = {
     sync() {
       const p = props(); if (!p.rows && !p.columns) return; const rows = p.rows ?? [], c = p.columns ?? guess(rows), k = JSON.stringify(c.map((x) => ({ ...x, validate: undefined })));
       if (rows === emitted && k === sig) return; if (rows === order || (k === sig && rows.length === order.length && rows.every((r, i) => r === order[i]))) { emitted = rows; return; }
       cols = c; sig = k; emitted = rows; busy = true; try { write(rows); } finally { busy = false; }
-    }, home(c) { c.sheet = sheet; c.ui = { ...c.ui, tab: 'Home' }; }, dispose() { off(); },
+    }, home(c) { c.sheet = sheet; c.ui = { ...c.ui, tab: 'Home' }; }, dispose() { off(); wb.checks.delete(check); },
   }; api.sync(); return api;
 }
 /** Columns from the keys of the first records. */

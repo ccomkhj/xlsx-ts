@@ -400,11 +400,13 @@ export class Workbook {
 
   // ---- transactions ------------------------------------------------------------------------------------------
   /** Group changes into one undo step; recalculates and emits `change` once at the end. Rolls back if `fn` throws. */
+  /** Called with the operations of each user change before it is kept; throw an `EditError` to reject and roll back the change. */
+  readonly checks = new Set<(ops: readonly Op[]) => void>();
   transact<T>(label: string, fn: () => T): T {
     if (this.txn) return fn();
     this.txn = { ops: [], label, before: this.captureState?.(), structural: false };
     let out: T;
-    try { out = fn(); } catch (e) {
+    try { out = fn(); if (this.txn.ops.length) for (const f of this.checks) f(this.txn.ops); } catch (e) {
       const ops = this.txn.ops, st = this.txn.structural; this.txn = null;
       for (let i = ops.length - 1; i >= 0; i--) this.applyOp(invert(ops[i]));
       if (st) this.rebuild(true);

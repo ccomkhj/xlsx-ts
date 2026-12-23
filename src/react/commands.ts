@@ -5,10 +5,10 @@ import { cellFormat, fieldAt } from '../core/display.js';
 import * as E from '../core/edit.js';
 import { ensureOptions, isReadOnlyField, splitMulti } from '../core/fields.js';
 import { fillDir, flashFill } from '../core/fill.js';
-import type { Attachment, ChartSpec, ChartType, CommentEntry, Drawing, Table, TableView } from '../core/model.js';
+import type { Attachment, ChartSpec, ChartType, CommentEntry, Drawing, Pivot, Table, TableView } from '../core/model.js';
 import { adjustDecimals } from '../core/numfmt.js';
 import { recommendChart } from '../core/chartData.js';
-import { refreshPivots } from '../core/pivot.js';
+import { pivotDetails, refreshPivots } from '../core/pivot.js';
 import { duplicateSheet } from '../core/sheets.js';
 import type { Sheet } from '../core/sheet.js';
 import { clearAllFilters, filterAt, reapplyFilters, sortFiltered, sortRange, toggleSheetFilter } from '../core/sortfilter.js';
@@ -97,6 +97,7 @@ add({
 
   // ---- editing
   openCell: (c) => {
+    { const { r, c: k } = c.sel.active, p = c.sheet.meta.pivots.find((q) => q.extent && inRange(q.extent, r, k)); if (p && drillDown(c, p, r, k)) return; }
     const { r, c: k } = c.sel.active, f = fieldAt(c.sheet, r, k), cell = c.sheet.cell(r, k);
     if (f?.type === 'attachment' || (cell?.x?.files && !f)) { if (cell?.x?.files?.length) { c.viewer = { files: cell.x.files, index: 0 }; c.notify(); } else COMMANDS.attach(c, { r, c: k }); return; }
     if (f?.type === 'checkbox' || cell?.x?.checkbox) { COMMANDS.toggleCheck(c, { r, c: k }); return; } if (f?.type === 'rating') return; if (f?.type === 'button') { COMMANDS.pressButton(c, { r, c: k }); return; }
@@ -313,3 +314,5 @@ export function copyDrawing(c: Controller, quiet = false) { const d = c.sheet.me
 export function pasteDrawing(c: Controller): boolean { const d = drawClip; if (!d || !need(c, 'objects')) return false; const { anchor: a } = d; c.addDrawing({ ...d, id: uid(), anchor: { ...a, dx: a.dx + 16, dy: a.dy + 16 } }); drawClip = { ...d, anchor: { ...a, dx: a.dx + 16, dy: a.dy + 16 } }; return true; }
 export const clearDrawClip = () => { drawClip = null; };
 export const hasDrawClip = () => !!drawClip;
+/** Double-clicking a pivot value lists the records behind it on a new sheet. */
+export function drillDown(c: Controller, p: Pivot, r: number, k: number): boolean { const d = pivotDetails(c.wb, c.sheet, p, r, k); if (!d || !d.rows.length) return false; c.run(() => c.wb.transact('Show Details', () => { const n = c.wb.addSheet(undefined, c.wb.sheets.indexOf(c.sheet)), { source: s, rows } = d; s.headers.forEach((h, i) => c.wb.putCell(n, 0, i, { v: h, s: c.wb.styles.intern({ bold: true }) })); rows.slice(0, 50000).forEach((row, i) => s.headers.forEach((_, j) => { const x = s.sheet.cell(row, s.body.c1 + j); if (x && x.v !== null) c.wb.putCell(n, i + 1, j, { v: x.v, s: s.sheet.styleId(row, s.body.c1 + j) }); })); c.activate(n); })); return true; }
