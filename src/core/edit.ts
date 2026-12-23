@@ -85,13 +85,19 @@ export function setInput(s: Sheet, r: number, c: number, text: string, opts: { r
     afterTableEdit(s, cellRange(r, c), true);
   });
 }
+/** `+A1*2`, `-5*2` and `@SUM(A1)` are formulas; notes such as "- call back" and phone numbers stay text. */
+function leadingFormula(s: Sheet, text: string, r: number, c: number): Formula | null {
+  if (!(/^@[A-Za-z_][\w.]*\(/.test(text) || (/^[+-]\s*[\d.(+\-$A-Za-z_']/.test(text) && !/^[+-]\s/.test(text))) || parseInput(text, s.wb.locale).v !== text) return null;
+  if (/^\+[\d\s().-]+$/.test(text) && text.replace(/\D/g, '').length >= 8 && !/\.\d*\./.test(text) && (text.match(/[-\s]/g)?.length ?? 0) >= 2) return null;
+  try { const f = s.wb.compile(text[0] === '@' ? text.slice(1) : text, r, c); return f.ops.some((o) => o.t === 'name' && !s.wb.meta.names.some((n) => n.name.toLowerCase() === o.name.toLowerCase())) ? null : f; } catch { return null; }
+}
 function writeInput(s: Sheet, r: number, c: number, text: string, raw?: boolean) {
   const nf = cellFormat(s, r, c), wb = s.wb;
   const field = fieldAt(s, r, c);
   if (field && isTextField(field.type) && !raw && nf === undefined) { setValue(s, r, c, coerceField(s, field, text) ?? null); return; } // like cells formatted as text: no formulas, no apostrophes
-  if (text.length > 1 && (text[0] === '=' || (!field?.type && /^[+-]/.test(text) && /[A-Za-z(]/.test(text) && parseInput(text, wb.locale).v === text)) && nf !== '@' && !raw) {
-    const src = text[0] === '=' ? text.slice(1) : text;
-    const f = wb.compile(src, r, c);
+  const lead = text.length > 1 && text[0] !== '=' && !field?.type && nf !== '@' && !raw ? leadingFormula(s, text, r, c) : null;
+  if (lead || (text.length > 1 && text[0] === '=' && nf !== '@' && !raw)) {
+    const f = lead ?? wb.compile(text.slice(1), r, c);
     setFormula(s, r, c, f, nf ? undefined : inferFormat(s, f, r, c));
     return;
   }
@@ -157,7 +163,7 @@ export function clearFormats(s: Sheet, ranges: Range[]) {
       if (isFullRows(g)) for (let r = g.r1; r <= g.r2; r++) if (s.rowInfo.get(r)?.s) s.wb.putDim(s, 'row', r, { s: undefined });
     }
     const list: [Cell, number, number][] = [];
-    eachCell(s, ranges, (x, r, c) => { if (x.s || x.x?.rich) list.push([x, r, c]); });
+    eachCell(s, ranges, (x, r, c) => { if (x.s || x.x?.rich) list.push([x, r, c]); }, true);
     for (const [x, r, c] of list) { const { rich, ...xx } = x.x ?? {}; void rich; s.wb.putCell(s, r, c, x.v === null && !x.f && !Object.keys(xx).length && !x.p ? undefined : { v: x.p ? null : x.v, f: x.f, s: 0, x: Object.keys(xx).length ? xx : undefined }); }
     const cf = s.meta.cf.flatMap((k) => { let rs = k.ranges; for (const g of ranges) rs = rs.flatMap((q) => subtract(q, g)); return rs.length ? [rs === k.ranges ? k : { ...k, ranges: rs }] : []; });
     s.wb.setMeta(s, 'cf', cf);
@@ -177,7 +183,7 @@ export function clearAll(s: Sheet, ranges: Range[]) {
   s.wb.transact('Clear All', () => {
     clearFormats(s, ranges);
     const list: [number, number][] = [];
-    eachCell(s, ranges, (x, r, c) => { if (!x.p) list.push([r, c]); });
+    eachCell(s, ranges, (x, r, c) => { if (!x.p) list.push([r, c]); }, true);
     for (const [r, c] of list) s.wb.putCell(s, r, c, undefined);
     const dv = s.meta.dv.flatMap((k) => { let rs = k.ranges; for (const g of ranges) rs = rs.flatMap((q) => subtract(q, g)); return rs.length ? [{ ...k, ranges: rs }] : []; });
     if (s.meta.dv.length) s.wb.setMeta(s, 'dv', dv);
@@ -201,6 +207,7 @@ export function mapStyle(s: Sheet, ranges: Range[], fn: (id: number, r: number, 
         for (let c = g.c1; c <= g.c2; c++) { const o = s.colInfo.get(c)?.s ?? 0, n = fn(o, 0, c); if (n !== o) wb.putDim(s, 'col', c, { s: n }); }
       } else if (isFullRows(g)) {
         for (let r = g.r1; r <= g.r2; r++) {
+          if (g.r1 !== g.r2 && s.rowInfo.get(r)?.filtered) continue;
           const cs = new Set<number>();
           s.rows[r]?.forEach((x, c) => { if (x) cs.add(c); });
           if (!s.rowInfo.get(r)?.s) for (const [c, d] of s.colInfo) if (d.s) cs.add(c);
@@ -208,7 +215,7 @@ export function mapStyle(s: Sheet, ranges: Range[], fn: (id: number, r: number, 
           const o = s.rowInfo.get(r)?.s ?? 0, n = fn(o, r, 0);
           if (n !== o) wb.putDim(s, 'row', r, { s: n });
         }
-      } else for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) restyle(s, r, c, fn);
+      } else for (let r = g.r1; r <= g.r2; r++) if (g.r1 === g.r2 || !s.rowInfo.get(r)?.filtered) for (let c = g.c1; c <= g.c2; c++) restyle(s, r, c, fn);
     }
   });
 }
@@ -326,6 +333,11 @@ export function mergeSpans(spans: [number, number][]): [number, number][] {
 /** Rows/columns touched by ranges, as merged spans. */
 export const spansOf = (ranges: Range[], axis: Axis): [number, number][] => mergeSpans(ranges.map((g) => (axis === 'row' ? [g.r1, g.r2] : [g.c1, g.c2])));
 
+/** Row spans without the rows a filter hides: deleting in a filtered list leaves those alone. */
+export function shownSpans(s: Sheet, spans: [number, number][]): [number, number][] {
+  const hid = [...s.rowInfo].filter(([r, d]) => d.filtered && spans.some(([a, b]) => r >= a && r <= b)).map(([r]) => r).sort((a, b) => a - b); if (!hid.length) return spans;
+  return mergeSpans(spans).flatMap(([a, b]) => { const o: [number, number][] = []; for (const h of hid) if (h >= a && h <= b) { if (h > a) o.push([a, h - 1]); a = h + 1; } if (a <= b) o.push([a, b]); return o; });
+}
 /** Insert (`dir` down/right) or delete (up/left) a block of cells, shifting its neighbours. */
 export function shiftCells(s: Sheet, g: Range, dir: 'down' | 'right' | 'up' | 'left') {
   const vert = dir === 'down' || dir === 'up', ins = dir === 'down' || dir === 'right';

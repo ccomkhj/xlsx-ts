@@ -80,7 +80,8 @@ describe('clipboard', () => {
   it('skips filtered rows when copying', () => {
     const wb = book({ A1: 'h', A2: 1, A3: 2, A4: 3 }), s = wb.sheets[0];
     toggleSheetFilter(s, R('A1')); setColumnFilter(s, filterAt(s, 0, 0)!, 0, { values: ['1', '3'] });
-    paste(s, R('C1'), copy(s, [R('A1:A4')])); expect(col(wb, 'C1:C4')).toEqual(['h', 1, 3, null]);
+    const o = wb.addSheet('Other'); paste(o, R('C1'), copy(s, [R('A1:A4')])); expect([0, 1, 2, 3].map((r) => o.value(r, 2))).toEqual(['h', 1, 3, null]);
+    paste(s, R('C1'), copy(s, [R('A1:A4')])); expect(col(wb, 'C1:C4')).toEqual(['h', 1, null, 3]); // rows a filter hides are never overwritten
   });
 });
 describe('fill', () => {

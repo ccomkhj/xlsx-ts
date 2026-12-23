@@ -4,7 +4,7 @@ import { fieldAt } from '../core/display.js';
 import type { Controller } from './controller.js';
 import { filterAt } from '../core/sortfilter.js';
 import { fnContext } from './formulaHelp.js';
-import { viewOf } from './commands.js';
+import { today, viewOf } from './commands.js';
 
 export const IS_MAC = typeof navigator !== 'undefined' && /Mac|iP(hone|ad)/.test(navigator.platform ?? '');
 /** `Ctrl+Shift+L` → `⌘⇧L` on a Mac. */
@@ -23,19 +23,20 @@ export function gridKey(c: Controller, e: KeyboardEvent): boolean {
     if (ctrl) c.moveEdge(dr, dc, sh); else c.move(dr, dc, sh); return true;
   }
   if (alt && !ctrl && (k === 'ArrowDown' || k === 'ArrowUp')) { if (k === 'ArrowDown') return go('openList'); return true; }
+  const far = sh || c.extend === 'extend'; // F8 makes every move extend the selection
   switch (k) {
     case 'Tab': c.advance(0, sh ? -1 : 1); return true;
-    case 'Enter': if (alt) return go('repeat'); if (ctrl) return true; if (c.drawing) { return go('editChart'); } { const f = fieldAt(s, c.sel.active.r, c.sel.active.c); if (f?.type === 'attachment' && c.single && !sh) return go('openCell'); } c.advance(sh ? -1 : 1, 0); return true;
+    case 'Enter': if (alt) return go('repeat'); if (ctrl) return true; if (c.drawing) { return go('editChart'); } { const f = fieldAt(s, c.sel.active.r, c.sel.active.c); if (f?.type === 'attachment' && c.single && !sh) return go('openCell'); } if (c.ants && !sh && !c.readOnly) { c.paste(); c.clip = null; c.notify(); return true; } c.advance(sh ? -1 : 1, 0); return true;
     case 'Escape':
-      if (c.menu) c.closeMenu(); else if (c.clip) c.clip = null; else if (c.painter) c.painter = null; else if (c.drawing) c.drawing = null; else if (c.traces.length) c.traces = []; else if (c.panel?.type === 'find') c.panel = null; c.extend = 'off'; c.endMode = false; c.notify(); return true;
+      if (c.menu) c.closeMenu(); else if (c.ants) c.clip = null; else if (c.painter) c.painter = null; else if (c.drawing) c.drawing = null; else if (c.traces.length) c.traces = []; else if (c.panel?.type === 'find') c.panel = null; c.extend = 'off'; c.endMode = false; c.notify(); return true;
     case 'Delete': if (ctrl) return false; return go('clear');
     case 'Backspace': if (c.drawing) return go('clear'); if (ctrl) { c.reveal(c.sel.active); return true; } c.startEdit({ text: '', mode: 'enter' }); return true;
-    case 'Home': { const f = s.meta.freeze, r = ctrl ? s.rowGeom.step(f.r - 1, 1) : c.focusCell.r, col = s.colGeom.step(f.c - 1, 1); if (sh) c.extendTo(ctrl ? r : c.focusCell.r, col); else c.selectCell(ctrl ? r : c.sel.active.r, col); return true; }
-    case 'End': if (ctrl) { const u = s.usedRange(true) ?? { r2: 0, c2: 0 }; if (sh) c.extendTo(u.r2, u.c2); else c.selectCell(u.r2, u.c2); return true; } c.endMode = !c.endMode; c.notify(); return true;
+    case 'Home': { const f = s.meta.freeze, r = ctrl ? s.rowGeom.step(f.r - 1, 1) : c.focusCell.r, col = s.colGeom.step(f.c - 1, 1); if (far) c.extendTo(ctrl ? r : c.focusCell.r, col); else c.selectCell(ctrl ? r : c.sel.active.r, col); return true; }
+    case 'End': if (ctrl) { const u = s.usedRange(true) ?? { r2: 0, c2: 0 }; if (far) c.extendTo(u.r2, u.c2); else c.selectCell(u.r2, u.c2); return true; } c.endMode = !c.endMode; c.notify(); return true;
     case 'PageDown': case 'PageUp': {
-      const d = k === 'PageDown' ? 1 : -1; if (ctrl) { c.nextSheet(d as 1 | -1); return true; } const axis = alt ? 'col' : 'row', n = v.page(axis) * d; const g = axis === 'row' ? s.rowGeom : s.colGeom, before = axis === 'row' ? v.scrollY : v.scrollX, p = sh ? c.focusCell : c.sel.active;
+      const d = k === 'PageDown' ? 1 : -1; if (ctrl) { c.nextSheet(d as 1 | -1); return true; } const axis = alt ? 'col' : 'row', n = v.page(axis) * d; const g = axis === 'row' ? s.rowGeom : s.colGeom, before = axis === 'row' ? v.scrollY : v.scrollX, p = far ? c.focusCell : c.sel.active;
       const t = g.step(axis === 'row' ? p.r : p.c, d as 1 | -1, Math.abs(n)), delta = g.offset(t) - g.offset(axis === 'row' ? p.r : p.c); if (axis === 'row') v.scrollBy(0, delta); else v.scrollBy(delta, 0); void before;
-      const to = axis === 'row' ? { r: t, c: p.c } : { r: p.r, c: t }; if (sh) c.extendTo(to.r, to.c); else c.selectCell(to.r, to.c); return true;
+      const to = axis === 'row' ? { r: t, c: p.c } : { r: p.r, c: t }; if (far) c.extendTo(to.r, to.c); else c.selectCell(to.r, to.c); return true;
     }
     case 'F2': if (sh) return go(ctrl ? 'comment' : 'note'); if (c.drawing) return go('editChart'); c.startEdit({ mode: 'edit' }); return true;
     case 'F3': return go(sh ? 'insertFunction' : ctrl ? 'names' : 'pasteName'); case 'F4': if (ctrl) return false; return go('repeat'); case 'F5': if (ctrl || sh) return false; return go('goTo'); case 'F7': return true;
@@ -97,7 +98,7 @@ export function editKey(c: Controller, e: KeyboardEvent): boolean {
     case 'F4': c.cycleRef(); return true; case 'F9': evalSelection(c); return true; case 'F3': if (sh) { c.openDialog('insertFunction'); return true; } c.openDialog('pasteName'); return true;
     case 'PageDown': case 'PageUp': if (ctrl && formula) { c.nextSheet(k === 'PageDown' ? 1 : -1); return true; } if (ed.mode === 'enter' && !formula) { if (c.commit()) gridKey(c, e); return true; } return false;
   }
-  if (ctrl && (e.code === 'Semicolon')) { const d = new Date(); insert(c, sh ? `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'AM' : 'PM'}` : `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()}`); return true; }
+  if (ctrl && (e.code === 'Semicolon')) { const d = new Date(); insert(c, sh ? `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'AM' : 'PM'}` : today(ed.sheet)); return true; }
   if (ctrl && sh && e.code === 'KeyA' && formula) { const f = fnContext(ed.text, ed.caret); if (f) insert(c, f.spec.sig.replace(/[[\]]/g, '')); return true; }
   return false;
 }

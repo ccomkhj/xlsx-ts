@@ -8,7 +8,7 @@ import type { Sheet } from './sheet.js';
 import { updateTable, dataRange } from './tables.js';
 import type { Workbook } from './workbook.js';
 
-export interface FindOptions { matchCase?: boolean; entire?: boolean; regex?: boolean; lookIn?: 'values' | 'formulas' | 'comments'; within?: 'sheet' | 'workbook' | 'selection'; ranges?: Range[]; byColumns?: boolean }
+export interface FindOptions { matchCase?: boolean; entire?: boolean; regex?: boolean; /** Defaults to what the cell shows; `any` also looks at its formula or typed value. */ lookIn?: 'any' | 'values' | 'formulas' | 'comments'; within?: 'sheet' | 'workbook' | 'selection'; ranges?: Range[]; byColumns?: boolean }
 export interface FindHit { sheet: Sheet; r: number; c: number }
 export function findPattern(q: string, o: FindOptions): RegExp | null {
   if (!q) return null;
@@ -26,7 +26,7 @@ export function findAll(wb: Workbook, sheet: Sheet, q: string, o: FindOptions = 
   if (!re) return out;
   for (const s of o.within === 'workbook' ? wb.sheets.filter((x) => !x.meta.hidden) : [sheet]) {
     const hits: FindHit[] = [];
-    for (const g of o.within === 'selection' && o.ranges ? o.ranges : [{ r1: 0, c1: 0, r2: s.rowCount, c2: s.colCount }]) s.each(g, (x, r, c) => { if (hits.length + out.length >= limit || (x.v === null && !x.f && !x.x)) return; re.lastIndex = 0; const t = cellText(s, r, c, o.lookIn); if (t !== '' && re.test(t)) hits.push({ sheet: s, r, c }); });
+    for (const g of o.within === 'selection' && o.ranges ? o.ranges : [{ r1: 0, c1: 0, r2: s.rowCount, c2: s.colCount }]) s.each(g, (x, r, c) => { if (hits.length + out.length >= limit || (x.v === null && !x.f && !x.x)) return; const has = (k: FindOptions['lookIn']) => { re.lastIndex = 0; const t = cellText(s, r, c, k); return t !== '' && re.test(t); }; if (o.lookIn === 'any' ? has('values') || has('formulas') : has(o.lookIn)) hits.push({ sheet: s, r, c }); });
     if (o.byColumns) hits.sort((a, b) => a.c - b.c || a.r - b.r);
     out.push(...hits);
   }

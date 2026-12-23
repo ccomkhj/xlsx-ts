@@ -12,7 +12,8 @@ import { hasDrawClip, pasteDrawing, tableOf } from './commands.js';
 import type { Controller, MenuState } from './controller.js';
 import { avatarColor, initials } from './grid/fields.js';
 import { resolveColor } from './grid/colors.js';
-import { cfMenu, sortMenu } from './Ribbon.js';
+import { recommendCharts } from '../core/chartData.js';
+import { cfMenu, CHARTS, sortMenu } from './Ribbon.js';
 import { Btn, cx, Icon, Menu, Popover, useCtl, type Items } from './ui.js';
 
 export function Menus({ extra }: { extra?: (m: MenuState, c: Controller) => Items }) {
@@ -20,6 +21,7 @@ export function Menus({ extra }: { extra?: (m: MenuState, c: Controller) => Item
   switch (m.type) {
     case 'cell': case 'row': case 'col': case 'drawing': return <Popover key={m.x + '|' + m.y} {...pop} focus width={244} role="presentation"><Menu focus label="Context menu" items={[...(m.type === 'drawing' ? drawingItems(c) : cellItems(c, m)), ...(extra?.(m, c) ?? [])]} onDone={close} /></Popover>;
     case 'custom': return <Popover key={m.x + '|' + m.y} {...pop} focus width={210} role="presentation"><Menu focus label="Context menu" items={m.items} onDone={close} /></Popover>;
+    case 'quick': return <Popover {...pop} focus width={230} label="Quick analysis"><Menu focus label="Quick analysis" items={quickItems(c)} onDone={close} /></Popover>;
     case 'filter': return <Popover key={m.c} {...pop} right={m.right} width={268} label="Filter"><FilterMenu r={m.r} col={m.c} close={close} /></Popover>;
     case 'choices': return <Popover key={`${m.r}|${m.c}`} {...pop} focus width={Math.max(220, m.w)} label="Options"><Choices r={m.r} col={m.c} close={close} /></Popover>;
     case 'date': return <Popover {...pop} width={252} label="Choose a date"><CalendarPick r={m.r} col={m.c} close={close} /></Popover>;
@@ -43,18 +45,28 @@ function cellItems(c: Controller, m: MenuState): Items {
     { label: 'Paste special', icon: 'clipboard-type', sub: [{ label: 'Values', hint: 'Ctrl+Shift+V', run: x('pasteValues') }, { label: 'Formulas', disabled: !c.clip, run: x('pasteAs', { mode: 'formulas' }) }, { label: 'Formatting', disabled: !c.clip, run: x('pasteAs', { mode: 'formats' }) }, { label: 'Transpose', disabled: !c.clip, run: x('pasteAs', { transpose: true }) }, { label: 'Link', disabled: !c.clip, run: x('pasteAs', { mode: 'link' }) }, '-', { label: 'More…', disabled: !c.clip, run: x('pasteSpecial') }] }, '-',
     ...(row || col ? ([
       { label: row ? `Insert ${n > 1 ? n + ' rows' : 'row'} above` : `Insert ${n > 1 ? n + ' columns' : 'column'} left`, icon: 'plus', run: x(row ? 'insertRows' : 'insertCols') }, { label: row ? `Insert ${n > 1 ? n + ' rows' : 'row'} below` : `Insert ${n > 1 ? n + ' columns' : 'column'} right`, run: x(row ? 'insertRows' : 'insertCols', row ? 'below' : 'right') },
-      c.clip && { label: 'Insert copied cells', run: x('insertCells') }, { label: row ? (n > 1 ? 'Delete rows' : 'Delete row') : n > 1 ? 'Delete columns' : 'Delete column', icon: 'trash-2', run: x(row ? 'deleteRows' : 'deleteCols') }, { label: 'Clear contents', icon: 'eraser', run: x('clear') }, '-',
+      c.ants && { label: c.ants.cut ? 'Insert cut cells' : 'Insert copied cells', run: x('insertCells') }, { label: row ? (n > 1 ? 'Delete rows' : 'Delete row') : n > 1 ? 'Delete columns' : 'Delete column', icon: 'trash-2', run: x(row ? 'deleteRows' : 'deleteCols') }, { label: 'Clear contents', icon: 'eraser', run: x('clear') }, '-',
       { label: row ? 'Row height…' : 'Column width…', run: x('sizeDialog', row ? 'row' : 'col') }, { label: row ? 'AutoFit height' : 'AutoFit width', run: x('autofit', row ? 'row' : 'col') }, { label: 'Hide', icon: 'eye-off', run: x('hide', row ? 'row' : 'col') }, { label: 'Unhide', icon: 'eye', run: x('unhide', row ? 'row' : 'col') }, { label: 'Group', icon: 'group', run: x('group', row ? 'row' : 'col') }, '-',
-      col && { label: 'Sort A to Z', icon: 'arrow-down-a-z', run: x('sort', false) }, col && { label: 'Sort Z to A', icon: 'arrow-up-a-z', run: x('sort', true) }, col && '-', { label: row ? 'Freeze up to this row' : 'Freeze up to this column', icon: 'snowflake', run: () => { const g = c.range; c.run(() => c.wb.transact('Freeze', () => c.wb.setMeta(s, 'freeze', row ? { ...s.meta.freeze, r: g.r2 + 1 } : { ...s.meta.freeze, c: g.c2 + 1 }))); } },
+      col && { label: 'Sort A to Z', icon: 'arrow-down-a-z', run: x('sort', false) }, col && { label: 'Sort Z to A', icon: 'arrow-up-a-z', run: x('sort', true) }, col && '-', { label: row ? 'Freeze up to this row' : 'Freeze up to this column', icon: 'snowflake', run: x('freeze', row ? { ...s.meta.freeze, r: c.range.r2 + 1 } : { ...s.meta.freeze, c: c.range.c2 + 1 }) },
     ] as Items) : ([
       t && tcol && { title: `${t.name} · ${tcol.name}` }, inBody && { label: 'Expand record', icon: 'maximize-2', hint: 'Ctrl+Shift+K', run: x('expandRecord') }, f?.type === 'attachment' && { label: 'Attach files…', icon: 'paperclip', run: x('attach') },
       t && { label: 'Record', icon: 'rows-3', sub: [{ label: 'Insert above', run: x('addRecord', { row: Math.max(r, dataRange(t).r1) }) }, { label: 'Insert below', run: x('addRecord', { row: Math.min(r, dataRange(t).r2) + 1 }) }, { label: 'Duplicate', disabled: !inBody, run: x('duplicateRecord', { table: t.id, row: r }) }, { label: 'Delete', danger: true, disabled: !inBody, run: x('deleteRecords') }] },
       t && { label: 'Field', icon: 'columns-3', sub: [{ label: 'Edit field…', icon: 'pencil', run: x('editField') }, { label: 'Insert left…', run: x('addField', { at: k - t.ref.c1 }) }, { label: 'Insert right…', run: x('addField', { at: k - t.ref.c1 + 1 }) }, { label: 'Delete field', danger: true, run: x('deleteField') }] },
-      !t && { label: 'Insert…', icon: 'plus', hint: 'Ctrl+Shift+Plus', run: x('insertCells') }, !t && { label: 'Delete…', icon: 'trash-2', hint: 'Ctrl+-', run: x('deleteCells') }, { label: 'Clear contents', icon: 'eraser', hint: 'Delete', run: x('clear') }, '-',
+      !t && c.ants && { label: c.ants.cut ? 'Insert cut cells…' : 'Insert copied cells…', run: x('insertCells') }, !t && !c.ants && { label: 'Insert…', icon: 'plus', hint: 'Ctrl+Shift+Plus', run: x('insertCells') }, !t && { label: 'Delete…', icon: 'trash-2', hint: 'Ctrl+-', run: x('deleteCells') }, { label: 'Clear contents', icon: 'eraser', hint: 'Delete', run: x('clear') }, '-',
       { label: 'Sort', icon: 'arrow-down-a-z', sub: sortMenu(c).slice(0, 3) }, { label: 'Filter', icon: 'filter', sub: [{ label: "By this cell's value", run: x('filterByCell', 'value') }, { label: "By this cell's color", run: x('filterByCell', 'bg') }, { label: "By this cell's font color", run: x('filterByCell', 'font') }, '-', { label: 'Clear filters', run: x('clearFilters') }] }, { label: 'Conditional formatting', icon: 'palette', sub: cfMenu(c) }, '-',
       { label: cell?.x?.thread ? 'Open comments' : 'New comment', icon: 'message-square-plus', hint: 'Ctrl+Alt+M', run: x('comment') }, { label: cell?.x?.note ? 'Edit note' : 'New note', icon: 'sticky-note', hint: 'Shift+F2', run: x('note') }, { label: cell?.x?.link ? 'Edit link…' : 'Link…', icon: 'link', hint: 'Ctrl+K', run: x('insertLink') }, !f && { label: 'Attach files…', icon: 'paperclip', run: x('attach') }, '-',
       !t && { label: 'Define name…', icon: 'tag', run: x('defineName') }, { label: 'Pick from list…', icon: 'list', hint: 'Alt+Down', run: x('openList') },
     ] as Items)), { label: 'Format cells…', icon: 'settings-2', hint: 'Ctrl+1', run: x('formatCells') },
+  ];
+}
+function quickItems(c: Controller): Items {
+  const x = (n: string, a?: any) => () => c.exec(n, a), cf = cfMenu(c).filter((i): i is Exclude<typeof i, string | false | null | undefined> => !!i && typeof i === 'object' && 'label' in i && /^(Highlight|Top|Data|Color|Icon)/.test(String(i.label))), charts = (() => { try { return recommendCharts(c.wb, c.sheet, c.data, 5); } catch { return []; } })();
+  return [
+    { label: 'Formatting', icon: 'palette', sub: [...cf, '-', { label: 'Clear rules', icon: 'eraser', run: x('clearCf', 'selection') }] },
+    { label: 'Charts', icon: 'chart-column', disabled: !charts.length, sub: [...charts.map((s) => { const k = CHARTS.find((q) => q[0] === s.type); return { label: k?.[1] ?? s.type, icon: k?.[2], run: x('addChart', { spec: s, beside: c.data }) }; }), '-', { label: 'More charts…', run: x('recommendedCharts') }] },
+    { label: 'Totals', icon: 'sigma', sub: [...([['Sum', 'SUM'], ['Average', 'AVERAGE'], ['Count', 'COUNT'], ['Max', 'MAX'], ['Min', 'MIN']] as const).map(([label, fn]) => ({ label, run: x('autoSum', fn) })), '-', { label: 'Running total', run: x('quickTotal', 'running') }, { label: '% of total', run: x('quickTotal', 'percent') }] },
+    { label: 'Tables', icon: 'table', sub: [!tableOf(c) && { label: 'Table', icon: 'table', run: x('insertTable') }, { label: 'PivotTable', icon: 'table-properties', run: x('insertPivot') }] },
+    { label: 'Sparklines', icon: 'chart-line', sub: (['line', 'column', 'winloss'] as const).map((k) => ({ label: { line: 'Line', column: 'Column', winloss: 'Win/Loss' }[k], run: x('insertSparkline', k) })) },
   ];
 }
 function drawingItems(c: Controller): Items {

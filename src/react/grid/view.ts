@@ -27,7 +27,7 @@ export class GridView {
   /** Outline depth and gutter sizes. */
   levelsR = 0; levelsC = 0; gx = 0; gy = 0; hw = 0; hh = 0;
   /** In-progress drags drawn by the overlay. */
-  fillPreview: Range | null = null; movePreview: { g: Range; insert: boolean } | null = null; resizeLine: { axis: Axis; at: number } | null = null; dropCell: Pos | null = null;
+  fillPreview: Range | null = null; movePreview: { g: Range; insert?: 'down' | 'right' } | null = null; resizeLine: { axis: Axis; at: number } | null = null; dropCell: Pos | null = null;
   onLayout: (() => void) | null = null;
   readonly images = new ImageCache(() => this.invalidate());
   readonly pointer: Pointer;
@@ -40,7 +40,7 @@ export class GridView {
     this.pointer = new Pointer(this);
     this.ro = new ResizeObserver(() => { if (this.measure()) this.flush(); }); this.ro.observe(dom.root);
     this.measure(); ctl.view = this;
-    this.antTimer = window.setInterval(() => { if (this.ctl.clip && document.visibilityState === 'visible') this.paintOver(); }, 90);
+    this.antTimer = window.setInterval(() => { if (this.ctl.ants && document.visibilityState === 'visible') this.paintOver(); }, 90);
     this.font = () => this.invalidate(); document.fonts?.addEventListener?.('loadingdone', this.font);
     this.invalidate();
   }
@@ -50,8 +50,12 @@ export class GridView {
   get zoom() { return this.sheet.meta.zoom || 1; }
   get x0() { return this.gx + this.hw; }
   get y0() { return this.gy + this.hh; }
-  get frozenW() { return this.sheet.colGeom.offset(this.sheet.meta.freeze.c) * this.zoom; }
-  get frozenH() { return this.sheet.rowGeom.offset(this.sheet.meta.freeze.r) * this.zoom; }
+  /** Frozen rows and columns, or none while they would leave no room to scroll. */
+  get freeze(): { r: number; c: number } { return this.fzOf === this.sheet.meta.freeze ? this.fz : this.fitFreeze(); }
+  private fz = { r: 0, c: 0 }; private fzOf: unknown = null;
+  private fitFreeze() { const s = this.sheet, f = s.meta.freeze, z = this.zoom; this.fzOf = f; this.fz = { r: f.r && this.height > 120 && s.rowGeom.offset(f.r) * z > this.height - 70 ? 0 : f.r, c: f.c && this.width > 160 && s.colGeom.offset(f.c) * z > this.width - 100 ? 0 : f.c }; return this.fz; }
+  get frozenW() { return this.sheet.colGeom.offset(this.freeze.c) * this.zoom; }
+  get frozenH() { return this.sheet.rowGeom.offset(this.freeze.r) * this.zoom; }
 
   private measure(): boolean {
     const w = Math.floor(this.dom.root.clientWidth), h = Math.floor(this.dom.root.clientHeight), d = window.devicePixelRatio || 1;
@@ -64,30 +68,30 @@ export class GridView {
     const s = this.sheet, z = this.zoom; let lr = 0, lc = 0;
     for (const d of s.rowInfo.values()) if (d.level && d.level > lr) lr = d.level;
     for (const d of s.colInfo.values()) if (d.level && d.level > lc) lc = d.level;
-    this.levelsR = lr; this.levelsC = lc; this.gx = lr ? (lr + 1) * 14 + 4 : 0; this.gy = lc ? (lc + 1) * 14 + 4 : 0;
+    this.fitFreeze(); this.levelsR = lr; this.levelsC = lc; this.gx = lr ? (lr + 1) * 14 + 4 : 0; this.gy = lc ? (lc + 1) * 14 + 4 : 0;
     if (!s.meta.headings) { this.hw = this.hh = 0; return; }
     this.hh = Math.round(22 * Math.min(1.6, Math.max(0.7, z)));
-    const last = s.rowGeom.indexAt(s.rowGeom.offset(s.meta.freeze.r) + this.scrollY + this.height / z) + 1, digits = Math.max(2, String(last).length);
+    const last = s.rowGeom.indexAt(s.rowGeom.offset(this.freeze.r) + this.scrollY + this.height / z) + 1, digits = Math.max(2, String(last).length);
     this.hw = Math.round((14 + digits * 7.6) * Math.min(1.5, Math.max(0.75, z)));
   }
 
   // ---- geometry (canvas pixels) ----------------------------------------------------------------------------------
-  colX(c: number): number { const g = this.sheet.colGeom, f = this.sheet.meta.freeze.c; return this.x0 + Math.round((g.offset(c) - (c >= f ? this.scrollX : 0)) * this.zoom); }
-  rowY(r: number): number { const g = this.sheet.rowGeom, f = this.sheet.meta.freeze.r; return this.y0 + Math.round((g.offset(r) - (r >= f ? this.scrollY : 0)) * this.zoom); }
-  colW(c: number): number { const g = this.sheet.colGeom, f = c >= this.sheet.meta.freeze.c ? this.scrollX : 0, z = this.zoom, o = g.offset(c); return Math.round((o + g.size(c) - f) * z) - Math.round((o - f) * z); }
-  rowH(r: number): number { const g = this.sheet.rowGeom, f = r >= this.sheet.meta.freeze.r ? this.scrollY : 0, z = this.zoom, o = g.offset(r); return Math.round((o + g.size(r) - f) * z) - Math.round((o - f) * z); }
+  colX(c: number): number { const g = this.sheet.colGeom, f = this.freeze.c; return this.x0 + Math.round((g.offset(c) - (c >= f ? this.scrollX : 0)) * this.zoom); }
+  rowY(r: number): number { const g = this.sheet.rowGeom, f = this.freeze.r; return this.y0 + Math.round((g.offset(r) - (r >= f ? this.scrollY : 0)) * this.zoom); }
+  colW(c: number): number { const g = this.sheet.colGeom, f = c >= this.freeze.c ? this.scrollX : 0, z = this.zoom, o = g.offset(c); return Math.round((o + g.size(c) - f) * z) - Math.round((o - f) * z); }
+  rowH(r: number): number { const g = this.sheet.rowGeom, f = r >= this.freeze.r ? this.scrollY : 0, z = this.zoom, o = g.offset(r); return Math.round((o + g.size(r) - f) * z) - Math.round((o - f) * z); }
   /** Rectangle of a range. When it spans a freeze boundary the scrolled part follows the scroll. */
   box(g: Range): Box {
     const x = this.colX(g.c1), y = this.rowY(g.r1), x2 = this.colX(g.c2) + this.colW(g.c2), y2 = this.rowY(g.r2) + this.rowH(g.r2);
     return { x, y, w: Math.max(0, x2 - x), h: Math.max(0, y2 - y) };
   }
-  colAt(x: number): number { const s = this.sheet, z = this.zoom, f = s.meta.freeze.c, px = x - this.x0; return s.colGeom.indexAt(px < this.frozenW && f ? Math.max(0, px / z) : px / z + this.scrollX); }
-  rowAt(y: number): number { const s = this.sheet, z = this.zoom, f = s.meta.freeze.r, py = y - this.y0; return s.rowGeom.indexAt(py < this.frozenH && f ? Math.max(0, py / z) : py / z + this.scrollY); }
+  colAt(x: number): number { const s = this.sheet, z = this.zoom, f = this.freeze.c, px = x - this.x0; return s.colGeom.indexAt(px < this.frozenW && f ? Math.max(0, px / z) : px / z + this.scrollX); }
+  rowAt(y: number): number { const s = this.sheet, z = this.zoom, f = this.freeze.r, py = y - this.y0; return s.rowGeom.indexAt(py < this.frozenH && f ? Math.max(0, py / z) : py / z + this.scrollY); }
   cellAt(x: number, y: number): Pos { return { r: this.rowAt(y), c: this.colAt(x) }; }
   visibleCols(): number[] { return this.visible('col'); }
   visibleRows(): number[] { return this.visible('row'); }
   private visible(axis: Axis): number[] {
-    const s = this.sheet, g = axis === 'row' ? s.rowGeom : s.colGeom, f = axis === 'row' ? s.meta.freeze.r : s.meta.freeze.c, z = this.zoom, scroll = axis === 'row' ? this.scrollY : this.scrollX;
+    const s = this.sheet, g = axis === 'row' ? s.rowGeom : s.colGeom, f = axis === 'row' ? this.freeze.r : this.freeze.c, z = this.zoom, scroll = axis === 'row' ? this.scrollY : this.scrollX;
     const room = (axis === 'row' ? this.height - this.y0 : this.width - this.x0) / z, out: number[] = [], fsz = g.offset(f), n = g.count;
     for (let i = 0; i < f && g.offset(i) < room; i++) if (g.size(i)) out.push(i);
     if (fsz >= room) return out;
@@ -112,14 +116,14 @@ export class GridView {
   }
   scrollBy(dx: number, dy: number) { this.scrollTo(this.scrollX + dx, this.scrollY + dy); }
   scrollIntoView(r: number, c: number, align: 'near' | 'center' = 'near') {
-    const s = this.sheet, z = this.zoom, f = s.meta.freeze; let x = this.scrollX, y = this.scrollY; this.headers();
+    const s = this.sheet, z = this.zoom, f = this.freeze; let x = this.scrollX, y = this.scrollY; this.headers();
     const m = s.mergeAt(r, c), g = m ?? cellRange(r, c);
     if (c >= f.c) { const o = s.colGeom.offset(g.c1) - s.colGeom.offset(f.c), w = s.colGeom.offset(g.c2 + 1) - s.colGeom.offset(g.c1), room = (this.width - this.x0 - this.frozenW - 14) / z; if (align === 'center' && (o < x || o + w > x + room)) x = o - room / 2; else if (o < x || w > room) x = o; else if (o + w > x + room) x = o + w - room; }
     if (r >= f.r) { const o = s.rowGeom.offset(g.r1) - s.rowGeom.offset(f.r), h = s.rowGeom.offset(g.r2 + 1) - s.rowGeom.offset(g.r1), room = (this.height - this.y0 - this.frozenH - 14) / z; if (align === 'center' && (o < y || o + h > y + room)) y = o - room / 2; else if (o < y || h > room) y = o; else if (o + h > y + room) y = o + h - room; }
     this.scrollTo(x, y);
   }
   /** Rows (or columns) moved by Page Down. */
-  page(axis: Axis): number { const l = axis === 'row' ? this.visibleRows().filter((r) => r >= this.sheet.meta.freeze.r) : this.visibleCols().filter((c) => c >= this.sheet.meta.freeze.c); return Math.max(1, l.length - 2); }
+  page(axis: Axis): number { const l = axis === 'row' ? this.visibleRows().filter((r) => r >= this.freeze.r) : this.visibleCols().filter((c) => c >= this.freeze.c); return Math.max(1, l.length - 2); }
   setZoom(z: number, at?: { x: number; y: number }) {
     z = Math.max(0.1, Math.min(4, Math.round(z * 100) / 100)); const s = this.sheet, o = this.zoom; if (z === o) return;
     const px = at ? at.x - this.x0 - this.frozenW : 0, py = at ? at.y - this.y0 - this.frozenH : 0;
@@ -136,7 +140,7 @@ export class GridView {
     this.measure(); this.headers();
     const s = this.sheet, c = this.bc, t = this.theme, { x0, y0, frozenW: fw, frozenH: fh, width: W, height: H } = this;
     c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); c.fillStyle = t.dark ? '#141618' : '#eef0f1'; c.fillRect(0, 0, W, H);
-    const cols = this.visibleCols(), rows = this.visibleRows(), f = s.meta.freeze, fc = cols.filter((k) => k < f.c), sc = cols.filter((k) => k >= f.c), fr = rows.filter((k) => k < f.r), sr = rows.filter((k) => k >= f.r);
+    const cols = this.visibleCols(), rows = this.visibleRows(), f = this.freeze, fc = cols.filter((k) => k < f.c), sc = cols.filter((k) => k >= f.c), fr = rows.filter((k) => k < f.r), sr = rows.filter((k) => k >= f.r);
     const p = this.painter; p.hits = [];
     p.pane({ rows: sr, cols: sc, x: x0 + fw, y: y0 + fh, w: W - x0 - fw, h: H - y0 - fh, fr: false, fc: false }, t);
     if (fr.length) p.pane({ rows: fr, cols: sc, x: x0 + fw, y: y0, w: W - x0 - fw, h: fh, fr: true, fc: false }, t);
@@ -184,6 +188,11 @@ export class GridView {
     const todo: [number, number | undefined][] = [];
     for (let r = r1; r <= Math.min(r2, Math.max(s.rowCount - 1, r1)); r++) { const d = s.rowInfo.get(r); if (d?.fixed && !force) continue; const h = this.neededHeight(s, r); if (h !== d?.size || (force && d?.fixed)) todo.push([r, h]); }
     if (todo.length) s.wb.amend(() => { for (const [r, h] of todo) s.wb.putDim(s, 'row', r, { size: h, fixed: undefined }); });
+  }
+  /** Numbers and dates typed into a column that never got a width of its own widen it instead of showing ####. */
+  widenFor(s: Sheet, r: number, c: number) {
+    const d = s.colInfo.get(c); if (typeof s.value(r, c) !== 'number' || (d?.size !== undefined && d.fixed !== false) || s.mergeAt(r, c) || s.style(r, c).wrap || s.style(r, c).shrink) return;
+    const w = this.neededWidth(s, c, r, r); if (w && w > s.colGeom.size(c)) s.wb.amend(() => s.wb.putDim(s, 'col', c, { size: w, fixed: false }));
   }
   /** Width needed by a column's visible content. */
   neededWidth(s: Sheet, c: number, r1 = 0, r2 = s.rowCount - 1): number | undefined {

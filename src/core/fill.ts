@@ -4,7 +4,7 @@ import { cellFormat, displayText } from './display.js';
 import { EditError, setValue } from './edit.js';
 import type { Scalar } from './formula/values.js';
 import type { Cell } from './model.js';
-import { isDateFormat } from './numfmt.js';
+import { formatKind, isDateFormat } from './numfmt.js';
 import type { Sheet } from './sheet.js';
 import { LISTS } from './sortfilter.js';
 import { afterTableEdit } from './tables.js';
@@ -12,7 +12,7 @@ import { afterTableEdit } from './tables.js';
 export type FillMode = 'auto' | 'copy' | 'series' | 'formats' | 'values' | 'days' | 'weekdays' | 'months' | 'years' | 'growth';
 
 /** Value generator for one line of source values: `k` counts cells beyond the source (may be negative-going). */
-function generator(vals: Scalar[], date: boolean, mode: FillMode): ((i: number) => Scalar) | null {
+function generator(vals: Scalar[], date: boolean, mode: FillMode, time = false): ((i: number) => Scalar) | null {
   const n = vals.length;
   if (mode === 'copy') return null;
   if (vals.every((v): v is number => typeof v === 'number')) {
@@ -22,6 +22,7 @@ function generator(vals: Scalar[], date: boolean, mode: FillMode): ((i: number) 
       return (i) => { const m = a.m - 1 + base * i, y = a.y + Math.floor(m / 12), mm = ((m % 12) + 12) % 12 + 1; return ymdToSerial(y, mm, Math.min(a.d, daysInMonth(y, mm))) + frac; };
     }
     if (date && mode === 'weekdays') return (i) => { let d = vals[0]; const dir = i < 0 ? -1 : 1; for (let k = Math.abs(i); k > 0;) { d += dir; const w = serialToParts(d).dow; if (w !== 0 && w !== 6) k--; } return d; };
+    if (n === 1 && time && mode !== 'growth') return (i) => Math.round((vals[0] + i / 24) * 86400) / 86400;
     if (n === 1) { if (mode === 'auto' && !date) return null; const st = mode === 'growth' ? 2 : 1; return (i) => (mode === 'growth' ? vals[0] * Math.pow(st, i) : vals[0] + i); }
     if (mode === 'growth') { const q = Math.pow(vals[n - 1] / vals[0], 1 / (n - 1)); return (i) => vals[0] * Math.pow(q, i); }
     // least squares line, exact for arithmetic progressions
@@ -88,7 +89,7 @@ export function autoFill(s: Sheet, src: Range, dst: Range, mode: FillMode = 'aut
         const group = (a: string, b: string) => a === b && a !== 'formula';
         while (j < n && group(kinds[i], kinds[j])) j++;
         let vals = cells.slice(i, j).map((x) => x?.v ?? null);
-        let g = kinds[i] === 'formula' || kinds[i] === 'blank' ? null : generator(vals, kinds[i] === 'date', mode);
+        let g = kinds[i] === 'formula' || kinds[i] === 'blank' ? null : generator(vals, kinds[i] === 'date', mode, kinds[i] === 'date' && formatKind(cellFormat(s, ...pos(line, i))) === 'time' && (mode === 'auto' || mode === 'series'));
         if (!g && kinds[i].startsWith('text') && j - i > 1) { // each text cell may still be its own series
           for (let k = i; k < j; k++) { vals = [cells[k]!.v]; g = generator(vals, false, mode); gens.push({ g, at: k, len: 1, k: 1 }); }
         } else gens.push({ g, at: i, len: j - i, k: j - i });

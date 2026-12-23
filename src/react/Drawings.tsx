@@ -25,7 +25,7 @@ const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const;
 
 /** Charts, pictures and shapes of one pane. Bit 0 of `pane` = frozen columns, bit 1 = frozen rows. */
 export function Drawings({ pane }: { pane: number }) {
-  const c = useCtl(), { dark } = useUi(), s = c.sheet, z = s.meta.zoom || 1, f = s.meta.freeze, [live, setLive] = useState<{ id: string; f: Frame } | null>(null), [editing, setEditing] = useState<string | null>(null), drag = useRef<{ id: string; how: string; x: number; y: number; f: Frame; moved: boolean } | null>(null);
+  const c = useCtl(), { dark } = useUi(), s = c.sheet, z = s.meta.zoom || 1, f = c.view?.freeze ?? s.meta.freeze, [live, setLive] = useState<{ id: string; f: Frame } | null>(null), [editing, setEditing] = useState<string | null>(null), drag = useRef<{ id: string; how: string; x: number; y: number; f: Frame; moved: boolean } | null>(null);
   if ((pane & 1 && !f.c) || (pane & 2 && !f.r)) return null; const fw = s.colGeom.offset(f.c), fh = s.rowGeom.offset(f.r);
   const down = (e: RPE, d: Drawing, how: string) => { if (e.button !== 0 || editing === d.id) return; e.stopPropagation(); if (c.edit && !c.commit()) return; c.closeMenu(); c.drawing = d.id; c.focus(); c.notify(); if (c.panel?.type === 'chart' && d.kind === 'chart') c.openPanel('chart', { id: d.id }); if (c.readOnly) return; drag.current = { id: d.id, how, x: e.clientX, y: e.clientY, f: frameOf(s, d), moved: false }; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); };
   const next = (e: RPE): Frame | null => {

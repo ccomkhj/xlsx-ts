@@ -1,6 +1,6 @@
-import { cellRange, inRange, intersects, MAX_COLS, MAX_ROWS, type Range } from './address.js';
+import { cellRange, contains, inRange, intersects, MAX_COLS, MAX_ROWS, sameRange, type Axis, type Range } from './address.js';
 import { displayText, editText } from './display.js';
-import { clipToUsed, EditError, moveRange, setInput, setValue } from './edit.js';
+import { clipToUsed, EditError, isFullCols, isFullRows, moveRange, setInput, setValue } from './edit.js';
 import { CellError } from './errors.js';
 import { binScalar } from './formula/evaluate.js';
 import type { BinOp } from './formula/ast.js';
@@ -9,7 +9,7 @@ import type { Cell, CellExtra, CfRule, Validation } from './model.js';
 import { parseInput } from './parseInput.js';
 import type { Sheet } from './sheet.js';
 import type { Style, StylePatch } from './style.js';
-import { afterTableEdit } from './tables.js';
+import { afterTableEdit, joinTables } from './tables.js';
 import { uid, type Workbook } from './workbook.js';
 
 /** One copied cell. Formulas travel as text plus their origin so they can be pasted into any workbook. */
@@ -19,6 +19,8 @@ export interface Clip {
   /** Origin row/column of every copied row and column (hidden filtered rows are left out). */
   rows: number[]; cols: number[]; cells: (ClipCell | null)[][];
   merges: Range[]; widths: (number | undefined)[]; cf: CfRule[]; dv: Validation[];
+  /** Set when whole rows or columns were copied: their own sizes and styles travel too. */
+  full?: Axis; lines?: { size?: number; s?: Style }[];
 }
 export type PasteMode = 'all' | 'values' | 'formulas' | 'formats' | 'valuesFormats' | 'formulasFormats' | 'noBorders' | 'widths' | 'comments' | 'validation' | 'link';
 export interface PasteOptions { mode?: PasteMode; op?: 'none' | 'add' | 'subtract' | 'multiply' | 'divide'; skipBlanks?: boolean; transpose?: boolean }
@@ -41,7 +43,9 @@ export function copy(s: Sheet, ranges0: Range[], cut = false): Clip {
     return { v: x?.v ?? null, f: x?.f ? s.wb.formulaText(s, r, c)!.slice(1) : undefined, s: st ? s.wb.styles.get(st) : undefined, x: x?.x, t: displayText(s, r, c) };
   }));
   const box = { r1: rows[0], r2: rows[rows.length - 1], c1: cols[0], c2: cols[cols.length - 1] };
+  const full: Axis | undefined = ranges0.every(isFullCols) ? 'col' : ranges0.every(isFullRows) ? 'row' : undefined, info = full === 'col' ? s.colInfo : s.rowInfo;
   return {
+    ...(full && { full, lines: (full === 'col' ? cols : rows).map((i) => { const d = info.get(i); return { size: full === 'col' || d?.fixed ? d?.size : undefined, s: d?.s ? s.wb.styles.get(d.s) : undefined }; }) }),
     id: uid(), wb: s.wb, sheet: s, ranges, cut, rows, cols, cells, merges: s.meta.merges.filter((m) => m.r1 >= box.r1 && m.r2 <= box.r2 && m.c1 >= box.c1 && m.c2 <= box.c2),
     widths: cols.map((c) => s.colInfo.get(c)?.size), cf: s.meta.cf.filter((k) => k.ranges.some((g) => intersects(g, box))), dv: s.meta.dv.filter((k) => k.ranges.some((g) => intersects(g, box))),
   };
@@ -93,28 +97,48 @@ export const parseTsv = (text: string): string[][] => {
   return rows;
 };
 export interface PasteResult { range: Range }
+interface Area { out: Range; H: number; W: number; reps: [number, number]; /** Target rows when a filter hides some of them. */ rows: number[] | null; /** Merged cell that takes a single value. */ into: Range | null }
+/** Where an H×W block lands on a selection: repeated when the selection is a multiple of it, and only on rows a filter shows. */
+function areaFor(s: Sheet, t: Range, H: number, W: number, full?: Axis): Area {
+  const into = H === 1 && W === 1 ? s.meta.merges.find((m) => sameRange(m, t)) ?? null : null; if (into) t = cellRange(t.r1, t.c1);
+  if (full === 'col' && t.r1 === 0) H = Math.max(H, s.rowCount); if (full === 'row' && t.c1 === 0) W = Math.max(W, s.colCount);
+  const fill = (used: number, n: number) => Math.max(1, Math.ceil(used / n)) * n;
+  const r2 = isFullCols(t) ? t.r1 + (full === 'col' ? H : fill(s.rowCount - t.r1, H)) - 1 : t.r2, c2 = isFullRows(t) ? t.c1 + (full === 'row' ? W : fill(s.colCount - t.c1, W)) - 1 : t.c2;
+  const hides = (a: number, b: number) => { for (const [r, d] of s.rowInfo) if (d.filtered && r >= a && r <= b) return true; return false; }, shown = (r: number) => !s.rowInfo.get(r)?.filtered;
+  let th = r2 - t.r1 + 1; const some = hides(t.r1, Math.max(r2, t.r1 + H - 1)); if (some && th > 1) { th = 0; for (let r = t.r1; r <= r2; r++) if (shown(r)) th++; }
+  const tw = c2 - t.c1 + 1, reps: [number, number] = [th && th % H === 0 ? th / H : 1, tw % W === 0 ? tw / W : 1], n = H * reps[0]; let rows: number[] | null = null;
+  if (some) { rows = []; for (let r = t.r1; rows.length < n && r < MAX_ROWS; r++) if (shown(r)) rows.push(r); }
+  const out = { r1: rows?.[0] ?? t.r1, c1: t.c1, r2: rows ? rows[rows.length - 1] : t.r1 + n - 1, c2: t.c1 + W * reps[1] - 1 };
+  if (out.r2 >= MAX_ROWS || out.c2 >= MAX_COLS || (rows && rows.length < n)) throw new EditError("The data won't fit in the worksheet from this position.");
+  return { out, H, W, reps, rows, into };
+}
+/** The cells a paste would change. */
+export function pasteArea(s: Sheet, target: Range, clip: Clip, o: PasteOptions = {}): Range {
+  if (clip.cut) { const g = clip.ranges[0]; return { r1: target.r1, c1: target.c1, r2: target.r1 + g.r2 - g.r1, c2: target.c1 + g.c2 - g.c1 }; }
+  return areaFor(s, target, o.transpose ? clip.cols.length : clip.rows.length, o.transpose ? clip.rows.length : clip.cols.length, o.transpose ? undefined : clip.full).out;
+}
+/** Sizes and styles of whole rows or columns. */
+export function putLines(s: Sheet, clip: Clip, at: number, n: number, size: boolean) {
+  clip.lines?.length && Array.from({ length: n }, (_, i) => { const l = clip.lines![i % clip.lines!.length]; s.wb.putDim(s, clip.full!, at + i, { s: l.s ? s.wb.styles.intern(l.s) : undefined, ...(size && (clip.full === 'col' || l.size !== undefined) ? { size: l.size, ...(clip.full === 'row' ? { fixed: true } : {}) } : {}) }); });
+}
 /** Paste an internal clip at a target selection. */
 export function paste(s: Sheet, target: Range, clip: Clip, o: PasteOptions = {}): PasteResult {
   const mode = o.mode ?? 'all', wb = s.wb;
   if (clip.cut && mode === 'all' && !o.transpose && clip.wb === wb) {
-    const g = clip.ranges[0];
-    moveRange(clip.sheet, g, s, target.r1, target.c1);
+    const q = clip.ranges[0], whole = clip.full === 'col' ? target.r1 === 0 : clip.full === 'row' && target.c1 === 0, g = !whole ? q : clip.full === 'col' ? { ...q, r2: Math.max(q.r2, s.rowCount - 1) } : { ...q, c2: Math.max(q.c2, s.colCount - 1) };
+    wb.transact('Move', () => { moveRange(clip.sheet, g, s, target.r1, target.c1); if (whole) putLines(s, clip, clip.full === 'col' ? target.c1 : target.r1, clip.lines!.length, true); });
     return { range: { r1: target.r1, c1: target.c1, r2: target.r1 + g.r2 - g.r1, c2: target.c1 + g.c2 - g.c1 } };
   }
-  const H = o.transpose ? clip.cols.length : clip.rows.length, W = o.transpose ? clip.rows.length : clip.cols.length;
-  const tg = clipToUsedTarget(target, H, W);
-  const th = tg.r2 - tg.r1 + 1, tw = tg.c2 - tg.c1 + 1;
-  const ry = th % H === 0 ? th / H : 1, rx = tw % W === 0 ? tw / W : 1;
-  const reps = th === 1 && tw === 1 ? [1, 1] : [ry, rx];
-  const out: Range = { r1: tg.r1, c1: tg.c1, r2: tg.r1 + H * reps[0] - 1, c2: tg.c1 + W * reps[1] - 1 };
-  if (out.r2 >= MAX_ROWS || out.c2 >= MAX_COLS) throw new EditError("The data won't fit in the worksheet from this position.");
-  if (s.meta.merges.some((m) => intersects(m, out) && !(m.r1 >= out.r1 && m.r2 <= out.r2 && m.c1 >= out.c1 && m.c2 <= out.c2))) throw new EditError("We can't do that to a merged cell.");
+  const { out, H, W, reps, rows, into } = areaFor(s, target, o.transpose ? clip.cols.length : clip.rows.length, o.transpose ? clip.rows.length : clip.cols.length, o.transpose ? undefined : clip.full);
+  const merged = s.meta.merges.some((m) => intersects(m, out)), reshape = mode === 'all' || mode === 'noBorders' || mode === 'formats';
+  if (reshape && s.meta.merges.some((m) => m !== into && intersects(m, out) && !(m.r1 >= out.r1 && m.r2 <= out.r2 && m.c1 >= out.c1 && m.c2 <= out.c2))) throw new EditError("We can't do that to a merged cell.");
   if ((mode === 'all' || mode === 'noBorders') && clip.merges.length && s.meta.tables.some((t) => intersects(t.ref, out))) throw new EditError("Merged cells can't be pasted into a table.");
-  const src = (i: number, j: number) => (o.transpose ? clip.cells[j][i] : clip.cells[i][j]);
+  const src = (i: number, j: number): ClipCell | null => (o.transpose ? clip.cells[j]?.[i] : clip.cells[i]?.[j]) ?? null;
   const origin = (i: number, j: number): [number, number] => (o.transpose ? [clip.rows[j], clip.cols[i]] : [clip.rows[i], clip.cols[j]]);
   wb.transact('Paste', () => {
     if (mode === 'widths') { for (let j = 0; j < W * reps[1]; j++) wb.putDim(s, 'col', out.c1 + j, { size: clip.widths[j % W] }); return; }
     if (mode === 'validation') { pasteRules(s, clip, out, H, W, reps, false, true); return; }
+    const join = mode === 'all' || mode === 'noBorders' || mode === 'values' || mode === 'formulas' || mode === 'valuesFormats' || mode === 'formulasFormats' ? joinTables(s, out) : null;
     const styleIds = new Map<Style, number>();
     const compiled = new Map<string, ReturnType<Workbook['compile']>>();
     // sources that are still intact share their compiled formula; otherwise recompile from text
@@ -130,10 +154,11 @@ export function paste(s: Sheet, target: Range, clip: Clip, o: PasteOptions = {})
       return f;
     };
     for (let i = 0; i < H * reps[0]; i++) for (let j = 0; j < W * reps[1]; j++) {
-      const r = out.r1 + i, c = out.c1 + j, x = src(i % H, j % W);
+      const r = rows ? rows[i] : out.r1 + i, c = out.c1 + j, x = src(i % H, j % W);
+      if (merged && !reshape) { const m = s.mergeAt(r, c); if (m && (m.r1 !== r || m.c1 !== c)) continue; }
       if (o.skipBlanks && (!x || (x.v === null && !x.f))) continue;
       const old = s.cell(r, c), oldId = s.styleId(r, c);
-      if (mode === 'link') { const [or, oc] = origin(i % H, j % W); if (clip.wb === wb) wb.putCell(s, r, c, { v: null, f: wb.compile((clip.sheet === s ? '' : `'${clip.sheet.name.replace(/'/g, "''")}'!`) + cellRef(or, oc), r, c), s: oldId }); continue; }
+      if (mode === 'link') { const [or, oc] = origin(i % H, j % W); if (clip.wb === wb && or !== undefined && oc !== undefined) wb.putCell(s, r, c, { v: null, f: wb.compile((clip.sheet === s ? '' : `'${clip.sheet.name.replace(/'/g, "''")}'!`) + cellRef(or, oc), r, c), s: oldId }); continue; }
       if (mode === 'comments') { if (x?.x?.note || x?.x?.thread) wb.putCell(s, r, c, { v: old?.p ? null : old?.v ?? null, f: old?.f, s: oldId, x: { ...old?.x, note: x.x.note, thread: x.x.thread } }); continue; }
       let st = oldId;
       if (mode === 'all' || mode === 'formats' || mode === 'noBorders') {
@@ -148,25 +173,30 @@ export function paste(s: Sheet, target: Range, clip: Clip, o: PasteOptions = {})
       if (o.op && o.op !== 'none') {
         const sym = ({ add: '+', subtract: '-', multiply: '*', divide: '/' } as const)[o.op];
         if (f || old?.f) { const a = old?.f ? `(${wb.formulaText(s, r, c)!.slice(1)})` : lit(old?.v ?? null), b = f ? `(${f.text({ r, c, sheetName: wb.sheetNameOf })})` : lit(v); f = wb.compile(`${a}${sym}${b}`, r, c); v = null; }
-        else { if (typeof old?.v === 'string') continue; v = binScalar(sym as BinOp, old?.v ?? null, v); f = undefined; }
+        else { const num = (q: Scalar) => { if (typeof q !== 'string') return q; const p = parseInput(q, wb.locale).v; return typeof p === 'number' ? p : undefined; }, a = num(old?.v ?? null), b = num(v); if (a === undefined || b === undefined) continue; /* numbers stored as text take part, words don't */ v = binScalar(sym as BinOp, a, b); f = undefined; }
       }
       const extra = mode === 'all' || mode === 'noBorders' ? x?.x : old?.x && { ...old.x, files: undefined, rich: undefined };
       const xx = extra && Object.values(extra).some((q) => q !== undefined) ? extra : undefined;
       if (v === null && !f && !st && !xx) { if (old) wb.putCell(s, r, c, undefined); continue; }
       wb.putCell(s, r, c, { v: f ? null : v, f, s: st, x: xx });
     }
-    if (mode === 'all' || mode === 'noBorders' || mode === 'formats') {
+    if (reshape) {
       const add: Range[] = [];
-      if (!o.transpose || true) for (const m of clip.merges) {
+      if (!rows) for (const m of clip.merges) {
         const i1 = clip.rows.indexOf(m.r1), j1 = clip.cols.indexOf(m.c1), h = clip.rows.filter((r) => r >= m.r1 && r <= m.r2).length, w = clip.cols.filter((c) => c >= m.c1 && c <= m.c2).length;
         if (i1 < 0 || j1 < 0) continue;
         for (let a = 0; a < reps[0]; a++) for (let b = 0; b < reps[1]; b++) { const r = out.r1 + a * H + (o.transpose ? j1 : i1), c = out.c1 + b * W + (o.transpose ? i1 : j1); add.push({ r1: r, c1: c, r2: r + (o.transpose ? w : h) - 1, c2: c + (o.transpose ? h : w) - 1 }); }
       }
-      const keep = s.meta.merges.filter((m) => !intersects(m, out));
+      const keep = s.meta.merges.filter((m) => m === into || !intersects(m, out));
       if (add.length || keep.length !== s.meta.merges.length) wb.setMeta(s, 'merges', [...keep, ...add]);
-      if (!o.transpose) pasteRules(s, clip, out, H, W, reps, true, mode === 'all');
+      if (!o.transpose && !rows) pasteRules(s, clip, out, H, W, reps, true, mode === 'all');
+      if (clip.full && !o.transpose && (clip.full === 'col' ? target.r1 : target.c1) === 0) putLines(s, clip, clip.full === 'col' ? out.c1 : out.r1, clip.full === 'col' ? W * reps[1] : H * reps[0], mode !== 'formats');
+      else if (!clip.full && !rows) { // one cell on whole rows or columns also formats their empty cells
+        const line = (axis: Axis, a: number, b: number, of: (i: number) => ClipCell | null) => { for (let i = a; i <= b; i++) { const st = of(i - a)?.s, id = st ? wb.styles.intern(st) : 0; if (((axis === 'col' ? s.colInfo : s.rowInfo).get(i)?.s ?? 0) !== id) wb.putDim(s, axis, i, { s: id || undefined }); } };
+        if (isFullCols(target) && H === 1) line('col', out.c1, out.c2, (j) => src(0, j % W)); else if (isFullRows(target) && W === 1) line('row', out.r1, out.r2, (i) => src(i % H, 0));
+      }
     }
-    afterTableEdit(s, out);
+    join?.(); afterTableEdit(s, out);
     if (clip.cut && clip.wb === wb) for (const g of clip.ranges) { const list: [number, number][] = []; clip.sheet.each(g, (x, r, c) => { if (!(clip.sheet === s && inRange(out, r, c)) && !x.p) list.push([r, c]); }); for (const [r, c] of list) setValue(clip.sheet, r, c, null); }
   });
   return { range: out };
@@ -174,8 +204,6 @@ export function paste(s: Sheet, target: Range, clip: Clip, o: PasteOptions = {})
 const EMPTY: Style = {};
 const lit = (v: Scalar) => (v === null ? '0' : typeof v === 'string' ? `"${v.replace(/"/g, '""')}"` : v instanceof CellError ? v.code : typeof v === 'number' && v < 0 ? `(${v})` : String(v).toUpperCase());
 const cellRef = (r: number, c: number) => { let n = c + 1, t = ''; while (n > 0) { t = String.fromCharCode(65 + ((n - 1) % 26)) + t; n = Math.floor((n - 1) / 26); } return t + (r + 1); };
-/** Whole-column/row targets collapse to the clip's size. */
-const clipToUsedTarget = (t: Range, h: number, w: number): Range => ({ r1: t.r1, c1: t.c1, r2: t.r2 - t.r1 + 1 >= MAX_ROWS ? t.r1 + h - 1 : t.r2, c2: t.c2 - t.c1 + 1 >= MAX_COLS ? t.c1 + w - 1 : t.c2 });
 function pasteRules(s: Sheet, clip: Clip, out: Range, H: number, W: number, reps: number[], cf: boolean, dv: boolean) {
   const box = { r1: clip.rows[0], c1: clip.cols[0], r2: clip.rows[clip.rows.length - 1], c2: clip.cols[clip.cols.length - 1] };
   if (clip.rows.length !== box.r2 - box.r1 + 1 || clip.cols.length !== box.c2 - box.c1 + 1) return;
@@ -215,17 +243,15 @@ function cutOut(a: Range, b: Range): Range[] {
 }
 /** Paste text from outside: a grid of strings, typed as if entered by hand. */
 export function pasteText(s: Sheet, target: Range, rows: string[][], raw = false): PasteResult {
-  const H = rows.length, W = Math.max(...rows.map((r) => r.length));
-  const tg = clipToUsedTarget(target, H, W), one = H === 1 && W === 1;
-  const h = one || (tg.r2 - tg.r1 + 1) % H === 0 ? Math.max(H, tg.r2 - tg.r1 + 1) : H, w = one || (tg.c2 - tg.c1 + 1) % W === 0 ? Math.max(W, tg.c2 - tg.c1 + 1) : W;
-  const out = { r1: tg.r1, c1: tg.c1, r2: Math.min(MAX_ROWS - 1, tg.r1 + h - 1), c2: Math.min(MAX_COLS - 1, tg.c1 + w - 1) };
+  const { out, H, W, rows: to } = areaFor(s, target, rows.length, rows.reduce((m, r) => Math.max(m, r.length), 1)), h = to ? to.length : out.r2 - out.r1 + 1, w = out.c2 - out.c1 + 1, merged = s.meta.merges.some((m) => intersects(m, out));
   s.wb.transact('Paste', () => {
-    for (let r = out.r1; r <= out.r2; r++) for (let c = out.c1; c <= out.c2; c++) {
-      const t = rows[(r - out.r1) % H][(c - out.c1) % W] ?? '';
+    const join = joinTables(s, out);
+    for (let i = 0; i < h; i++) for (let c = out.c1; c <= out.c2; c++) {
+      const r = to ? to[i] : out.r1 + i, t = rows[i % H][(c - out.c1) % W] ?? ''; if (merged) { const m = s.mergeAt(r, c); if (m && (m.r1 !== r || m.c1 !== c)) continue; }
       if (h * w > 2000 && !s.meta.tables.length) { const p = raw || t[0] === '=' ? { v: t, nf: undefined } : parseInput(t, s.wb.locale); if (t[0] !== '=') { setValue(s, r, c, t === '' ? null : p.v, s.style(r, c).nf ? undefined : p.nf); continue; } }
       try { setInput(s, r, c, t, { raw }); } catch { setValue(s, r, c, t); }
     }
-    afterTableEdit(s, out);
+    join(); afterTableEdit(s, out);
   });
   return { range: out };
 }

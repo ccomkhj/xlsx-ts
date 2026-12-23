@@ -349,7 +349,7 @@ export class Painter {
     c.font = `${Math.round(12 * Math.min(1.4, Math.max(0.7, z)) * 10) / 10}px ${t.font}`; c.textBaseline = 'middle'; c.textAlign = 'center';
     const fullR = sel.some((g) => g.c1 === 0 && g.c2 === 16383), fullC = sel.some((g) => g.r1 === 0 && g.r2 === 1048575);
     // table column names replace letters while scrolling inside a table
-    const a = this.ctl.sel.active, tb = s.tableAt(a.r, a.c), sticky = tb && tb.header && v.rowY(tb.ref.r1) + v.rowH(tb.ref.r1) <= y0 + fh && tb.ref.r1 >= s.meta.freeze.r && v.rowY(tb.ref.r2) > y0 + fh ? tb : null;
+    const a = this.ctl.sel.active, tb = s.tableAt(a.r, a.c), sticky = tb && tb.header && v.rowY(tb.ref.r1) + v.rowH(tb.ref.r1) <= y0 + fh && tb.ref.r1 >= v.freeze.r && v.rowY(tb.ref.r2) > y0 + fh ? tb : null;
     const colPart = (list: number[], cx: number, cw: number) => {
       c.save(); c.beginPath(); c.rect(cx, 0, cw, y0); c.clip();
       for (const k of list) {
@@ -362,7 +362,7 @@ export class Painter {
       }
       c.restore();
     };
-    const nf = cols.filter((k) => k < s.meta.freeze.c); colPart(nf, x0, fw); colPart(cols.filter((k) => k >= s.meta.freeze.c), x0 + fw, W - x0 - fw);
+    const nf = cols.filter((k) => k < v.freeze.c); colPart(nf, x0, fw); colPart(cols.filter((k) => k >= v.freeze.c), x0 + fw, W - x0 - fw);
     const rowPart = (list: number[], cy: number, ch: number) => {
       c.save(); c.beginPath(); c.rect(0, cy, x0, ch); c.clip();
       for (const k of list) {
@@ -374,7 +374,7 @@ export class Painter {
       }
       c.restore();
     };
-    rowPart(rows.filter((k) => k < s.meta.freeze.r), y0, fh); rowPart(rows.filter((k) => k >= s.meta.freeze.r), y0 + fh, H - y0 - fh);
+    rowPart(rows.filter((k) => k < v.freeze.r), y0, fh); rowPart(rows.filter((k) => k >= v.freeze.r), y0 + fh, H - y0 - fh);
     c.fillStyle = t.hdrBg; c.fillRect(0, 0, x0, y0);
     c.fillStyle = t.hdrLine; c.fillRect(0, y0 - 1, W, 1); c.fillRect(x0 - 1, 0, 1, H);
     const q = Math.min(11, hh - 8); c.beginPath(); c.moveTo(x0 - 4, y0 - 4 - q); c.lineTo(x0 - 4, y0 - 4); c.lineTo(x0 - 4 - q, y0 - 4); c.closePath(); c.fillStyle = fullC && fullR ? t.accent : t.ctl; c.fill();

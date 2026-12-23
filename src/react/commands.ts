@@ -1,17 +1,17 @@
-import { cellRange, colName, inRange, intersects, MAX_COLS, MAX_ROWS, quoteSheet, rangeName, sameRange, type Axis, type Range } from '../core/address.js';
-import { copy as copyClip, paste as pasteClip } from '../core/clipboard.js';
+import { cellRange, colName, contains, inRange, intersects, MAX_COLS, MAX_ROWS, quoteSheet, rangeName, sameRange, type Axis, type Range } from '../core/address.js';
+import { copy as copyClip, paste as pasteClip, putLines, type Clip } from '../core/clipboard.js';
 import { dateToSerial } from '../core/dates.js';
-import { cellFormat, fieldAt } from '../core/display.js';
+import { cellFormat, fieldAt, valueToEdit } from '../core/display.js';
 import * as E from '../core/edit.js';
-import { ensureOptions, isReadOnlyField, splitMulti } from '../core/fields.js';
+import { ensureOptions, isReadOnlyField, isTextField, splitMulti } from '../core/fields.js';
 import { fillDir, flashFill } from '../core/fill.js';
 import type { Attachment, ChartSpec, ChartType, CommentEntry, Drawing, Pivot, Table, TableView } from '../core/model.js';
 import { adjustDecimals } from '../core/numfmt.js';
-import { recommendChart } from '../core/chartData.js';
+import { recommendChart, recommendCharts } from '../core/chartData.js';
 import { pivotDetails, refreshPivots } from '../core/pivot.js';
 import { duplicateSheet } from '../core/sheets.js';
 import type { Sheet } from '../core/sheet.js';
-import { clearAllFilters, filterAt, reapplyFilters, sortFiltered, sortRange, toggleSheetFilter } from '../core/sortfilter.js';
+import { clearAllFilters, filterAt, reapplyFilters, setColumnFilter, sortFiltered, sortRange, toggleSheetFilter } from '../core/sortfilter.js';
 import type { Border, StylePatch } from '../core/style.js';
 import * as T from '../core/tables.js';
 import { deleteBlankRows, goToSpecial } from '../core/tools.js';
@@ -36,13 +36,20 @@ export const absRef = (s: Sheet, g: Range) => `${quoteSheet(s.name)}!${rangeName
 
 add({
   undo: (c) => { if (c.readOnly) return; if (!c.wb.undo()) return; c.clip = null; c.notify(); },
-  redo: (c) => { if (c.readOnly) return; if (c.wb.redo()) { c.clip = null; c.notify(); } else if (c.lastCommand) c.run(c.lastCommand); },
-  repeat: (c) => { if (c.lastCommand) c.run(c.lastCommand); },
+  redo: (c) => { if (c.readOnly) return; if (c.wb.redo()) { c.clip = null; c.notify(); } else COMMANDS.repeat(c); },
+  repeat: (c) => { if (c.lastCommand && c.guard()) c.run(c.lastCommand, true); },
   cut: (c) => { const k = c.copy(true); if (k) c.writeClipboard(k); }, copy: (c) => { if (c.drawing) { copyDrawing(c); return; } const k = c.copy(); if (k) c.writeClipboard(k); },
   paste: (c) => { if (drawClip && !c.clip) pasteDrawing(c); else void c.readClipboard(); }, pasteValues: (c) => { if (c.clip) c.paste({ mode: 'values' }); else void c.readClipboard(true); },
   pasteAs: (c, o) => c.paste(o), pasteSpecial: (c) => { if (c.clip) c.openDialog('pasteSpecial'); else c.toast('Copy cells first, then choose Paste Special.'); },
   painter: (c, sticky) => c.startPainter(!!sticky),
   copyTo: (c, { src, dst }) => { pasteClip(c.sheet, dst, copyClip(c.sheet, [src])); },
+  /** End of a drag with the right button. */
+  dropCells: (c, { src, dst, move, mode }: { src: Range; dst: Range; move?: boolean; mode?: 'values' | 'formats' | 'link' }) => {
+    const g = E.clipToUsed(c.sheet, src); if (!c.guard(move ? [g, dst] : [dst])) return;
+    c.run(() => { if (move) E.moveRange(c.sheet, g, c.sheet, dst.r1, dst.c1); else pasteClip(c.sheet, cellRange(dst.r1, dst.c1), copyClip(c.sheet, [src]), { mode }); c.selectRange(dst); });
+  },
+  /** Drag with Shift: put cells between others. */
+  insertMoved: (c, { src, at: p, dir, copy }: { src: Range; at: Pos; dir: 'down' | 'right'; copy?: boolean }) => { if (c.guard()) c.run(() => insertClip(c, copyClip(c.sheet, [src], !copy), p, dir)); },
   copyAsImage: (c) => c.toast('Use the browser screenshot tool to copy a picture.'),
 
   // ---- format
@@ -67,23 +74,27 @@ add({
   },
   clear: (c, what: 'contents' | 'formats' | 'comments' | 'links' | 'all' = 'contents') => {
     if (c.drawing) { c.removeDrawing(c.drawing); return; }
-    const s = c.sheet, g = c.sel.ranges; if (!c.guard()) return;
-    c.run(() => { if (what === 'contents') E.clearContents(s, g); else if (what === 'formats') E.clearFormats(s, g); else if (what === 'all') E.clearAll(s, g); else s.wb.transact('Clear', () => { for (const q of g) s.each(E.clipToUsed(s, q), (x, r, k) => { if (what === 'links' ? x.x?.link : x.x?.note || x.x?.thread) E.patchExtra(s, r, k, what === 'links' ? { link: undefined } : { note: undefined, thread: undefined }); }); }); }, true);
+    if (!c.guard()) return;
+    c.run(() => { const s = c.sheet, g = c.sel.ranges; if (what === 'contents') E.clearContents(s, g); else if (what === 'formats') E.clearFormats(s, g); else if (what === 'all') E.clearAll(s, g); else s.wb.transact('Clear', () => { for (const q of g) s.each(E.clipToUsed(s, q), (x, r, k) => { if (what === 'links' ? x.x?.link : x.x?.note || x.x?.thread) E.patchExtra(s, r, k, what === 'links' ? { link: undefined } : { note: undefined, thread: undefined }); }); }); }, true);
   },
 
   // ---- rows, columns, cells
-  insertRows: (c, side?: 'below') => { if (!need(c, 'insertRows')) return; const sp = spans(c, 'row'); c.run(() => c.wb.transact('Insert Rows', () => { for (const [a, b] of [...sp].reverse()) E.insertAxis(c.sheet, 'row', side === 'below' ? b + 1 : a, Math.min(b - a + 1, 100000)); }), true); },
-  insertCols: (c, side?: 'right') => { if (!need(c, 'insertCols')) return; const sp = spans(c, 'col'); c.run(() => c.wb.transact('Insert Columns', () => { for (const [a, b] of [...sp].reverse()) E.insertAxis(c.sheet, 'col', side === 'right' ? b + 1 : a, Math.min(b - a + 1, 5000)); }), true); },
-  deleteRows: (c) => { if (need(c, 'deleteRows') && c.guard()) { const sp = spans(c, 'row'); c.run(() => { E.deleteAxis(c.sheet, 'row', sp); clampSel(c); }, true); } },
-  deleteCols: (c) => { if (need(c, 'deleteCols') && c.guard()) { const sp = spans(c, 'col'); c.run(() => { E.deleteAxis(c.sheet, 'col', sp); clampSel(c); }, true); } },
+  insertRows: (c, side?: 'below') => { if (!need(c, 'insertRows')) return; c.run(() => c.wb.transact('Insert Rows', () => { for (const [a, b] of [...spans(c, 'row')].reverse()) E.insertAxis(c.sheet, 'row', side === 'below' ? b + 1 : a, Math.min(b - a + 1, 100000)); }), true); },
+  insertCols: (c, side?: 'right') => { if (!need(c, 'insertCols')) return; c.run(() => c.wb.transact('Insert Columns', () => { for (const [a, b] of [...spans(c, 'col')].reverse()) E.insertAxis(c.sheet, 'col', side === 'right' ? b + 1 : a, Math.min(b - a + 1, 5000)); }), true); },
+  deleteRows: (c) => { if (need(c, 'deleteRows') && c.guard()) { c.run(() => { E.deleteAxis(c.sheet, 'row', E.shownSpans(c.sheet, spans(c, 'row'))); clampSel(c); }, true); } },
+  deleteCols: (c) => { if (need(c, 'deleteCols') && c.guard()) { c.run(() => { E.deleteAxis(c.sheet, 'col', spans(c, 'col')); clampSel(c); }, true); } },
   /** Ctrl+Shift+Plus: insert copied or blank cells; whole rows/columns directly. */
   insertCells: (c, dir?: 'down' | 'right') => {
-    const g = c.range; if (E.isFullRows(g)) { insertCopied(c, 'row') || COMMANDS.insertRows(c); return; } if (E.isFullCols(g)) { insertCopied(c, 'col') || COMMANDS.insertCols(c); return; }
-    if (!dir) { c.openDialog('insertCells', { mode: 'insert' }); return; } if (c.guard()) c.run(() => { E.shiftCells(c.sheet, g, dir); }, true);
+    const g = c.range, k = c.ants;
+    if (k && (k.full || dir)) { if (need(c, k.full === 'col' ? 'insertCols' : k.full ? 'insertRows' : 'insertCells') && c.guard([cellRange(g.r1, g.c1)])) c.run(() => { insertClip(c, k, { r: g.r1, c: g.c1 }, dir ?? (k.full === 'col' ? 'right' : 'down')); c.clip = null; }); return; }
+    if (E.isFullRows(g)) { COMMANDS.insertRows(c); return; } if (E.isFullCols(g)) { COMMANDS.insertCols(c); return; }
+    const t = k ? null : tableOf(c); if (t && contains(t.ref, g)) { const d = T.dataRange(t), at = Math.max(g.r1, d.r1), n = Math.min(g.r2, d.r2) - at + 1; if (n < 1 || !c.guard([g]) || !need(c, 'insertRows')) return; c.run(() => c.wb.transact('Insert Table Rows', () => { for (let i = 0; i < n; i++) T.addRecord(c.sheet, t.id, {}, at); })); return; }
+    if (!dir) { c.openDialog('insertCells', { mode: 'insert' }); return; } if (c.guard()) c.run(() => { E.shiftCells(c.sheet, c.range, dir); }, true);
   },
   deleteCells: (c, dir?: 'up' | 'left') => {
     const g = c.range; if (E.isFullRows(g)) { COMMANDS.deleteRows(c); return; } if (E.isFullCols(g)) { COMMANDS.deleteCols(c); return; }
-    if (!dir) { c.openDialog('insertCells', { mode: 'delete' }); return; } if (c.guard()) c.run(() => { E.shiftCells(c.sheet, g, dir); }, true);
+    const t = tableOf(c); if (t && contains(t.ref, g)) { const d = T.dataRange(t), cols = g.r1 <= d.r1 && g.r2 >= d.r2 && d.r2 > d.r1; if (!cols) { COMMANDS.deleteRecords(c); return; } if (g.c1 === d.c1 && g.c2 === d.c2) { COMMANDS.deleteRecords(c); return; } if (c.guard([g])) c.run(() => c.wb.transact('Delete Table Columns', () => { for (const q of t.columns.slice(g.c1 - d.c1, g.c2 - d.c1 + 1)) T.deleteColumn(c.sheet, t.id, q.id); })); return; }
+    if (!dir) { c.openDialog('insertCells', { mode: 'delete' }); return; } if (c.guard()) c.run(() => { E.shiftCells(c.sheet, c.range, dir); }, true);
   },
   hide: (c, axis: Axis) => { if (need(c, axis === 'row' ? 'formatRows' : 'formatCols')) c.run(() => E.setHidden(c.sheet, axis, spans(c, axis), true)); },
   unhide: (c, axis: Axis) => { if (need(c, axis === 'row' ? 'formatRows' : 'formatCols')) c.run(() => E.setHidden(c.sheet, axis, spans(c, axis).map(([a, b]): [number, number] => (a === b ? [Math.max(0, a - 1), b + 1] : [a, b])), false)); },
@@ -109,6 +120,7 @@ add({
     const s = c.sheet, { r, c: k } = c.sel.active, v = c.view; if (!v) return; v.scrollIntoView(r, k);
     const b = v.box(s.mergeAt(r, k) ?? cellRange(r, k)), p = v.pointer.client(b.x, b.y + b.h), w = b.w;
     if (filterAt(s, r, k)) { c.openMenu({ type: 'filter', ...p, r, c: k }); return; }
+    const tt = s.tableAt(r, k); if (tt?.totals && r === tt.ref.r2) { const col = tt.columns[k - tt.ref.c1]; if (c.guard([cellRange(r, k)])) c.openMenu({ type: 'custom', ...p, items: TOTALS.map(([fn, label]) => ({ label, on: (col.total ?? 'none') === fn || undefined, run: () => COMMANDS.setTotal(c, { table: tt.id, col: col.id, fn }) })) }); return; }
     const f = fieldAt(s, r, k); if (!c.canEdit(r, k)) return;
     if (f && /^(singleSelect|multiSelect|user|link)$/.test(f.type ?? '')) { c.openMenu({ type: 'choices', ...p, w, r, c: k }); return; }
     if (f?.type === 'date' || f?.type === 'datetime') { c.openMenu({ type: 'date', ...p, r, c: k }); return; }
@@ -144,21 +156,30 @@ add({
     for (let i = d.r1; i <= d.r2; i++) if (c.wb && String(sh.value(i, d.c1) ?? '').toLowerCase() === String(name).toLowerCase()) { c.record = { sheet: sh, table: t.id, row: i }; c.notify(); return; }
     c.toast(`"${name}" isn't in ${t.name}.`);
   },
-  insertDate: (c) => c.startEdit({ text: today() }), insertTime: (c) => c.startEdit({ text: now() }),
+  insertDate: (c) => c.startEdit({ text: today(c.sheet) }), insertTime: (c) => c.startEdit({ text: now() }),
   /** Ctrl+' copies the formula above, Ctrl+Shift+" its value. */
-  copyAbove: (c, value: boolean) => { const { r, c: k } = c.sel.active; if (!r) return; const s = c.sheet, x = s.cell(r - 1, k); if (!c.startEdit({ text: value ? (x ? (x.v === null ? '' : String(typeof x.v === 'boolean' ? String(x.v).toUpperCase() : x.v)) : '') : x?.f ? s.wb.formulaText(s, r - 1, k)! : x?.v != null ? String(x.v) : '' })) return; },
-  fill: (c, dir: 'down' | 'right' | 'up' | 'left') => { let g = c.range; if (c.single) { if (dir === 'down' && g.r1) g = { ...g, r1: g.r1 - 1 }; else if (dir === 'right' && g.c1) g = { ...g, c1: g.c1 - 1 }; else return; } if (c.guard([g])) c.run(() => fillDir(c.sheet, E.clipToUsed(c.sheet, g), dir), true); },
+  copyAbove: (c, value: boolean) => { const { r, c: k } = c.sel.active; if (!r) return; const s = c.sheet, x = s.cell(r - 1, k); c.startEdit({ text: !value && x?.f ? s.wb.formulaText(s, r - 1, k)! : valueToEdit(x?.v ?? null, cellFormat(s, r - 1, k), s, isTextField(fieldAt(s, r, k)?.type)) }); },
+  fill: (c, dir: 'down' | 'right' | 'up' | 'left') => {
+    const area = () => { const g = c.range; return !c.single ? g : dir === 'down' && g.r1 ? { ...g, r1: g.r1 - 1 } : dir === 'right' && g.c1 ? { ...g, c1: g.c1 - 1 } : null; }, g = area();
+    if (g && c.guard([g])) c.run(() => { const q = area(); if (q) fillDir(c.sheet, E.clipToUsed(c.sheet, q), dir); }, true);
+  },
   flashFill: (c) => { const { r, c: k } = c.sel.active; if (c.guard()) c.run(() => { const n = flashFill(c.sheet, r, k); c.toast(n ? `Flash Fill filled ${n} cell${n > 1 ? 's' : ''}.` : "Flash Fill couldn't see a pattern. Type one or two examples next to your data first.", n ? 'success' : 'info'); }); },
   fillSeries: (c) => c.openDialog('fillSeries'),
   autoSum: (c, fn = 'SUM') => {
     if (!c.guard()) return; const { r, c: k } = c.sel.active;
     if (c.single) { // show the guess in the editor, as Excel does
       const s = c.sheet, num = (a: number, b: number) => a >= 0 && b >= 0 && typeof s.value(a, b) === 'number'; let a = r - 1; while (num(a, k)) a--; let b = k - 1; while (num(r, b)) b--;
-      const g = a < r - 1 ? rangeName({ r1: a + 1, c1: k, r2: r - 1, c2: k }) : b < k - 1 ? rangeName({ r1: r, c1: b + 1, r2: r, c2: k - 1 }) : '', text = `=${fn}(${g})`;
+      const g = a < r - 1 ? rangeName({ r1: a + 1, c1: k, r2: r - 1, c2: k }) : b < k - 1 ? rangeName({ r1: r, c1: b + 1, r2: r, c2: k - 1 }) : '', hid = !!g && a < r - 1 && [...s.rowInfo].some(([i, d]) => d.filtered && i > a && i < r), sub = hid ? ({ SUM: 9, AVERAGE: 1, COUNT: 2, COUNTA: 3, MAX: 4, MIN: 5 } as Record<string, number>)[fn] : 0, text = sub ? `=SUBTOTAL(${sub},${g})` : `=${fn}(${g})`; // under a filtered list only the rows shown are added up
       const t = s.tableAt(r, k); if (t?.totals && t.ref.r2 === r) { const m: Record<string, any> = { SUM: 'sum', AVERAGE: 'average', COUNT: 'countNums', MAX: 'max', MIN: 'min' }; c.run(() => T.setTotal(s, t.id, t.columns[k - t.ref.c1].id, m[fn] ?? 'sum')); return; }
       c.startEdit({ text, caret: text.length - 1, mode: 'edit' }); return;
     }
     c.run(() => { const g = E.autoSum(c.sheet, c.range, fn); if (g) c.selectRange(g); });
+  },
+  /** Quick Analysis: a column beside the selection with each row's running total or share of the total. */
+  quickTotal: (c, kind: 'running' | 'percent') => {
+    const s = c.sheet, g0 = c.data, g = guessHeader(s, g0) ? { ...g0, r1: g0.r1 + 1 } : g0, k = g.c2, to = { r1: g.r1, r2: g.r2, c1: k + 1, c2: k + 1 }, a = colName(k); if (!c.guard([to])) return;
+    let full = false; s.each(to, (x) => { if (x.v !== null || x.f) full = true; }); if (full) { c.toast('The column to the right already has data.', 'error'); return; }
+    c.run(() => s.wb.transact('Quick Analysis', () => { for (let r = g.r1; r <= g.r2; r++) E.setFormula(s, r, k + 1, kind === 'running' ? `SUM(${a}$${g.r1 + 1}:${a}${r + 1})` : `${a}${r + 1}/SUM(${a}$${g.r1 + 1}:${a}$${g.r2 + 1})`, kind === 'percent' ? '0.0%' : s.style(r, k).nf); if (g !== g0) E.setValue(s, g0.r1, k + 1, kind === 'running' ? 'Running total' : '% of total'); T.afterTableEdit(s, to); }));
   },
   insertFunction: (c, name?: string) => { if (name) c.insertFunction(name); else c.openDialog('insertFunction'); },
 
@@ -167,11 +188,21 @@ add({
     if (!need(c, 'sort')) return; const s = c.sheet, { r, c: k } = c.sel.active;
     for (const t of s.meta.tables) if (inRange(t.ref, r, k)) { if (!c.guard([T.dataRange(t)])) return; c.run(() => { if (t.filter) sortFiltered(s, { filter: { ...t.filter, ref: t.ref }, table: t, body: T.dataRange(t) }, k, desc); else sortRange(s, T.dataRange(t), [{ col: k, desc }]); }); return; }
     const f = s.meta.filter; if (f && inRange(f.ref, r, k)) { c.run(() => sortFiltered(s, { filter: f, body: { ...f.ref, r1: f.ref.r1 + 1 } }, k, desc)); return; }
-    const one = c.single, g = one ? s.currentRegion(r, k) : E.clipToUsed(s, c.range); if (!c.guard([g])) return;
-    c.run(() => { const header = guessHeader(s, g); sortRange(s, header ? { ...g, r1: g.r1 + 1 } : g, [{ col: k, desc }]); });
+    sortArea(c, (g) => { if (c.guard([g])) c.run(() => { const header = guessHeader(s, g); sortRange(s, header ? { ...g, r1: g.r1 + 1 } : g, [{ col: Math.max(g.c1, Math.min(g.c2, k)), desc }]); }); });
   },
-  sortDialog: (c) => { if (!need(c, 'sort')) return; const s = c.sheet, { r, c: k } = c.sel.active, t = s.tableAt(r, k), g = t ? T.dataRange(t) : c.single ? s.currentRegion(r, k) : E.clipToUsed(s, c.range); const header = t ? false : guessHeader(s, g); if (!t) c.selectRange(g); c.openDialog('sort', { range: g, header, table: t?.id }); },
+  sortDialog: (c) => { if (!need(c, 'sort')) return; const t = tableOf(c); if (t) COMMANDS.sortDialogFor(c, T.dataRange(t)); else sortArea(c, (g) => COMMANDS.sortDialogFor(c, g)); },
+  sortDialogFor: (c, g: Range) => { const s = c.sheet, t = tableOf(c); const header = t ? false : guessHeader(s, g); if (!t) c.selectRange(g); c.openDialog('sort', { range: g, header, table: t?.id }); },
   toggleFilter: (c) => { if (!need(c, 'filter')) return; c.run(() => { const t = tableOf(c); if (t) T.updateTable(c.sheet, t.id, { filter: t.filter ? null : { ref: t.ref, cols: {} } }); else toggleSheetFilter(c.sheet, c.range); }); },
+  /** Keep the records that match the active cell's value, fill or font color. */
+  filterByCell: (c, by: 'value' | 'bg' | 'font' = 'value') => {
+    if (!need(c, 'filter')) return; const s = c.sheet, { r, c: k } = c.sel.active;
+    c.run(() => s.wb.transact('Filter', () => {
+      const t = s.tableAt(r, k); if (t && !t.filter) T.updateTable(s, t.id, { filter: { ref: t.ref, cols: {} } });
+      if (!t && !(s.meta.filter && inRange(s.meta.filter.ref, r, k))) { if (s.value(r, k) === null) throw new E.EditError('Select a cell inside your data first.'); if (s.meta.filter) toggleSheetFilter(s, cellRange(r, k)); toggleSheetFilter(s, s.currentRegion(r, k)); }
+      const q = filterAt(s, t ? t.ref.r1 : s.meta.filter!.ref.r1, k); if (!q) return; const st = s.style(r, k);
+      setColumnFilter(s, q, k - q.filter.ref.c1, by === 'value' ? { values: [c.text(r, k)] } : { color: { kind: by, color: (by === 'bg' ? st.bg : st.color) ?? null } });
+    }));
+  },
   clearFilters: (c) => c.run(() => clearAllFilters(c.sheet)), reapplyFilters: (c) => c.run(() => reapplyFilters(c.sheet)),
   textToColumns: (c) => { if (c.range.c1 !== c.range.c2) c.toast('Select one column at a time.'); else c.openDialog('textToColumns'); },
   removeDuplicates: (c) => { const s = c.sheet, { r, c: k } = c.sel.active, t = s.tableAt(r, k), g = t ? T.dataRange(t) : c.single ? s.currentRegion(r, k) : E.clipToUsed(s, c.range); if (!t) c.selectRange(g); c.openDialog('removeDuplicates', { range: g, header: t ? false : guessHeader(s, g), table: t?.id }); },
@@ -200,7 +231,10 @@ add({
 
   // ---- insert
   insertTable: (c) => { if (tableOf(c)) { c.toast('This is already a table.'); return; } if (c.guard()) { const g = c.single ? c.sheet.currentRegion(c.sel.active.r, c.sel.active.c) : c.data; c.openDialog('createTable', { range: g, header: guessHeader(c.sheet, g, true) }); } },
-  insertChart: (c, type?: ChartType) => insertChart(c, type), insertPivot: (c) => { const t = tableOf(c), g = c.single ? c.sheet.currentRegion(c.sel.active.r, c.sel.active.c) : c.data; c.openDialog('pivot', { source: t ? t.name : absRef(c.sheet, g) }); },
+  insertChart: (c, type?: ChartType) => insertChart(c, type), addChart: (c, { spec, beside }: { spec: ChartSpec; beside?: Range }) => c.addDrawing({ id: uid(), kind: 'chart', chart: spec, anchor: spot(c, 520, 320, beside), name: name(c, 'Chart') }),
+  recommendedCharts: (c) => { if (!need(c, 'objects')) return; const g = chartRange(c); try { c.openDialog('recommendedCharts', { charts: recommendCharts(c.wb, c.sheet, g), range: g }); } catch (e) { c.toast(e instanceof Error ? e.message : 'Select the data for the chart first.', 'error'); } },
+  /** Ctrl+Q: formatting, totals, charts and tables for the selected data. */
+  quickAnalysis: (c) => { const v = c.view; if (!v || c.readOnly) return; if (c.single) c.selectRange(c.sheet.currentRegion(c.sel.active.r, c.sel.active.c), c.sel.active); if (c.single) { c.toast('Select the data to analyze first.'); return; } const g = c.data, b = v.box({ r1: g.r1, c1: g.c1, r2: g.r2, c2: g.c2 }); c.openMenu({ type: 'quick', ...v.pointer.client(Math.min(b.x + b.w, v.width - 40), Math.min(b.y + b.h, v.height - 40)) }); }, insertPivot: (c) => { const t = tableOf(c), g = c.single ? c.sheet.currentRegion(c.sel.active.r, c.sel.active.c) : c.data; c.openDialog('pivot', { source: t ? t.name : absRef(c.sheet, g) }); },
   insertSparkline: (c, type = 'line') => c.openDialog('sparkline', { kind: type, data: c.single ? '' : rangeName(c.data) }),
   insertLink: (c) => { if (c.guard([cellRange(c.sel.active.r, c.sel.active.c)])) c.openDialog('link'); },
   comment: (c) => { if (!c.readOnly) c.openPanel('comments', { focus: { ...c.sel.active } }); }, comments: (c) => c.togglePanel('comments'),
@@ -224,7 +258,7 @@ add({
   addRecord: (c, { table, values, row, open }: { table?: string; values?: any; row?: number; open?: boolean } = {}) => {
     const t = tableOf(c, table); if (!t || c.readOnly || !need(c, 'insertRows')) return; let r = -1; c.run(() => { r = T.addRecord(c.sheet, t.id, values ?? {}, row); c.lastRecord = r; if (!viewOf(c)) c.selectCell(r, t.ref.c1); }); if (open && r >= 0) { c.record = { sheet: c.sheet, table: t.id, row: r }; c.notify(); }
   },
-  deleteRecords: (c, { table, rows }: { table?: string; rows?: number[] } = {}) => { const t = tableOf(c, table); if (!t || !c.guard([t.ref]) || !need(c, 'deleteRows')) return; const d = T.dataRange(t), rs = rows ?? c.sel.ranges.flatMap((g) => { const o: number[] = []; for (let r = Math.max(g.r1, d.r1); r <= Math.min(g.r2, d.r2); r++) o.push(r); return o; }); if (rs.length) c.run(() => { T.deleteRecords(c.sheet, t.id, [...new Set(rs)]); c.record = null; }); },
+  deleteRecords: (c, { table, rows }: { table?: string; rows?: number[] } = {}) => { const t = tableOf(c, table); if (!t || !c.guard([t.ref]) || !need(c, 'deleteRows')) return; const d = T.dataRange(t), rs = rows ?? c.sel.ranges.flatMap((g) => { const o: number[] = []; for (let r = Math.max(g.r1, d.r1); r <= Math.min(g.r2, d.r2); r++) if (!c.sheet.rowInfo.get(r)?.filtered) o.push(r); return o; }); if (rs.length) c.run(() => { T.deleteRecords(c.sheet, t.id, [...new Set(rs)]); c.record = null; }); },
   duplicateRecord: (c, { table, row }: { table: string; row: number }) => { const t = tableOf(c, table); if (!t || c.readOnly) return; c.run(() => c.wb.transact('Duplicate Record', () => { const s = c.sheet; const n = T.addRecord(s, t.id, {}, row + 1); t.columns.forEach((k, i) => { if (isReadOnlyField(k.type) || k.formula) return; const x = s.cell(row, t.ref.c1 + i); if (x && !x.f) c.wb.putCell(s, n, t.ref.c1 + i, { v: x.v, s: x.s, x: x.x && { ...x.x, thread: undefined } }); }); c.lastRecord = n; })); },
   addField: (c, o: { table?: string; at?: number; x?: number; y?: number } = {}) => { const t = tableOf(c, o.table); if (t && !c.readOnly) c.openDialog('field', { table: t.id, at: o.at }); },
   editField: (c, o: { table?: string; col?: string } = {}) => { const t = tableOf(c, o.table); if (t && !c.readOnly) c.openDialog('field', { table: t.id, col: o.col ?? t.columns[c.sel.active.c - t.ref.c1]?.id }); },
@@ -260,7 +294,17 @@ add({
   hideSheet: (c, id: number) => { if (!structure(c)) return; if (c.wb.sheets.filter((s) => !s.meta.hidden).length < 2) { c.toast('A workbook must contain at least one visible sheet.', 'error'); return; } c.run(() => c.wb.setMeta(c.wb.sheetById(id)!, 'hidden', true)); }, unhideSheet: (c, id?: number) => { if (id === undefined) c.openDialog('unhideSheet'); else c.run(() => { const s = c.wb.sheetById(id)!; c.wb.setMeta(s, 'hidden', undefined); c.activate(s); }); },
 
   // ---- view
-  freeze: (c, how: 'panes' | 'row' | 'col' | 'none') => { const { r, c: k } = c.sel.active; c.run(() => { E.setFreeze(c.sheet, how === 'panes' ? r : how === 'row' ? 1 : 0, how === 'panes' ? k : how === 'col' ? 1 : 0); c.view?.scrollTo(0, 0); }); },
+  freeze: (c, how: 'panes' | 'row' | 'col' | 'none' | { r: number; c: number }) => {
+    const s = c.sheet, v = c.view, a = c.sel.active, to = typeof how === 'object' ? how : { r: how === 'panes' ? a.r : how === 'row' ? 1 : 0, c: how === 'panes' ? a.c : how === 'col' ? 1 : 0 };
+    if (v && v.height > 120) {
+      const rows = s.rowGeom.offset(to.r) * v.zoom > v.height - 70, cols = s.colGeom.offset(to.c) * v.zoom > v.width - 100;
+      if (rows || cols) { c.toast(rows ? `Rows 1 to ${to.r} don't fit in the window, so they can't stay in view. Select a cell nearer the top.` : `Columns A to ${colName(to.c - 1)} don't fit in the window, so they can't stay in view. Select a cell nearer the left edge.`, 'error', { label: rows ? 'Freeze top row' : 'Freeze first column', run: () => COMMANDS.freeze(c, rows ? 'row' : 'col') }); return; }
+    }
+    c.run(() => {
+      const x = v ? v.scrollX + v.frozenW / v.zoom : 0, y = v ? v.scrollY + v.frozenH / v.zoom : 0; E.setFreeze(s, to.r, to.c);
+      v?.scrollTo(x - s.colGeom.offset(to.c), y - s.rowGeom.offset(to.r)); // what is on screen stays where it is
+    });
+  },
   gridlines: (c) => c.run(() => c.wb.setMeta(c.sheet, 'gridlines', !c.sheet.meta.gridlines)), headings: (c) => c.run(() => c.wb.setMeta(c.sheet, 'headings', !c.sheet.meta.headings)), showZeros: (c) => c.run(() => c.wb.setMeta(c.sheet, 'showZeros', c.sheet.meta.showZeros === false ? undefined : false)),
   zoom: (c, z: number) => c.view?.setZoom(z), zoomToSelection: (c) => { const v = c.view; if (!v) return; const g = c.data, w = c.sheet.colGeom.offset(g.c2 + 1) - c.sheet.colGeom.offset(g.c1), h = c.sheet.rowGeom.offset(g.r2 + 1) - c.sheet.rowGeom.offset(g.r1); v.setZoom(Math.min((v.width - v.x0 - 20) / w, (v.height - v.y0 - 20) / h)); v.scrollTo(c.sheet.colGeom.offset(g.c1) - v.frozenW / v.zoom, c.sheet.rowGeom.offset(g.r1) - v.frozenH / v.zoom); },
   protect: (c) => c.openDialog('protect'), protectWorkbook: (c) => c.openDialog('protectWorkbook'), formatCells: (c, tab) => { if (need(c, 'formatCells')) c.openDialog('formatCells', { tab: tab ?? 'number' }); }, conditional: (c, rule) => { if (need(c, 'formatCells')) c.openDialog('cfRule', { rule }); }, manageRules: (c) => c.openDialog('cfManager'),
@@ -272,8 +316,11 @@ const T_over = (s: Sheet, g: Range) => s.meta.tables.some((t) => intersects(t.re
 function structure(c: Controller) { if (c.readOnly) { c.toast('This spreadsheet is read-only.'); return false; } if (c.wb.meta.protected) { c.toast('The workbook structure is protected.', 'error'); return false; } return true; }
 function clampSel(c: Controller) { const g = c.range; c.selectRange({ r1: Math.min(g.r1, MAX_ROWS - 1), c1: Math.min(g.c1, MAX_COLS - 1), r2: Math.min(g.r2, MAX_ROWS - 1), c2: Math.min(g.c2, MAX_COLS - 1) }, c.sel.active); }
 const p2 = (n: number) => String(n).padStart(2, '0');
-const today = () => { const d = new Date(); return `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()}`; }, now = () => { const d = new Date(), h = d.getHours() % 12 || 12; return `${h}:${p2(d.getMinutes())} ${d.getHours() < 12 ? 'AM' : 'PM'}`; };
-void dateToSerial; void splitMulti; void sameRange; void colName;
+/** Today as it is typed in this workbook's locale. */
+export const today = (s: Sheet) => { return valueToEdit(Math.floor(dateToSerial(new Date())), 'm/d/yyyy', s); };
+const now = () => { const d = new Date(), h = d.getHours() % 12 || 12; return `${h}:${p2(d.getMinutes())} ${d.getHours() < 12 ? 'AM' : 'PM'}`; };
+void splitMulti; void sameRange;
+const TOTALS = [['none', 'None'], ['sum', 'Sum'], ['average', 'Average'], ['countNums', 'Count numbers'], ['count', 'Count'], ['max', 'Max'], ['min', 'Min'], ['stdDev', 'StdDev'], ['var', 'Var']] as const;
 /** Header guess: the first row is text and differs in kind or style from the rows below. */
 export function guessHeader(s: Sheet, g: Range, dflt = false): boolean {
   if (g.r1 === g.r2) return false; let text = 0, n = 0, diff = false;
@@ -283,11 +330,32 @@ export function guessHeader(s: Sheet, g: Range, dflt = false): boolean {
 function distinctFirst(s: Sheet, g: Range) { // all-text data: treat as a header when no header text repeats below
   for (let c = g.c1; c <= g.c2; c++) { const h = s.value(g.r1, c); for (let r = g.r1 + 1; r <= Math.min(g.r2, g.r1 + 200); r++) if (s.value(r, c) === h && h !== null) return false; } return g.c2 > g.c1 && g.r2 - g.r1 > 2;
 }
-function insertCopied(c: Controller, axis: Axis): boolean {
-  const k = c.clip; if (!k || !k.ranges.every((g) => (axis === 'row' ? E.isFullRows(g) : E.isFullCols(g)))) return false; if (!need(c, axis === 'row' ? 'insertRows' : 'insertCols')) return true;
-  const g = c.range, n = axis === 'row' ? k.rows.length : k.cols.length, p = axis === 'row' ? g.r1 : g.c1;
-  c.run(() => c.wb.transact('Insert Copied Cells', () => { E.insertAxis(c.sheet, axis, p, n); if (k.cut) { const src = k.ranges[0], sh = k.sheet === c.sheet && (axis === 'row' ? src.r1 >= p : src.c1 >= p) ? n : 0, q = axis === 'row' ? { ...src, r1: src.r1 + sh, r2: src.r2 + sh, c2: Math.max(0, k.sheet.colCount - 1) } : { ...src, c1: src.c1 + sh, c2: src.c2 + sh, r2: Math.max(0, k.sheet.rowCount - 1) }; E.moveRange(k.sheet, q, c.sheet, axis === 'row' ? p : 0, axis === 'row' ? 0 : p); E.deleteAxis(k.sheet, axis, [axis === 'row' ? [q.r1, q.r2] : [q.c1, q.c2]]); c.clip = null; } else pasteClip(c.sheet, axis === 'row' ? cellRange(p, 0) : cellRange(0, p), k); }));
-  return true;
+/** Make room at a cell and put copied or cut cells there; a cut closes the gap it leaves. */
+export function insertClip(c: Controller, k: Clip, p: Pos, dir: 'down' | 'right') {
+  const s = c.sheet, src = k.ranges[0], vert = k.full ? k.full === 'row' : dir === 'down', axis: Axis = vert ? 'row' : 'col', n = vert ? k.rows.length : k.cols.length, at = vert ? p.r : p.c;
+  const a = vert ? src.r1 : src.c1, b = vert ? src.r2 : src.c2, same = k.sheet === s, move = (g: Range, d: number): Range => (vert ? { ...g, r1: g.r1 + d, r2: g.r2 + d } : { ...g, c1: g.c1 + d, c2: g.c2 + d });
+  const hole: Range = k.full ? (vert ? { r1: at, r2: at + n - 1, c1: 0, c2: MAX_COLS - 1 } : { c1: at, c2: at + n - 1, r1: 0, r2: MAX_ROWS - 1 }) : { r1: p.r, c1: p.c, r2: p.r + k.rows.length - 1, c2: p.c + k.cols.length - 1 };
+  const lane = !!k.full || (vert ? src.c1 === hole.c1 && src.c2 === hole.c2 : src.r1 === hole.r1 && src.r2 === hole.r2), cross = vert ? src.c1 <= hole.c2 && src.c2 >= hole.c1 : src.r1 <= hole.r2 && src.r2 >= hole.r1;
+  if (k.cut && same && lane && at >= a && at <= b + 1) return; // already there
+  if (k.cut && same && !lane && cross && b >= at) throw new E.EditError("The cells can't be inserted here because they would move while making room.");
+  c.wb.transact(k.cut ? 'Insert Cut Cells' : 'Insert Copied Cells', () => {
+    if (k.full) E.insertAxis(s, axis, at, n); else E.shiftCells(s, hole, dir);
+    let to = hole;
+    if (!k.cut) pasteClip(s, cellRange(k.full === 'col' ? 0 : hole.r1, k.full === 'row' ? 0 : hole.c1), k);
+    else {
+      const moved = same && lane && a >= at ? move(src, n) : src, g = k.full === 'row' ? { ...moved, c1: 0, c2: Math.max(0, k.sheet.colCount - 1) } : k.full ? { ...moved, r1: 0, r2: Math.max(0, k.sheet.rowCount - 1) } : moved;
+      E.moveRange(k.sheet, g, s, k.full === 'col' ? 0 : hole.r1, k.full === 'row' ? 0 : hole.c1); if (k.full) { putLines(s, k, at, n, true); E.deleteAxis(k.sheet, axis, [vert ? [moved.r1, moved.r2] : [moved.c1, moved.c2]]); } else E.shiftCells(k.sheet, moved, vert ? 'up' : 'left');
+      if (same && lane && a < at) to = move(hole, -n);
+    }
+    c.selectRange(to);
+  });
+}
+/** The cells to sort. A selection inside a wider list asks whether the rest of each row should move along. */
+function sortArea(c: Controller, go: (g: Range) => void) {
+  const s = c.sheet, { r, c: k } = c.sel.active; if (c.single) { go(s.currentRegion(r, k)); return; }
+  const g = E.clipToUsed(s, c.range); let at: Pos | null = s.value(r, k) !== null ? { r, c: k } : null; if (!at) s.each(g, (x, i, j) => { if (!at && x.v !== null) at = { r: i, c: j }; });
+  const q = at ? s.currentRegion((at as Pos).r, (at as Pos).c) : g; if (q.c1 >= g.c1 && q.c2 <= g.c2) { go(E.isFullCols(c.range) && at ? q : g); return; }
+  c.openDialog('sortWarning', { go: (wide: boolean) => { if (wide) c.selectRange(q, { r: Math.max(q.r1, Math.min(q.r2, r)), c: k }); go(wide ? q : g); } });
 }
 
 // ---- drawings -----------------------------------------------------------------------------------------------------
@@ -301,8 +369,9 @@ export function spot(c: Controller, w: number, h: number, beside?: Range) {
   return anchorAt(s, x, y, w, h);
 }
 export function anchorAt(s: Sheet, x: number, y: number, w: number, h: number) { const c = s.colGeom.indexAt(Math.max(0, x)), r = s.rowGeom.indexAt(Math.max(0, y)); return { r, c, dx: Math.max(0, x) - s.colGeom.offset(c), dy: Math.max(0, y) - s.rowGeom.offset(r), w, h }; }
+const chartRange = (c: Controller): Range => { const { r, c: k } = c.sel.active; return c.single ? c.sheet.tableAt(r, k)?.ref ?? c.sheet.currentRegion(r, k) : c.data; };
 function insertChart(c: Controller, type?: ChartType) {
-  if (!need(c, 'objects')) return; const s = c.sheet, { r, c: k } = c.sel.active, t = s.tableAt(r, k), g = c.single ? (t ? t.ref : s.currentRegion(r, k)) : c.data;
+  if (!need(c, 'objects')) return; const s = c.sheet, g = chartRange(c);
   let spec: ChartSpec; try { spec = recommendChart(c.wb, s, g, type ? { type } : {}); } catch (e) { c.toast(e instanceof Error ? e.message : 'Select the data for the chart first.', 'error'); return; }
   c.addDrawing({ id: uid(), kind: 'chart', chart: spec, anchor: spot(c, 520, 320, g), name: name(c, 'Chart') });
 }
@@ -311,7 +380,8 @@ async function placeImage(c: Controller, f: File, p: Pos) {
 }
 let drawClip: Drawing | null = null;
 export function copyDrawing(c: Controller, quiet = false) { const d = c.sheet.meta.drawings.find((x) => x.id === c.drawing); if (d) { drawClip = d; c.clip = null; if (!quiet) void navigator.clipboard?.writeText('').catch(() => {}); c.notify(); } }
-export function pasteDrawing(c: Controller): boolean { const d = drawClip; if (!d || !need(c, 'objects')) return false; const { anchor: a } = d; c.addDrawing({ ...d, id: uid(), anchor: { ...a, dx: a.dx + 16, dy: a.dy + 16 } }); drawClip = { ...d, anchor: { ...a, dx: a.dx + 16, dy: a.dy + 16 } }; return true; }
+/** Lands at the selected cell, or beside the original while that is still selected. */
+export function pasteDrawing(c: Controller): boolean { const d = drawClip; if (!d || !need(c, 'objects')) return false; const a = d.anchor, anchor = c.drawing ? { ...a, dx: a.dx + 16, dy: a.dy + 16 } : { ...a, r: c.sel.active.r, c: c.sel.active.c, dx: 0, dy: 0 }; c.addDrawing({ ...d, id: uid(), anchor }); drawClip = { ...d, anchor }; return true; }
 export const clearDrawClip = () => { drawClip = null; };
 export const hasDrawClip = () => !!drawClip;
 /** Double-clicking a pivot value lists the records behind it on a new sheet. */

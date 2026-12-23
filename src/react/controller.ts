@@ -1,7 +1,7 @@
 import type { SheetCsvOptions } from '../core/io/csv.js';
 import { cellRange, colName, contains, inRange, intersects, MAX_COLS, MAX_ROWS, normRange, parseRange, quoteSheet, rangeName, sameRange, shiftRange, type Axis, type Range } from '../core/address.js';
 import type { Collab } from '../core/collab.js';
-import { clipFromHtml, clipToHtml, clipToText, copy as copyClip, parseTsv, paste as pasteClip, pasteText, type Clip, type PasteOptions } from '../core/clipboard.js';
+import { clipFromHtml, clipToHtml, clipToText, copy as copyClip, parseTsv, paste as pasteClip, pasteArea, pasteText, type Clip, type PasteOptions } from '../core/clipboard.js';
 import { CfEngine } from '../core/cf.js';
 import { cellFormat, displayText, editText, fieldAt } from '../core/display.js';
 import * as E from '../core/edit.js';
@@ -26,6 +26,8 @@ export interface EditState {
   mode: 'enter' | 'edit'; where: 'cell' | 'bar'; original: string;
   /** Text range of the reference being pointed at with mouse or arrows. */
   point?: { from: number; to: number; sheet: Sheet; anchor: Pos; focus: Pos };
+  /** Entry that AutoComplete filled in, spelled as in the column. */
+  auto?: string;
 }
 export type DialogState = { type: string; [k: string]: any };
 export type PanelState = { type: string; [k: string]: any } | null;
@@ -47,6 +49,8 @@ export interface ControllerOptions {
   printTitle?: string; csv?: SheetCsvOptions;
 }
 const REF_BEFORE = /(^=|[-+*/^&=<>,;(:{@\s!])$/;
+const REF = "(?:(?:'(?:[^']|'')+'|[\\w.]+)!)?\\$?[A-Za-z]{1,3}\\$?\\d{1,7}(?::\\$?[A-Za-z]{1,3}\\$?\\d{1,7})?";
+const A_REF = new RegExp(`^(?:${REF}|\\$?[A-Za-z]{1,3}:\\$?[A-Za-z]{1,3}|\\$?\\d{1,7}:\\$?\\d{1,7}|\\w+\\[[^\\]]*\\])$`), REF_END = new RegExp(`${REF}$`);
 
 /** All interactive state of one spreadsheet instance: selection, editing, clipboard, dialogs. UI components subscribe to it. */
 const GRIDS = new WeakMap<Workbook, Controller[]>();
@@ -63,7 +67,7 @@ export class Controller {
   /** Whether the grid has keyboard focus. */
   focused = false;
   painter: { clip: Clip; sticky: boolean } | null = null;
-  lastPaste: { range: Range; sheet: Sheet; clip: Clip | null } | null = null;
+  lastPaste: { range: Range; target: Range; sheet: Sheet; clip: Clip | null } | null = null;
   lastFill: { src: Range; dst: Range; sheet: Sheet } | null = null;
   /** Arrow tracing overlay. */
   traces: { from: { sheet: Sheet; g: Range }; to: { sheet: Sheet; g: Range } }[] = [];
@@ -96,6 +100,10 @@ export class Controller {
   private listeners = new Set<() => void>();
   private off: () => void;
   private tabStart: number | null = null;
+  /** Where the cursor would be without merged cells: moving through one returns to the same column or row. */ private lane: Pos | null = null;
+  /** Id of a cut that was pasted; its text on the system clipboard is used up. */ private spent = '';
+  /** The copied range still has its marching outline: no cell was changed since. */ private clipLive = false;
+  get ants(): Clip | null { return this.clipLive ? this.clip : null; }
 
   constructor(readonly wb: Workbook, public options: ControllerOptions = {}) {
     this.sheet = wb.sheets.find((s) => !s.meta.hidden) ?? wb.sheets[0];
@@ -103,6 +111,10 @@ export class Controller {
     const l = GRIDS.get(wb) ?? []; GRIDS.set(wb, l); l.push(this); this.lead();
     this.off = wb.on('change', (e) => {
       if (e.source === 'remote') for (const o of e.ops) if (o.t === 'splice' && o.sheet === this.sheet.id) this.follow(o.axis, o.at, o.n);
+      if (this.clip && !this.pasting && (e.source === 'user' || e.source === 'remote')) {
+        if (e.ops.some((o) => o.t === 'splice' || o.t === 'delSheet')) this.clip = null; // positions changed
+        else if (e.source === 'user' && this.clipLive && e.ops.some((o) => o.t === 'cells' && !o.auto && o.ch.some(([, , x, y]) => (x?.v ?? null) !== (y?.v ?? null) || x?.f !== y?.f))) { this.clipLive = false; if (this.clip.cut) this.clip = null; }
+      }
       if (!wb.sheets.includes(this.sheet) || (this.sheet.meta.hidden && wb.sheets.some((s) => !s.meta.hidden))) { this.sheet = wb.sheets.find((s) => !s.meta.hidden) ?? wb.sheets[0]; this.edit = null; this.sel = this.home(); this.scrolls.clear(); }
       if (this.drawing && !this.sheet.meta.drawings.some((d) => d.id === this.drawing)) this.drawing = null;
       this.notify();
@@ -140,7 +152,7 @@ export class Controller {
   }
   /** Run a mutation, turning engine errors into messages. */
   run(fn: () => void, repeatable = false): boolean {
-    this.lead(); try { const a = performance.now(); fn(); this.recalcMs = performance.now() - a; if (repeatable) this.lastCommand = fn; this.notify(); return true; }
+    this.lead(); const was = this.wb.version; try { const a = performance.now(); fn(); this.recalcMs = performance.now() - a; if (repeatable) this.lastCommand = fn; else if (this.wb.version !== was) this.lastCommand = null; this.notify(); return true; }
     catch (e) {
       if (e instanceof E.EditError || e instanceof FormulaSyntaxError || (e instanceof Error && !(e instanceof TypeError) && !(e instanceof ReferenceError))) { this.options.onError?.(e.message); this.toast(e.message, 'error'); return false; }
       throw e;
@@ -188,7 +200,7 @@ export class Controller {
   get single(): boolean { const g = this.range, m = this.sheet.mergeAt(this.sel.active.r, this.sel.active.c); return this.sel.ranges.length === 1 && ((g.r1 === g.r2 && g.c1 === g.c2) || (!!m && sameRange(m, g))); }
   isSelected(r: number, c: number) { return this.sel.ranges.some((g) => inRange(g, r, c)); }
   private setSel(sel: Selection, scroll: Pos | null | 'keep' = 'keep') {
-    this.sel = sel; this.drawing = null; this.lastPaste = null; this.lastFill = null;
+    this.sel = sel; this.lane = null; this.drawing = null; this.lastPaste = null; this.lastFill = null;
     if (scroll && scroll !== 'keep') this.reveal(scroll);
     if (this.painter && !this.view?.dragging) this.applyPainter();
     this.notify();
@@ -245,9 +257,10 @@ export class Controller {
       // shrinking past the anchor's merge keeps working because expandToMerges re-normalises
       this.extendTo(n.r, n.c); return;
     }
-    const n = this.step(this.sel.active, dr, dc);
-    this.selectCell(n.r, n.c);
+    const n = this.step(this.here, dr, dc);
+    this.selectCell(n.r, n.c); this.lane = n;
   }
+  private get here(): Pos { const a = this.sel.active, l = this.lane, m = l && this.sheet.mergeAt(l.r, l.c); return l && m && m.r1 === a.r && m.c1 === a.c ? l : a; }
   /** Ctrl+arrow target: edge of the data region, skipping hidden rows/columns. */
   edge(p: Pos, dr: number, dc: number): Pos {
     const s = this.sheet, full = (r: number, c: number) => { const v = s.value(r, c); return v !== null || !!s.cell(r, c)?.f; };
@@ -273,7 +286,7 @@ export class Controller {
   advance(dr: number, dc: number) {
     const g = this.range, multi = !this.single;
     if (multi) {
-      const areas = this.sel.ranges.map((x) => E.clipToUsed(this.sheet, x)), s = this.sheet;
+      const areas = this.sel.ranges, s = this.sheet;
       let ai = areas.findIndex((x) => inRange(x, this.sel.active.r, this.sel.active.c));
       let { r, c } = this.sel.active;
       const total = areas.reduce((n, x) => n + (x.r2 - x.r1 + 1) * (x.c2 - x.c1 + 1), 0);
@@ -299,8 +312,8 @@ export class Controller {
       const n = p ?? this.step(this.sel.active, 0, dc);
       this.selectCell(n.r, n.c); this.tabStart = start; return;
     }
-    const n = this.step({ r: this.sel.active.r, c: this.sel.active.c }, dr, 0);
-    this.selectCell(n.r, this.tabStart !== null && dr > 0 ? start : n.c);
+    const n = this.step(this.here, dr, 0), to = this.tabStart !== null && dr > 0 ? start : n.c;
+    this.selectCell(n.r, to); this.lane = { r: n.r, c: to };
   }
   private nextUnlocked(d: number): Pos | null {
     const s = this.sheet, u = s.usedRange(true); if (!u) return null;
@@ -340,17 +353,18 @@ export class Controller {
     if (opts.where !== 'bar') this.input?.focus({ preventScroll: true });
     return true;
   }
-  updateEdit(text: string, caret: number, selEnd = caret) {
+  updateEdit(text: string, caret: number, selEnd = caret, auto?: string) {
     if (!this.edit) return;
-    this.edit = { ...this.edit, text, caret, selEnd, point: undefined }; this.notify();
+    this.edit = { ...this.edit, text, caret, selEnd, point: undefined, auto }; this.notify();
   }
   cancelEdit() { if (!this.edit) return; const s = this.edit.sheet; this.edit = null; if (s !== this.sheet) this.activateQuiet(s); this.notify(); this.focus(); }
   private activateQuiet(s: Sheet) { this.saveScroll(); this.sheet = s; this.loadScroll(); }
   /** Commit the edit. Returns false (and stays editing) when the entry is rejected. */
   commit(how: 'normal' | 'fill' | 'array' = 'normal', force = false): boolean {
-    const e = this.edit;
+    let e = this.edit;
     if (!e) return true;
-    const { sheet: s, r, c } = e;
+    if (e.auto && e.text.toLowerCase() === e.auto.toLowerCase()) e = { ...e, text: e.auto }; // a completed entry is spelled like the one it repeats
+    const { sheet: s, r, c, text } = e;
     if (e.text === e.original && how === 'normal') { this.edit = null; if (s !== this.sheet) this.activateQuiet(s); this.notify(); return true; }
     if (!force && e.text !== '') {
       const v = this.validateEntry(s, r, c, e.text);
@@ -371,7 +385,8 @@ export class Controller {
     if (!ok) return false;
     this.edit = null;
     if (s !== this.sheet) this.activateQuiet(s);
-    this.view?.autoRowHeight(s, r, r);
+    this.lastCommand = () => E.fillInput(this.sheet, this.sel.ranges, { r, c }, text);
+    this.view?.autoRowHeight(s, r, r); this.view?.widenFor(s, r, c);
     const v = s.value(r, c);
     if (isError(v) && v.code === '#CIRC!' && s.cell(r, c)?.f) this.toast('There is a circular reference: a formula refers to its own cell directly or indirectly.', 'error');
     this.notify(); this.focus();
@@ -386,11 +401,14 @@ export class Controller {
     return rule && rule.showError !== false ? rule : null;
   }
   /** True when clicking a cell should insert its reference into the formula being edited. */
-  canPoint(): boolean {
-    const e = this.edit;
-    if (!e || e.text[0] !== '=') return false;
-    if (e.point) return true;
-    return e.caret === e.selEnd && REF_BEFORE.test(e.text.slice(0, e.caret)) && !inString(e.text.slice(0, e.caret));
+  canPoint(click = false): boolean { return !!this.edit?.point || !!this.refSpot(click); }
+  /** The part of a formula a clicked reference goes to: the caret after an operator, a selected reference, or (by mouse) the reference just typed. */
+  private refSpot(click: boolean): { from: number; to: number } | null {
+    const e = this.edit; if (!e || e.text[0] !== '=') return null;
+    let from = Math.min(e.caret, e.selEnd); const to = Math.max(e.caret, e.selEnd), sel = e.text.slice(from, to);
+    if (sel && !A_REF.test(sel)) return null;
+    if (!sel && click && e.mode === 'enter') { const m = REF_END.exec(e.text.slice(0, to)); if (m) from = to - m[0].length; }
+    const pre = e.text.slice(0, from); return REF_BEFORE.test(pre) && !inString(pre) ? { from, to } : null;
   }
   /** Insert or update the pointed-at reference. */
   pointAt(anchor: Pos, focus: Pos, append = false) {
@@ -398,7 +416,8 @@ export class Controller {
     const s = this.sheet;
     const g = E.expandToMerges(s, normRange(Math.max(0, anchor.r), Math.max(0, anchor.c), focus.r < 0 ? 0 : focus.r, focus.c < 0 ? 0 : focus.c));
     const full: Range = anchor.r < 0 || focus.r < 0 ? { ...g, r1: 0, r2: MAX_ROWS - 1 } : anchor.c < 0 || focus.c < 0 ? { ...g, c1: 0, c2: MAX_COLS - 1 } : g;
-    let from = e.point?.from ?? e.caret, to = e.point?.to ?? e.caret, text = e.text;
+    const at = e.point ?? this.refSpot(true) ?? { from: e.caret, to: e.caret };
+    let { from, to } = at, text = e.text;
     if (append && e.point) { text = text.slice(0, to) + ',' + text.slice(to); from = to = to + 1; }
     const ref = (s === e.sheet ? '' : quoteSheet(s.name) + '!') + this.refName(s, full, e);
     text = text.slice(0, from) + ref + text.slice(to);
@@ -462,7 +481,7 @@ export class Controller {
     if (cut && !this.guard()) return null;
     let c: Clip | null = null;
     this.run(() => { c = copyClip(this.sheet, this.sel.ranges, cut); });
-    if (c) { this.clip = c; this.notify(); }
+    if (c) { this.clip = c; this.clipLive = true; this.spent = ''; this.notify(); }
     return c;
   }
   writeClipboard(c: Clip, dt?: DataTransfer | null) {
@@ -472,25 +491,29 @@ export class Controller {
       void navigator.clipboard?.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) })]).catch(() => navigator.clipboard.writeText(text).catch(() => {}));
     } catch { void navigator.clipboard?.writeText(text).catch(() => {}); }
   }
+  private pasting = false;
   /** Paste from the internal clip. */
-  paste(opts: PasteOptions = {}, clip = this.clip, target = this.range) {
+  paste(opts: PasteOptions = {}, clip = this.clip, target?: Range) {
     if (!clip) { this.toast('Copy something first.'); return; }
-    const H = clip.rows.length, W = clip.cols.length, area = { r1: target.r1, c1: target.c1, r2: Math.max(target.r2, target.r1 + (opts.transpose ? W : H) - 1), c2: Math.max(target.c2, target.c1 + (opts.transpose ? H : W) - 1) };
-    if (!this.guard([E.isFullCols(target) || E.isFullRows(target) ? target : area])) return;
-    this.run(() => {
-      const res = pasteClip(this.sheet, target, clip, opts);
+    const many = !target && !clip.cut && this.sel.ranges.length > 1 ? this.sel : null, to = target ?? this.range;
+    try { if (!this.guard((many?.ranges ?? [to]).map((g) => pasteArea(this.sheet, g, clip, opts)))) return; } catch { /* reported by the paste itself */ }
+    this.pasting = true;
+    try { this.run(() => {
+      if (many) { this.wb.transact('Paste', () => { for (const g of many.ranges) pasteClip(this.sheet, g, clip, opts); }); return; }
+      const res = pasteClip(this.sheet, to, clip, opts);
       const cut = clip.cut;
-      if (cut) this.clip = null;
+      if (cut) { this.clip = null; this.spent = clip.id; }
       this.selectRange(res.range, { r: res.range.r1, c: res.range.c1 });
       this.view?.autoRowHeight(this.sheet, res.range.r1, res.range.r2);
-      if (!cut) this.lastPaste = { range: res.range, sheet: this.sheet, clip };
-    });
+      if (!cut) this.lastPaste = { range: res.range, target: to, sheet: this.sheet, clip };
+    }); } finally { this.pasting = false; }
   }
   /** Paste from a clipboard event or the async clipboard API. */
   pasteData(d: { text: string; html: string; files: File[] }, valuesOnly = false) {
     if (d.html) {
       const c = clipFromHtml(d.html, this.wb, this.sheet);
       if (c) {
+        if (c.id === this.spent) return;
         if (this.clip && c.id === this.clip.id) { this.paste(valuesOnly ? { mode: 'values' } : {}); return; }
         if ('cells' in c) { this.paste(valuesOnly ? { mode: 'values' } : {}, c); return; }
       }
@@ -505,7 +528,7 @@ export class Controller {
     if (!d.text) return;
     const rows = parseTsv(d.text), W = Math.max(...rows.map((r) => r.length));
     if (!this.guard([{ r1: target.r1, c1: target.c1, r2: Math.max(target.r1 + rows.length - 1, Math.min(target.r2, target.r1 + 1e5)), c2: Math.max(target.c1 + W - 1, Math.min(target.c2, target.c1 + 1e3)) }])) return;
-    this.run(() => { const res = pasteText(this.sheet, target, rows); this.selectRange(res.range, { r: res.range.r1, c: res.range.c1 }); this.view?.autoRowHeight(this.sheet, res.range.r1, res.range.r2); this.lastPaste = { range: res.range, sheet: this.sheet, clip: null }; });
+    this.run(() => { const res = pasteText(this.sheet, target, rows); this.selectRange(res.range, { r: res.range.r1, c: res.range.c1 }); this.view?.autoRowHeight(this.sheet, res.range.r1, res.range.r2); this.lastPaste = { range: res.range, target, sheet: this.sheet, clip: null }; });
   }
   private pasteHtmlClip(c: Clip, target: Range) {
     if (!this.guard([{ r1: target.r1, c1: target.c1, r2: target.r1 + c.rows.length - 1, c2: target.c1 + c.cols.length - 1 }])) return;

@@ -110,9 +110,33 @@ export function renameColumn(s: Sheet, id: string, colId: string, name: string) 
 }
 const targetOf = (t: Table, c: TableColumn) => t.columns.find((x) => x.name === c.options?.linkColumn)?.options?.table;
 
+/** A block written right below or beside a table joins it. Call before writing; run the result afterwards. */
+export function joinTables(s: Sheet, g: Range): () => void {
+  const empty = (q: Range) => { let ok = true; s.each(q, (x) => { if (x.v !== null || x.f) ok = false; }); return ok; }, free = (t: Table, q: Range) => empty(q) && !s.meta.tables.some((o) => o !== t && intersects(o.ref, q)) && !s.meta.merges.some((m) => intersects(m, q));
+  const jobs: (() => void)[] = [], f = s.meta.filter;
+  if (f && g.r1 === f.ref.r2 + 1 && g.c1 >= f.ref.c1 && g.c2 <= f.ref.c2 && empty({ ...f.ref, r1: g.r1, r2: g.r2 })) jobs.push(() => growFilter(s, g));
+  for (const { id } of s.meta.tables) {
+    const t = getTable(s, id)!, ref = t.ref, below = { ...ref, r1: g.r1, r2: g.r2 }, side = { ...ref, c1: g.c1, c2: g.c2 };
+    if (!t.totals && g.r1 === ref.r2 + 1 && g.c1 >= ref.c1 && g.c2 <= ref.c2 && free(t, below)) jobs.push(() => {
+      let last = -1; s.each(g, (x, r) => { if ((x.v !== null || x.f) && r > last) last = r; }); const now = getTable(s, id); if (last < 0 || !now) return;
+      const to = { ...now.ref, r2: last }; updateTable(s, id, { ref: to, filter: now.filter && { ...now.filter, ref: to } });
+      const n = getTable(s, id)!; for (let r = g.r1; r <= last; r++) extendRow(s, n, r, ref.r2);
+    }); else if (t.header && g.c1 === ref.c2 + 1 && g.r1 >= ref.r1 && g.r2 <= ref.r2 && free(t, side)) jobs.push(() => {
+      const now = getTable(s, id); if (!now || empty(g)) return; const cols = [...now.columns], heads: string[] = [];
+      for (let c = g.c1; c <= g.c2; c++) { const h = displayText(s, ref.r1, c).trim() || `Column${cols.length + 1}`, name = uniqueCol(h, new Set(cols.map((x) => x.name.toLowerCase()))); cols.push({ id: uid(), name }); heads.push(name); }
+      const to = { ...now.ref, c2: g.c2 }; updateTable(s, id, { ref: to, columns: cols, filter: now.filter && { ...now.filter, ref: to } }); heads.forEach((h, i) => { if (s.value(ref.r1, g.c1 + i) !== h) setValue(s, ref.r1, g.c1 + i, h); });
+    });
+  }
+  return () => { for (const j of jobs) j(); };
+}
+/** Rows added right under a filtered range belong to it. */
+export function growFilter(s: Sheet, g: Range) {
+  const f = s.meta.filter; if (!f || g.r1 !== f.ref.r2 + 1 || g.c2 < f.ref.c1 || g.c1 > f.ref.c2) return;
+  let ok = false; s.each(g, (x) => { if (x.v !== null && !x.f) ok = true; }); if (ok) s.wb.setMeta(s, 'filter', { ...f, ref: { ...f.ref, r2: g.r2 } });
+}
 /** Keep tables consistent after cells changed: header names, auto-expansion, calculated columns, system fields. */
 export function afterTableEdit(s: Sheet, g: Range, typed = false, inserted = false) {
-  if (!s.meta.tables.length) return;
+  if (typed) growFilter(s, g); if (!s.meta.tables.length) return;
   for (const t0 of [...s.meta.tables]) {
     let t = getTable(s, t0.id);
     if (!t) continue;

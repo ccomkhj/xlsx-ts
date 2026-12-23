@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { cellRange, colName, parseRange, rangeName, type Range } from '../core/address.js';
-import { clipToUsed, setBorders, setHidden, setStyle, shiftCells, type BorderKind } from '../core/edit.js';
+import { clipToUsed, setBorders, setHidden, setStyle, type BorderKind } from '../core/edit.js';
 import { displayText } from '../core/display.js';
 import { fillSeries } from '../core/fill.js';
 import { fieldInfo, FIELD_TYPES, OPTION_COLORS } from '../core/fields.js';
 import { listFunctions } from '../core/formula/registry.js';
 import { filePasswordHash, toBase64, verifyFilePassword } from '../core/io/password.js';
-import type { CfPoint, CfRule, DefinedName, FieldOptions, FieldType, Protection, SelectOption, SortKey, Table, TableColumn, Validation } from '../core/model.js';
+import type { CfPoint, CfRule, ChartSpec, DefinedName, FieldOptions, FieldType, Protection, SelectOption, SortKey, Table, TableColumn, Validation } from '../core/model.js';
 import { formatValue } from '../core/numfmt.js';
 import { parseInput } from '../core/parseInput.js';
 import { savePivot } from '../core/pivot.js';
@@ -22,7 +22,10 @@ import { importSheets, openWorkbook } from './files.js';
 import { paramsOf } from './formulaHelp.js';
 import { resolveColor } from './grid/colors.js';
 import { keyLabel, SHORTCUTS } from './keyboard.js';
-import { Btn, Check, Colors, cx, Dialog, Drop, Field, Icon, Pick, Popover, Radio, RangeBox, Seg, Tabs, Text, useCtl } from './ui.js';
+import { Btn, Check, Colors, cx, Dialog, Drop, Field, Icon, Pick, Popover, Radio, RangeBox, Seg, Tabs, Text, useCtl, useUi } from './ui.js';
+import { resolveChart } from '../core/chartData.js';
+import { ChartView } from './charts/ChartView.js';
+import { CHARTS } from './Ribbon.js';
 
 type P = { c: Controller; d: any; close: () => void };
 const refRange = (c: Controller, t: string): Range | null => parseRange(t.replace(/^=/, '').replace(/^.*!/, '').replace(/\$/g, ''));
@@ -32,6 +35,10 @@ export function Dialogs() {
 }
 
 REG.confirm = ({ d, close }) => <Dialog title={d.title} onClose={close} ok={d.ok} danger={d.danger} onOk={() => { close(); d.onOk(); }}><p>{d.text}</p></Dialog>;
+REG.sortWarning = ({ d, close }) => {
+  const [wide, setWide] = useState(true);
+  return <Dialog title="Sort" ok="Sort" onClose={close} onOk={() => { close(); d.go(wide); }} width={380}><p>There is data next to your selection. Sorting only the selection would separate it from the rest of its rows.</p><div><Radio name="sw" on={wide} onChange={() => setWide(true)}>Expand the selection</Radio><Radio name="sw" on={!wide} onChange={() => setWide(false)}>Continue with the current selection</Radio></div></Dialog>;
+};
 REG.formulaError = ({ c, d }) => { const back = () => { c.dialog = null; if (c.edit) c.edit = { ...c.edit, mode: 'edit', caret: Math.min(d.pos, c.edit.text.length), selEnd: Math.min(d.pos, c.edit.text.length) }; c.notify(); c.focus(); }; return <Dialog title="There's a problem with this formula" onClose={back} footer={<><button type="button" className="xts-button" onClick={() => { c.dialog = null; c.cancelEdit(); }}>Discard</button><button type="button" className="xts-button" onClick={() => { const e = c.edit!; c.edit = { ...e, text: "'" + e.text }; c.dialog = null; c.commit(); }}>Keep as text</button><button type="button" className="xts-button xts-primary" data-autofocus onClick={back}>Fix formula</button></>}><p>{d.message}</p>{c.edit && <div className="xts-preview" style={{ justifyContent: 'flex-start', fontFamily: 'ui-monospace,monospace' }}><span>{c.edit.text.slice(0, d.pos)}<mark>{c.edit.text.slice(d.pos, d.pos + 1) || ' '}</mark>{c.edit.text.slice(d.pos + 1)}</span></div>}</Dialog>; };
 REG.validationError = ({ c, d }) => { const v = d.rule as Validation, soft = v.errorStyle && v.errorStyle !== 'stop', back = () => { c.dialog = null; if (c.edit) c.edit = { ...c.edit, mode: 'edit', caret: 0, selEnd: c.edit.text.length }; c.notify(); c.focus(); }; return <Dialog title={v.errorTitle || 'Invalid entry'} onClose={back} footer={<><button type="button" className="xts-button" onClick={() => { c.dialog = null; c.cancelEdit(); }}>Cancel</button>{soft && <button type="button" className="xts-button" onClick={() => { c.dialog = null; if (c.commit('normal', true)) c.move(1, 0); }}>Keep it anyway</button>}<button type="button" className="xts-button xts-primary" data-autofocus onClick={back}>Try again</button></>}><p>{v.error || "This value doesn't match the data validation rule for this cell."}</p></Dialog>; };
 
@@ -42,9 +49,9 @@ REG.pasteSpecial = ({ c, close }) => {
     <Field label="Combine with existing values"><Seg label="Operation" value={op} onChange={setOp} options={[['none', 'Replace'], ['add', 'Add'], ['subtract', 'Subtract'], ['multiply', 'Multiply'], ['divide', 'Divide']]} /></Field><div className="xts-cols"><Check on={skip} onChange={setSkip}>Skip blanks</Check><Check on={tr} onChange={setTr}>Transpose</Check></div></Dialog>;
 };
 REG.insertCells = ({ c, d, close }) => {
-  const del = d.mode === 'delete', [how, setHow] = useState(del ? 'up' : 'down'), g = c.range;
-  const ok = () => { close(); if (how === 'row') c.exec(del ? 'deleteRows' : 'insertRows'); else if (how === 'col') c.exec(del ? 'deleteCols' : 'insertCols'); else if (!del && c.clip && !c.single) { if (c.guard()) { const k = c.clip; c.run(() => c.wb.transact('Insert Copied Cells', () => { shiftCells(c.sheet, { r1: g.r1, c1: g.c1, r2: g.r1 + k.rows.length - 1, c2: g.c1 + k.cols.length - 1 }, how as any); c.paste({}, k, cellRange(g.r1, g.c1)); })); } } else c.exec(del ? 'deleteCells' : 'insertCells', how); };
-  return <Dialog title={del ? 'Delete cells' : 'Insert cells'} onClose={close} onOk={ok} width={280}><div>{(del ? [['left', 'Shift cells left'], ['up', 'Shift cells up'], ['row', 'Entire row'], ['col', 'Entire column']] : [['right', 'Shift cells right'], ['down', 'Shift cells down'], ['row', 'Entire row'], ['col', 'Entire column']]).map(([k, l]) => <Radio key={k} name="ic" on={how === k} onChange={() => setHow(k)}>{l}</Radio>)}</div></Dialog>;
+  const del = d.mode === 'delete', [how, setHow] = useState(del ? 'up' : 'down'), k = del ? null : c.ants;
+  const ok = () => { close(); if (how === 'row') c.exec(del ? 'deleteRows' : 'insertRows'); else if (how === 'col') c.exec(del ? 'deleteCols' : 'insertCols'); else c.exec(del ? 'deleteCells' : 'insertCells', how); };
+  return <Dialog title={del ? 'Delete cells' : k ? (k.cut ? 'Insert cut cells' : 'Insert copied cells') : 'Insert cells'} onClose={close} onOk={ok} width={280}><div>{(del ? [['left', 'Shift cells left'], ['up', 'Shift cells up'], ['row', 'Entire row'], ['col', 'Entire column']] : [['right', 'Shift cells right'], ['down', 'Shift cells down'], ...(k ? [] : [['row', 'Entire row'], ['col', 'Entire column']])]).map(([k, l]) => <Radio key={k} name="ic" on={how === k} onChange={() => setHow(k)}>{l}</Radio>)}</div></Dialog>;
 };
 REG.size = ({ c, d, close }) => {
   const row = d.axis === 'row', { r, c: k } = c.sel.active, cur = row ? c.sheet.rowGeom.size(r) : c.sheet.colGeom.size(k), [t, setT] = useState(String(Math.round(cur))), n = parseFloat(t), bad = !(n >= 0 && n <= (row ? 546 : 2000));
@@ -129,6 +136,10 @@ REG.goalSeek = ({ c, close }) => {
 REG.subtotal = ({ c, d, close }) => {
   const s = c.sheet, g = d.range as Range, cols = Array.from({ length: g.c2 - g.c1 + 1 }, (_, i) => [g.c1 + i, displayText(s, g.r1, g.c1 + i) || `Column ${colName(g.c1 + i)}`] as [number, string]), [by, setBy] = useState(g.c1), [fn, setFn] = useState(9), [on, setOn] = useState<number[]>(cols.filter(([k]) => typeof s.value(g.r1 + 1, k) === 'number').slice(-1).map((x) => x[0]));
   return <Dialog title="Subtotal" onClose={close} okDisabled={!on.length} onOk={() => { close(); if (s.meta.tables.some((t) => t.ref.r1 <= g.r2 && t.ref.r2 >= g.r1)) { c.toast('Convert the table to a range before adding subtotals.', 'error'); return; } if (c.guard([g])) c.run(() => insertSubtotals(s, { ...g, r1: g.r1 + 1 }, by, fn, on)); }}><Field label="At each change in"><Pick title="Group column" value={by} onChange={setBy} options={cols} /></Field><Field label="Use function"><Pick title="Function" value={fn} onChange={setFn} options={[[9, 'Sum'], [3, 'Count'], [1, 'Average'], [4, 'Max'], [5, 'Min'], [6, 'Product'], [2, 'Count numbers'], [7, 'Standard deviation'], [10, 'Variance']]} /></Field><Field label="Add subtotal to"><div className="xts-checks" style={{ margin: 0 }}>{cols.map(([k, l]) => <Check key={k} on={on.includes(k)} onChange={(v) => setOn(v ? [...on, k] : on.filter((x) => x !== k))}>{l}</Check>)}</div></Field><p className="xts-hint">Sort by the grouping column first.</p></Dialog>;
+};
+REG.recommendedCharts = ({ c, d, close }) => {
+  const specs = d.charts as ChartSpec[], [at, setAt] = useState(0), { dark } = useUi(), big = specs[at], res = useMemo(() => specs.map((s) => resolveChart(c.wb, c.sheet, s)), [specs]), nm = (s: ChartSpec) => CHARTS.find((x) => x[0] === s.type)?.[1] ?? s.type, thumb = useMemo(() => specs.map((s) => ({ ...s, title: undefined, legend: 'none' as const })), [specs]), draw = (i: number, w: number, h: number) => <ChartView chart={w < 200 ? { ...res[i], title: undefined } : res[i]} spec={w < 200 ? thumb[i] : specs[i]} width={w} height={h} theme={dark ? 'dark' : 'light'} interactive={false} animate={false} />;
+  return <Dialog title="Recommended charts" ok="Insert" onClose={close} onOk={() => { close(); c.exec('addChart', { spec: big, beside: d.range }); }} width={700}><div className="xts-recs"><div role="listbox" aria-label="Chart types" className="xts-rec-list" tabIndex={0} data-autofocus onKeyDown={(e) => { const n = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0; if (n) { e.preventDefault(); setAt(Math.max(0, Math.min(specs.length - 1, at + n))); } }}>{specs.map((s, i) => <div key={i} role="option" aria-selected={i === at} aria-label={nm(s)} className={cx('xts-rec', i === at && 'xts-on')} onClick={() => setAt(i)} onDoubleClick={() => { close(); c.exec('addChart', { spec: s, beside: d.range }); }}>{draw(i, 180, 108)}</div>)}</div><div><h3>{nm(big)}</h3>{draw(at, 430, 280)}</div></div></Dialog>;
 };
 REG.createTable = ({ c, d, close }) => { const [t, setT] = useState(rangeName(d.range, true)), [h, setH] = useState<boolean>(d.header), g = refRange(c, t); return <Dialog title="Create table" passive onClose={close} width={320} okDisabled={!g} onOk={() => { close(); c.exec('createTable', { range: g, header: h }); }}><Field label="Where is the data?"><RangeBox auto title="Table range" value={t} onChange={setT} /></Field><Check on={h} onChange={setH}>My table has headers</Check></Dialog>; };
 REG.pivot = ({ c, d, close }) => {

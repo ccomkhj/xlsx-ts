@@ -7,7 +7,7 @@ import type { GridView } from './view.js';
 
 /** Selection, handles and other transient marks. Drawn once per pane so frozen parts clip correctly. */
 export function paintOverlay(c: CanvasRenderingContext2D, v: GridView, ctl: Controller, t: GridTheme) {
-  const { x0, y0, frozenW: fw, frozenH: fh, width: W, height: H } = v, f = v.sheet.meta.freeze;
+  const { x0, y0, frozenW: fw, frozenH: fh, width: W, height: H } = v, f = v.freeze;
   const panes: { x: number; y: number; w: number; h: number; g: Range }[] = [
     { x: x0 + fw, y: y0 + fh, w: W - x0 - fw, h: H - y0 - fh, g: { r1: f.r, c1: f.c, r2: MAX_ROWS - 1, c2: MAX_COLS - 1 } },
   ];
@@ -58,7 +58,7 @@ function layer(c: CanvasRenderingContext2D, v: GridView, ctl: Controller, t: Gri
   const lb = v.pointer.listButton();
   if (lb && inside(lb, clip) && !edit) { c.fillStyle = t.dark ? '#33383d' : '#fff'; c.strokeStyle = t.ctl; c.lineWidth = 1; c.beginPath(); c.rect(lb.x + 0.5, lb.y + 0.5, lb.w - 1, lb.h - 1); c.fill(); c.stroke(); const mx = lb.x + lb.w / 2, my = lb.y + lb.h / 2; c.fillStyle = t.fg; c.beginPath(); c.moveTo(mx - 4, my - 2); c.lineTo(mx + 4, my - 2); c.lineTo(mx, my + 3); c.closePath(); c.fill(); }
   // clipboard
-  if (ctl.clip && ctl.clip.sheet === s && !edit) for (const g of ctl.clip.ranges) { frame(g, t.bg, 2); frame(g, t.accent, 2, [5, 3], -(Math.floor(performance.now() / 90) % 8)); }
+  if (ctl.ants && ctl.ants.sheet === s && !edit) for (const g of ctl.ants.ranges) { frame(g, t.bg, 2); frame(g, t.accent, 2, [5, 3], -(Math.floor(performance.now() / 90) % 8)); }
   // references of the formula being edited
   if (pointing) {
     const seen: string[] = [];
@@ -73,7 +73,7 @@ function layer(c: CanvasRenderingContext2D, v: GridView, ctl: Controller, t: Gri
   }
   if (ctl.dialog?.highlight && ctl.dialog.highlight.sheet === s) for (const g of ctl.dialog.highlight.ranges as Range[]) { frame(g, t.bg, 2); frame(g, t.accent, 2, [5, 3]); }
   if (v.fillPreview) frame(v.fillPreview, t.muted, 2, [3, 2]);
-  if (v.movePreview) { if (v.movePreview.insert) { const b = part(v.movePreview.g); if (b) { c.fillStyle = t.accent; c.fillRect(b.x - 1, b.y - 2, b.w, 3); } } else frame(v.movePreview.g, t.accent, 2, [3, 2]); }
+  if (v.movePreview) { if (v.movePreview.insert) { const b = part(v.movePreview.g); if (b) { c.fillStyle = t.accent; if (v.movePreview.insert === 'down') c.fillRect(b.x - 1, b.y - 2, b.w, 3); else c.fillRect(b.x - 2, b.y - 1, 3, b.h); } } else frame(v.movePreview.g, t.accent, 2, [3, 2]); }
   if (v.dropCell) { const g = { r1: v.dropCell.r, r2: v.dropCell.r, c1: v.dropCell.c, c2: v.dropCell.c }, b = part(g); if (b) { c.fillStyle = t.accent + '33'; c.fillRect(b.x, b.y, b.w - 1, b.h - 1); frame(g, t.accent, 2); } }
   // collaborators
   for (const k of ctl.cursors) if (k.sheet === s.name) for (const g of k.ranges) {

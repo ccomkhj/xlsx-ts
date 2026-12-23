@@ -1,6 +1,8 @@
 import { cellRange, colName, inRange, intersects, MAX_COLS, MAX_ROWS, normRange, sameRange, type Axis, type Range } from '../../core/address.js';
 import * as E from '../../core/edit.js';
-import { fieldAt } from '../../core/display.js';
+import { cellFormat, fieldAt } from '../../core/display.js';
+import type { FillMode } from '../../core/fill.js';
+import { isDateFormat } from '../../core/numfmt.js';
 import { validationAt } from '../../core/validation.js';
 import type { Pos } from '../controller.js';
 import type { Box } from './fields.js';
@@ -9,7 +11,7 @@ import type { GridView } from './view.js';
 
 type Hit = { t: 'corner' | 'none' } | { t: 'col' | 'row'; i: number } | { t: 'resizeCol' | 'resizeRow'; i: number } | { t: 'cell'; r: number; c: number; hit?: CellHit } | { t: 'fill' } | { t: 'move' } | { t: 'list' } | { t: 'tableCorner'; id: string }
   | { t: 'outline'; k: number } | { t: 'touch'; end: 0 | 1 };
-interface Drag { t: 'sel' | 'col' | 'row' | 'resize' | 'fill' | 'move' | 'point' | 'pan' | 'table' | 'touchSel'; axis?: Axis; i?: number; start: Pos; x: number; y: number; size?: number; ctrl?: boolean; add?: boolean; src?: Range; dst?: Range | null; moved?: boolean; id?: string; vx?: number; vy?: number; lt?: number; sx?: number; sy?: number; end?: 0 | 1 }
+interface Drag { t: 'sel' | 'col' | 'row' | 'resize' | 'fill' | 'move' | 'point' | 'pan' | 'table' | 'touchSel'; axis?: Axis; i?: number; start: Pos; x: number; y: number; size?: number; ctrl?: boolean; add?: boolean; right?: boolean; ins?: { r: number; c: number; dir: 'down' | 'right' }; src?: Range; dst?: Range | null; moved?: boolean; id?: string; vx?: number; vy?: number; lt?: number; sx?: number; sy?: number; end?: 0 | 1 }
 const inBox = (b: Box, x: number, y: number) => x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
 const isMac = typeof navigator !== 'undefined' && /Mac|iP(hone|ad)/.test(navigator.platform);
 export const mod = (e: { ctrlKey: boolean; metaKey: boolean }) => (isMac ? e.metaKey : e.ctrlKey);
@@ -20,7 +22,7 @@ export class Pointer {
   hover: { r: number; c: number; x: number; y: number } | null = null;
   onHover: ((h: { r: number; c: number } | null) => void) | null = null;
   private drag: Drag | null = null; private last = { t: 0, x: 0, y: 0, n: 0, v: 0 }; private auto = 0; private at = { x: 0, y: 0 }; private hold = 0; private inertia = 0; private off: (() => void)[] = [];
-  private el: HTMLElement;
+  private el: HTMLElement; /** The right button started on an edge or handle of the selection. */ private right = false;
 
   constructor(private v: GridView) {
     const el = (this.el = v.dom.base); // the overlay lets events through
@@ -99,7 +101,11 @@ export class Pointer {
   private down(e: PointerEvent) {
     const v = this.v, ctl = v.ctl, { x, y } = this.pos(e); this.touch = e.pointerType === 'touch'; cancelAnimationFrame(this.inertia);
     if (e.button === 1) { e.preventDefault(); return; }
-    if (e.button === 2) return;
+    if (e.button === 2) {
+      const h = this.hitTest(x, y); if (ctl.edit || ctl.readOnly || (h.t !== 'fill' && h.t !== 'move')) return;
+      ctl.closeMenu(); this.at = { x, y }; try { this.el.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+      this.press(h, x, y, e, false, v.cellAt(x, y)); if (this.drag) { this.right = this.drag.right = true; } return;
+    }
     ctl.closeMenu();
     const now = performance.now(), near = Math.hypot(x - this.last.x, y - this.last.y) < (this.touch ? 20 : 5); this.last = { t: now, x, y, n: near && now - this.last.t < 450 && this.last.v === this.v.ctl.wb.version ? this.last.n + 1 : 1, v: this.v.ctl.wb.version };
     const h = this.hitTest(x, y, this.touch), add = mod(e), start = v.cellAt(x, y);
@@ -108,8 +114,8 @@ export class Pointer {
     this.press(h, x, y, e, add, start);
   }
   private press(h: Hit, x: number, y: number, e: { shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean; detail?: number }, add: boolean, start: Pos) {
-    const v = this.v, ctl = v.ctl, s = v.sheet, dbl = this.last.n === 2;
-    const point = ctl.canPoint() && !(ctl.edit!.sheet === s && !ctl.edit!.point && h.t === 'cell' && h.r === ctl.edit!.r && h.c === ctl.edit!.c);
+    const v = this.v, ctl = v.ctl, s = v.sheet, dbl = this.last.n === 2, far = e.shiftKey || ctl.extend === 'extend';
+    const point = ctl.canPoint(true) && !(ctl.edit!.sheet === s && !ctl.edit!.point && h.t === 'cell' && h.r === ctl.edit!.r && h.c === ctl.edit!.c);
     if (point && (h.t === 'cell' || h.t === 'col' || h.t === 'row')) {
       const p = h.t === 'cell' ? { r: h.r, c: h.c } : h.t === 'col' ? { r: -1, c: h.i } : { r: h.i, c: -1 }, prev = ctl.edit!.point;
       if (e.shiftKey && prev) { ctl.pointAt(prev.anchor, p); this.drag = { t: 'point', start: prev.anchor, x, y }; } else { ctl.pointAt(p, p, add && !!prev); this.drag = { t: 'point', start: p, x, y }; }
@@ -132,8 +138,8 @@ export class Pointer {
       case 'outline': { const { axis, i, level, collapse } = v.outline[h.k].act; ctl.run(() => (i < 0 ? E.showOutlineLevel(s, axis, level) : E.toggleGroup(s, axis, i, collapse))); return; }
       case 'col': case 'row': {
         const axis: Axis = h.t, on = ctl.sel.ranges.some((g) => (axis === 'col' ? E.isFullCols(g) && h.i >= g.c1 && h.i <= g.c2 : E.isFullRows(g) && h.i >= g.r1 && h.i <= g.r2));
-        void on;
-        if (e.shiftKey) { if (axis === 'col') { ctl.selectRange(normRange(0, ctl.sel.anchor.c, MAX_ROWS - 1, h.i), { r: 0, c: ctl.sel.anchor.c }); } else ctl.selectRange(normRange(ctl.sel.anchor.r, 0, h.i, MAX_COLS - 1), { r: ctl.sel.anchor.r, c: 0 }); }
+        void on; v.dragging = true;
+        if (far) { if (axis === 'col') { ctl.selectRange(normRange(0, ctl.sel.anchor.c, MAX_ROWS - 1, h.i), { r: 0, c: ctl.sel.anchor.c }); } else ctl.selectRange(normRange(ctl.sel.anchor.r, 0, h.i, MAX_COLS - 1), { r: ctl.sel.anchor.r, c: 0 }); }
         else { const vis = axis === 'col' ? { r: v.rowAt(v.y0 + 1), c: h.i } : { r: h.i, c: v.colAt(v.x0 + 1) }; ctl.selectRange(full(h.i, axis), vis, add); }
         this.drag = { t: axis, axis, start: axis === 'col' ? { r: 0, c: ctl.sel.anchor.c } : { r: ctl.sel.anchor.r, c: 0 }, x, y, add }; v.dragging = true; return;
       }
@@ -150,13 +156,14 @@ export class Pointer {
       case 'touch': { const g = ctl.range; ctl.selectRange(g, h.end ? { r: g.r1, c: g.c1 } : { r: g.r2, c: g.c2 }); this.drag = { t: 'sel', start: ctl.sel.anchor, x, y }; v.dragging = true; return; }
       case 'cell': {
         const hit = h.hit;
-        if (hit && !e.shiftKey && this.clickHit(hit, h, add, dbl)) return;
-        if (dbl && !e.shiftKey && !add && inRange(s.mergeAt(h.r, h.c) ?? cellRange(h.r, h.c), ctl.sel.active.r, ctl.sel.active.c)) { if (!ctl.painter) ctl.exec('openCell', { x: x, y }); return; }
+        if (hit && !far && this.clickHit(hit, h, add, dbl)) return;
+        if (dbl && !far && !add && inRange(s.mergeAt(h.r, h.c) ?? cellRange(h.r, h.c), ctl.sel.active.r, ctl.sel.active.c)) { if (!ctl.painter) ctl.exec('openCell', { x: x, y }); return; }
         const link = s.cell(h.r, h.c)?.x?.link; if (link && add) { ctl.selectCell(h.r, h.c, false); ctl.exec('followLink', { url: link.url }); return; }
-        if (e.shiftKey) ctl.extendTo(h.r, h.c, false);
+        v.dragging = true; // the format painter waits for the end of the drag
+        if (far) ctl.extendTo(h.r, h.c, false);
         else if (add || ctl.extend === 'add') {
           const i = ctl.sel.ranges.findIndex((g) => sameRange(g, cellRange(h.r, h.c)));
-          if (i >= 0 && ctl.sel.ranges.length > 1) { const rs = ctl.sel.ranges.filter((_, k) => k !== i); ctl.selectRanges(rs); return; } // Ctrl+click again deselects
+          if (i >= 0 && ctl.sel.ranges.length > 1) { const rs = ctl.sel.ranges.filter((_, k) => k !== i); v.dragging = false; ctl.selectRanges(rs); return; } // Ctrl+click again deselects
           ctl.selectRange(cellRange(h.r, h.c), { r: h.r, c: h.c }, true);
         } else ctl.selectCell(h.r, h.c, false);
         this.drag = { t: 'sel', start: { r: h.r, c: h.c }, x, y }; v.dragging = true;
@@ -211,7 +218,7 @@ export class Pointer {
     if (!d.moved && Math.hypot(x - d.x, y - d.y) < 3) return;
     d.moved = true; d.ctrl = mod(e) || (isMac && e.altKey); this.track(e.shiftKey); this.autoscroll();
   }
-  private track(shift = false) {
+  private track(shift = this.drag?.t === 'move' && !!this.drag.add) {
     const d = this.drag!, v = this.v, ctl = v.ctl, s = v.sheet, z = v.zoom, { x, y } = this.at;
     const cx = Math.max(v.x0, Math.min(v.width - 2, x)), cy = Math.max(v.y0, Math.min(v.height - 2, y)), p = v.cellAt(cx, cy);
     switch (d.t) {
@@ -228,7 +235,13 @@ export class Pointer {
       case 'move': {
         const g = d.src!, r = E.isFullCols(ctl.range) ? 0 : Math.max(0, Math.min(MAX_ROWS - 1 - (g.r2 - g.r1), g.r1 + p.r - d.start.r)), c = E.isFullRows(ctl.range) ? 0 : Math.max(0, Math.min(MAX_COLS - 1 - (g.c2 - g.c1), g.c1 + p.c - d.start.c)); d.add = shift;
         d.dst = { r1: r, c1: c, r2: r + g.r2 - g.r1, c2: c + g.c2 - g.c1 }; const whole = E.isFullCols(ctl.range) ? { r1: 0, r2: MAX_ROWS - 1 } : E.isFullRows(ctl.range) ? { c1: 0, c2: MAX_COLS - 1 } : {};
-        v.movePreview = { g: { ...d.dst, ...whole }, insert: false }; this.tip(`${d.ctrl ? 'Copy to ' : ''}${colName(c)}${r + 1}`); v.invalidate(); return;
+        d.ins = undefined;
+        if (shift) { // Shift inserts between cells
+          const q = v.box(cellRange(p.r, p.c)), fx = (cx - q.x) / Math.max(1, q.w), fy = (cy - q.y) / Math.max(1, q.h), fc = E.isFullCols(ctl.range), fr = E.isFullRows(ctl.range), dir = fc || (!fr && Math.min(fx, 1 - fx) * q.w < Math.min(fy, 1 - fy) * q.h) ? 'right' : 'down';
+          d.ins = dir === 'down' ? { r: p.r + (fy > 0.5 ? 1 : 0), c, dir } : { r, c: p.c + (fx > 0.5 ? 1 : 0), dir };
+          const at = { r1: d.ins.r, c1: d.ins.c, r2: d.ins.r + g.r2 - g.r1, c2: d.ins.c + g.c2 - g.c1 }; v.movePreview = { g: { ...at, ...whole }, insert: dir }; this.tip(`Insert at ${colName(d.ins.c)}${d.ins.r + 1}`); v.invalidate(); return;
+        }
+        v.movePreview = { g: { ...d.dst, ...whole } }; this.tip(`${d.ctrl ? 'Copy to ' : ''}${colName(c)}${r + 1}`); v.invalidate(); return;
       }
       case 'table': { const g = d.src!; d.dst = { ...g, r2: Math.max(g.r1 + 1, p.r), c2: Math.max(g.c1, p.c) }; v.fillPreview = d.dst; v.invalidate(); }
     }
@@ -238,7 +251,7 @@ export class Pointer {
     if (this.auto) return;
     const go = () => {
       this.auto = 0; const d = this.drag, v = this.v; if (!d || d.t === 'resize' || d.t === 'pan') return;
-      const { x, y } = this.at, left = v.x0 + (d.start.c >= v.sheet.meta.freeze.c ? v.frozenW : 0), top = v.y0 + (d.start.r >= v.sheet.meta.freeze.r ? v.frozenH : 0), sp = (o: number) => Math.sign(o) * Math.min(60, 4 + Math.abs(o) * 0.45);
+      const { x, y } = this.at, left = v.x0 + (d.start.c >= v.freeze.c ? v.frozenW : 0), top = v.y0 + (d.start.r >= v.freeze.r ? v.frozenH : 0), sp = (o: number) => Math.sign(o) * Math.min(60, 4 + Math.abs(o) * 0.45);
       const dx = d.t === 'row' ? 0 : x < left ? sp(x - left) : x > v.width - 16 ? sp(x - v.width + 16) : 0, dy = d.t === 'col' ? 0 : y < top ? sp(y - top) : y > v.height - 16 ? sp(y - v.height + 16) : 0;
       if (!dx && !dy) return; const ox = v.scrollX, oy = v.scrollY; v.scrollBy(dx, dy); if (ox !== v.scrollX || oy !== v.scrollY) this.track(); this.auto = requestAnimationFrame(go);
     };
@@ -249,9 +262,11 @@ export class Pointer {
     v.fillPreview = v.movePreview = v.resizeLine = null; v.invalidate(); if (!d) return;
     if (d.t === 'pan') {
       if (d.moved) { let { vx = 0, vy = 0 } = d, t = performance.now(); if (t - d.lt! > 60) return; const run = () => { const n = performance.now(), dt = n - t; t = n; v.scrollBy(vx * dt, vy * dt); const k = Math.exp(-dt / 320); vx *= k; vy *= k; if (Math.hypot(vx, vy) > 0.03) this.inertia = requestAnimationFrame(run); }; run(); return; }
-      if (!cancel) this.press(this.hitTest(d.x, d.y), d.x, d.y, e, false, d.start); this.drag = null; v.dragging = false; return;
+      if (!cancel) this.press(this.hitTest(d.x, d.y), d.x, d.y, e, false, d.start); if (this.drag && ctl.painter) ctl.applyPainter(); this.drag = null; v.dragging = false; return;
     }
+    if (d.right) setTimeout(() => { this.right = false; }, 60);
     if (cancel) { ctl.notify(); return; }
+    if (d.right) { if (!d.moved) this.menuAt(d.x, d.y, e.clientX, e.clientY); else this.dropMenu(d, e.clientX, e.clientY); return; }
     switch (d.t) {
       case 'sel': if (d.id === 'pick') { if (this.pickStart) ctl.dialog?.pick?.(null, true); this.pickStart = null; return; } if (ctl.painter) ctl.applyPainter(); break;
       case 'col': case 'row': if (ctl.painter) ctl.applyPainter(); break;
@@ -260,8 +275,8 @@ export class Pointer {
         ctl.run(() => { E.setSize(s, axis, on ? E.spansOf(full, axis) : [[d.i!, d.i!]], d.vx); if (axis === 'col' && s.rowCount < 5000) v.autoRowHeight(s, 0, s.rowCount - 1); });
       } break;
       case 'fill': if (d.dst) { const g = d.src!, q = d.dst; if (contained(g, q) && !sameRange(g, q)) { // dragged inwards: clear what was left out
-        const cut = q.r2 < g.r2 ? { ...g, r1: q.r2 + 1 } : { ...g, c1: q.c2 + 1 }; if (ctl.guard([cut])) ctl.run(() => { E.clearContents(s, [cut]); ctl.selectRange(q); }); } else if (!sameRange(g, q)) ctl.fillTo(q, d.ctrl ? (g.r1 === g.r2 && g.c1 === g.c2 ? 'series' : 'copy') : 'auto'); } break;
-      case 'move': if (d.dst && d.moved && !sameRange(d.dst, d.src!)) {
+        const cut = q.r2 < g.r2 ? { ...g, r1: q.r2 + 1 } : { ...g, c1: q.c2 + 1 }; if (ctl.guard([cut])) ctl.run(() => { E.clearContents(s, [cut]); ctl.selectRange(q); }); } else if (!sameRange(g, q)) ctl.fillTo(q, d.ctrl ? (this.plainNumbers(g, q) ? 'series' : 'copy') : 'auto'); } break;
+      case 'move': if (d.ins && d.moved) ctl.exec('insertMoved', { src: ctl.range, at: d.ins, dir: d.ins.dir, copy: d.ctrl }); else if (d.dst && d.moved && !sameRange(d.dst, d.src!)) {
         const src = d.src!, dst = d.dst, cols = E.isFullCols(ctl.range), rows = E.isFullRows(ctl.range); if (!ctl.guard([src, dst])) break;
         const hit = !d.ctrl && nonEmpty(v, dst, src), go = () => ctl.run(() => { if (d.ctrl) ctl.exec('copyTo', { src, dst }); else E.moveRange(s, src, s, dst.r1, dst.c1); ctl.selectRange(cols ? { ...dst, r1: 0, r2: MAX_ROWS - 1 } : rows ? { ...dst, c1: 0, c2: MAX_COLS - 1 } : dst); });
         if (hit) ctl.openDialog('confirm', { title: 'Replace existing data?', text: "There's already data here. Do you want to replace it?", ok: 'Replace', onOk: go }); else go();
@@ -269,6 +284,19 @@ export class Pointer {
       case 'table': if (d.dst && d.moved) ctl.exec('resizeTable', { id: d.id, ref: d.dst }); break;
     }
     ctl.notify();
+  }
+
+  /** Ctrl swaps copying and counting up: single numbers count, everything that would form a series is copied. */
+  private plainNumbers(g: Range, q: Range) { const s = this.v.sheet, one = q.r1 !== g.r1 || q.r2 !== g.r2 ? g.r1 === g.r2 : g.c1 === g.c2; if (!one) return false; let ok = true; s.each(g, (x, r, c) => { if (typeof x.v !== 'number' || x.f || isDateFormat(cellFormat(s, r, c))) ok = false; }); return ok; }
+  /** What a drag with the right button offers when it ends. */
+  private dropMenu(d: Drag, x: number, y: number) {
+    const ctl = this.v.ctl, g = d.src!, q = d.dst; ctl.notify(); if (!q || sameRange(g, q)) return; const open = (items: unknown[]) => ctl.openMenu({ type: 'custom', x, y, items });
+    if (d.t === 'fill') {
+      if (contained(g, q)) return; const f = (label: string, mode: FillMode) => ({ label, run: () => ctl.fillTo(q, mode) });
+      open([f('Copy cells', 'copy'), f('Fill series', 'series'), f('Fill formatting only', 'formats'), f('Fill without formatting', 'values'), '-', f('Fill days', 'days'), f('Fill weekdays', 'weekdays'), f('Fill months', 'months'), f('Fill years', 'years'), '-', f('Growth trend', 'growth')]); return;
+    }
+    const src = ctl.range, put = (label: string, o: object) => ({ label, run: () => ctl.exec('dropCells', { src, dst: q, ...o }) }), ins = (label: string, dir: string, copy: boolean) => ({ label, run: () => ctl.exec('insertMoved', { src, at: { r: q.r1, c: q.c1 }, dir, copy }) });
+    open([put('Move here', { move: true }), put('Copy here', {}), put('Copy here as values only', { mode: 'values' }), put('Copy here as formats only', { mode: 'formats' }), put('Link here', { mode: 'link' }), '-', ins('Shift down and copy', 'down', true), ins('Shift right and copy', 'right', true), ins('Shift down and move', 'down', false), ins('Shift right and move', 'right', false)]);
   }
 
   // ---- hover, wheel, menus ---------------------------------------------------------------------------------------
@@ -295,7 +323,7 @@ export class Pointer {
     const k = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? v.height : 1, z = v.zoom; let dx = (e.deltaX * k) / z, dy = (e.deltaY * k) / z; if (e.shiftKey && !dx) { dx = dy; dy = 0; }
     if (this.v.ctl.menu) this.v.ctl.closeMenu(); v.scrollBy(dx, dy); if (this.drag && this.drag.t !== 'resize') this.track();
   }
-  private context(e: MouseEvent) { e.preventDefault(); if (this.touch) return; const { x, y } = this.pos(e); this.menuAt(x, y, e.clientX, e.clientY); }
+  private context(e: MouseEvent) { e.preventDefault(); if (this.touch || this.right) return; const { x, y } = this.pos(e); this.menuAt(x, y, e.clientX, e.clientY); }
   private menuAt(x: number, y: number, cx: number, cy: number) {
     const v = this.v, ctl = v.ctl, h = this.hitTest(x, y); if (ctl.edit && !ctl.commit()) return; ctl.focus();
     const at = v.cellAt(x, y);

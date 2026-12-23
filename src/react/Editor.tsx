@@ -88,10 +88,10 @@ export function CellEditor({ box }: { box: RefObject<HTMLDivElement | null> }) {
   const sel = () => { const t = ta.current!; return [t.selectionStart, t.selectionEnd] as const; };
   const input = () => {
     const t = ta.current!; let text = t.value;
-    if (!c.edit) { if (!text) return; if (c.drawing || /^[\r\n]+$/.test(text) /* Enter that confirmed something elsewhere and moved focus here */) { t.value = ''; return; } if (!c.startEdit({ text, mode: 'enter' })) { t.value = ''; return; } }
-    const prev = c.edit!.text, [s0, s1] = sel(); let end = s1, start = s0;
-    if (!composing.current && s0 === text.length && text.length > (prev === text ? 0 : prev.length - 0) && c.edit!.mode === 'enter') { const full = autoFillText(c, text); if (full) { start = text.length; text = text + full.slice(text.length); end = text.length; } }
-    c.updateEdit(text, start, end);
+    const fresh = !c.edit; if (!c.edit) { if (!text) return; if (c.drawing || /^[\r\n]+$/.test(text) /* Enter that confirmed something elsewhere and moved focus here */) { t.value = ''; return; } if (!c.startEdit({ text, mode: 'enter' })) { t.value = ''; return; } }
+    const typed = fresh ? 0 : Math.min(c.edit!.caret, c.edit!.selEnd), [s0, s1] = sel(); let end = s1, start = s0, auto: string | undefined;
+    if (!composing.current && s0 === text.length && text.length > typed && c.edit!.mode === 'enter') { const full = autoFillText(c, text); if (full) { start = text.length; text = text + full.slice(text.length); end = text.length; auto = full; } }
+    c.updateEdit(text, start, end, auto);
   };
   const pasteEv = (ev: ClipboardEvent) => {
     if (c.edit) return; ev.preventDefault(); const d = ev.clipboardData, html = d.getData('text/html'), text = d.getData('text/plain'), files = [...d.files]; if (hasDrawClip() && !html && !text && !files.length) { pasteDrawing(c); return; }
