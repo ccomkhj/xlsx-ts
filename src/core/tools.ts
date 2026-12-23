@@ -1,6 +1,6 @@
 import { cellRange, type Range } from './address.js';
 import { displayText, editText } from './display.js';
-import { deleteAxis, EditError, setFormula, setInput, setValue } from './edit.js';
+import { deleteAxis, EditError, refuseParts, setFormula, setInput, setValue } from './edit.js';
 import { CellError } from './errors.js';
 import type { Scalar } from './formula/values.js';
 import { parseInput } from './parseInput.js';
@@ -95,13 +95,14 @@ export function textToColumnsHits(s: Sheet, g: Range, o: SplitOptions): number {
 }
 export function textToColumns(s: Sheet, g: Range, o: SplitOptions) {
   const to = o.to ?? { r: g.r1, c: g.c1 };
+  const texts: string[] = []; for (let r = g.r1; r <= Math.min(g.r2, s.rowCount - 1); r++) texts.push(displayText(s, r, g.c1));
+  const wide = Math.max(1, ...texts.map((t) => (t ? cutText(t, o).length : 1))); if (texts.length) refuseParts(s, [{ r1: to.r, c1: to.c, r2: to.r + texts.length - 1, c2: to.c + wide - 1 }]);
   s.wb.transact('Text to Columns', () => {
-    const texts: string[] = []; for (let r = g.r1; r <= Math.min(g.r2, s.rowCount - 1); r++) texts.push(displayText(s, r, g.c1));
     texts.forEach((t, k) => { if (t) cutText(t, o).forEach((p, i) => { const r = to.r + k, c = to.c + i; if (o.text) setValue(s, r, c, p, '@'); else { const v = parseInput(p.trim(), s.wb.locale); setValue(s, r, c, v.v, v.nf); } }); });
   });
 }
 export function removeDuplicates(s: Sheet, g: Range, cols: number[], header: boolean): { removed: number; kept: number } {
-  let removed = 0, kept = 0;
+  let removed = 0, kept = 0; refuseParts(s, [g]);
   s.wb.transact('Remove Duplicates', () => {
     const seen = new Set<string>(), keep: number[] = [], r1 = g.r1 + (header ? 1 : 0), r2 = Math.min(g.r2, s.rowCount - 1);
     for (let r = r1; r <= r2; r++) { const k = cols.map((c) => displayText(s, r, c).toLowerCase()).join('\u0001'); if (seen.has(k)) removed++; else { seen.add(k); keep.push(r); kept++; } }

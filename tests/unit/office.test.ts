@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { Workbook } from '../../src/core/workbook.js';
-import { clearContents, continueFormat, continueList, deleteAxis, fillInput, insertAxis, moveRange, setInput, setStyle } from '../../src/core/edit.js';
+import { clearAll, clearContents, continueFormat, continueList, deleteAxis, fillInput, insertAxis, moveRange, setInput, setStyle, shiftCells } from '../../src/core/edit.js';
 import { copy, paste, pasteText } from '../../src/core/clipboard.js';
 import { autoFill } from '../../src/core/fill.js';
 import { savePivot } from '../../src/core/pivot.js';
 import { fitNumber } from '../../src/core/numfmt.js';
 import { EN } from '../../src/core/locale.js';
 import { parseRange } from '../../src/core/address.js';
-import { textToColumns, textToColumnsHits } from '../../src/core/tools.js';
+import { sortRange } from '../../src/core/sortfilter.js';
+import { removeDuplicates, textToColumns, textToColumnsHits } from '../../src/core/tools.js';
 import { checkValidation } from '../../src/core/validation.js';
 
 const R = (t: string) => parseRange(t)!;
@@ -22,8 +23,9 @@ describe('PivotTables keep their cells', () => {
     const { p, e, s, wb } = make(), before = JSON.stringify([...Array(6)].map((_, r) => [p.value(r, 0), p.value(r, 1)]));
     no(() => setInput(p, 3, 1, '99')); no(() => clearContents(p, [R('A3:A4')])); no(() => insertAxis(p, 'row', 3, 1)); no(() => deleteAxis(p, 'row', [[3, 3]])); no(() => pasteText(p, R('B4'), [['5']]));
     no(() => paste(p, R('B4'), copy(s, [R('A1')]))); no(() => autoFill(p, R('A4'), R('A4:A9'))); no(() => moveRange(p, R('A4'), p, 20, 0)); no(() => fillInput(p, [R('A4:B4')], { r: 3, c: 0 }, 'x'));
+    no(() => clearAll(p, [R('B4')])); no(() => shiftCells(p, R('A4'), 'down')); no(() => shiftCells(p, R('A4'), 'up')); no(() => shiftCells(p, R('A1'), 'down')); no(() => removeDuplicates(p, R('A3:B6'), [0], true)); no(() => textToColumns(p, R('A4:A5'), {})); no(() => sortRange(p, R('A4:B5'), [{ col: 0 }]));
     expect(JSON.stringify([...Array(6)].map((_, r) => [p.value(r, 0), p.value(r, 1)]))).toBe(before);
-    setInput(p, e.r2 + 2, 0, 'free'); setStyle(p, [R('B4')], { bold: true }); insertAxis(p, 'row', 0, 1); expect(p.meta.pivots[0].r).toBe(3); insertAxis(p, 'row', p.meta.pivots[0].extent!.r2 + 1, 1); void wb;
+    setInput(p, e.r2 + 2, 0, 'free'); setInput(p, 1, 5, 'beside'); shiftCells(p, R('F1'), 'down'); shiftCells(p, R('F1'), 'up'); shiftCells(p, R('A1:B1'), 'down'); expect(p.meta.pivots[0].r).toBe(3); shiftCells(p, R('A1:B1'), 'up'); setStyle(p, [R('B4')], { bold: true }); insertAxis(p, 'row', 0, 1); expect(p.meta.pivots[0].r).toBe(3); insertAxis(p, 'row', p.meta.pivots[0].extent!.r2 + 1, 1); void wb;
   });
   it('deletes the whole table when all of it is cleared', () => { const { p, wb } = make(); clearContents(p, [R('A1:F30')]); expect([p.meta.pivots.length, p.value(3, 0)]).toEqual([0, null]); wb.undo(); expect([p.meta.pivots.length, p.value(3, 0)]).toEqual([1, 'North']); });
   it('deletes with all of its rows', () => { const { p, e } = make(); deleteAxis(p, 'row', [[e.r1, e.r2]]); expect(p.value(e.r1, 0)).toBe(null); });

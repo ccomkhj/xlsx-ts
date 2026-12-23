@@ -218,7 +218,8 @@ export function subtract(a: Range, b: Range): Range[] {
   return o;
 }
 export function clearAll(s: Sheet, ranges: Range[]) {
-  s.wb.transact('Clear All', () => {
+  const pv = s.meta.pivots.filter((p) => p.extent && ranges.some((g) => contains(g, p.extent!))); refuseParts(s, ranges, true); s.wb.transact('Clear All', () => {
+    for (const p of pv) removePivot(s.wb, s, p.id);
     clearFormats(s, ranges);
     const list: [number, number][] = [];
     eachCell(s, ranges, (x, r, c) => { if (!x.p) list.push([r, c]); }, true);
@@ -389,6 +390,7 @@ export function shiftCells(s: Sheet, g: Range, dir: 'down' | 'right' | 'up' | 'l
   const cut = (m: Range) => intersects(zone, m) && !contains(zone, m) && !(vert ? m.c1 >= zone.c1 && m.c2 <= zone.c2 : m.r1 >= zone.r1 && m.r2 <= zone.r2);
   if (s.meta.merges.some(cut)) throw new EditError("This won't work because it would shift part of a merged cell.");
   if (s.meta.tables.some((t) => cut(t.ref) || (intersects(t.ref, zone) && !contains(zone, t.ref) && !(vert && t.ref.c1 === g.c1 && t.ref.c2 === g.c2)))) throw new EditError("This won't work because it would move cells in a table on your worksheet.");
+  refuseParts(s, ins ? [zone] : [g, vert ? { ...zone, r1: g.r2 + 1 } : { ...zone, c1: g.c2 + 1 }], true); // what moves and what goes must be whole
   s.wb.transact(ins ? 'Insert Cells' : 'Delete Cells', () => {
     const moved: [Cell, number, number][] = [];
     s.each(zone, (x, r, c) => { moved.push([x.p ? { v: null, s: x.s, x: x.x } : x, r, c]); });
