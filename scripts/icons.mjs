@@ -8,7 +8,7 @@ printer search replace eraser wand-sparkles columns-3 rows-3 snowflake zoom-in z
 paperclip calendar star heart flag thumbs-up user users phone mail hash type text-quote circle-dot list list-checks clock hourglass loader-circle barcode git-branch sigma mouse-pointer-click
 layout-grid kanban image-plus calendar-days form chart-gantt expand maximize-2 ellipsis ellipsis-vertical grip-vertical download upload external-link rotate-cw pencil copy-plus panel-right corner-down-left
 arrow-left arrow-right arrow-up arrow-down split circle-help info triangle-alert keyboard moon sun move indent-increase indent-decrease rotate-ccw binary superscript subscript chart-spline shapes arrow-down-wide-narrow
-file-text file-image file-video file-audio file-archive file-code file git-compare-arrows sparkles activity share-2 refresh-cw bookmark database case-sensitive regex whole-word`.split(/\s+/);
+file-text file-image file-video file-audio file-archive file-code file git-compare-arrows sparkles activity share-2 refresh-cw bookmark database case-sensitive regex whole-word ban pipette menu folder-open save square circle sliders-horizontal list-filter arrow-right-left unlink panel-top layers a-arrow-up a-arrow-down omega banknote landmark book-open clipboard-type grid-3x3 square-function square-plus send file-plus table-properties pin funnel-x history equal text-cursor-input`.split(/\s+/);
 const out = {}, missing = [];
 for (const n of new Set(names)) {
   const f = `node_modules/lucide-static/icons/${n}.svg`;

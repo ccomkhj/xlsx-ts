@@ -38,6 +38,8 @@ export interface ControllerOptions {
   maxFileSize?: number;
   onButton?: (e: { sheet: Sheet; table: Table; row: number; column: string }) => void;
   onError?: (message: string) => void;
+  /** Ctrl+S. */
+  onSave?: () => void;
 }
 const REF_BEFORE = /(^=|[-+*/^&=<>,;(:{@\s!])$/;
 
@@ -52,6 +54,8 @@ export class Controller {
   menu: MenuState | null = null;
   toasts: Toast[] = [];
   drawing: string | null = null;
+  /** Whether the grid has keyboard focus. */
+  focused = false;
   painter: { clip: Clip; sticky: boolean } | null = null;
   lastPaste: { range: Range; sheet: Sheet; clip: Clip | null } | null = null;
   lastFill: { src: Range; dst: Range; sheet: Sheet } | null = null;
@@ -65,6 +69,8 @@ export class Controller {
   record: { sheet: Sheet; table: string; row: number } | null = null;
   viewer: { files: Attachment[]; index: number } | null = null;
   recalcMs = 0;
+  /** Chrome state. */
+  ui = { tab: 'Home', ribbon: true, bar: true };
   view: GridView | null = null;
   input: HTMLTextAreaElement | null = null;
   bar: HTMLTextAreaElement | null = null;

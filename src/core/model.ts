@@ -178,4 +178,6 @@ export interface WorkbookMeta {
   /** Theme colours in OOXML order: lt1, dk1, lt2, dk2, accent1-6, hlink, folHlink. */
   theme?: string[];
   protected?: { hash?: string; salt?: string } | null;
+  /** Id of the sheet shown when the workbook opens. */
+  active?: number;
 }

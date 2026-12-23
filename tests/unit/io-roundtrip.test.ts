@@ -1,4 +1,4 @@
-import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { strFromU8, unzipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { CellError } from '../../src/core/errors.js';
 import { fromJSON, toJSON } from '../../src/core/io/json.js';
@@ -9,6 +9,7 @@ import type { Sheet } from '../../src/core/sheet.js';
 import type { Style } from '../../src/core/style.js';
 import type { Workbook } from '../../src/core/workbook.js';
 import { richBook } from '../fixtures/rich.js';
+import { edit } from './io-roundtrip.helpers.js';
 
 /** Files hold resolved colours. */
 const style = (s: Style): Style => { const o: any = { ...s }; for (const k of ['color', 'bg', 'patternColor']) if (o[k]) o[k] = resolveColor(o[k], DEFAULT_THEME); return o; };
@@ -24,16 +25,6 @@ export function dump(wb: Workbook, s: Sheet, keepIds = false) {
   const clean = (x: unknown): unknown => JSON.parse(JSON.stringify(x, (k, v) => (!keepIds && k === 'id' ? undefined : v)));
   if (!Object.keys(cells).length) throw new Error('nothing to compare');
   return clean({ cells, rows: dims(s.rowInfo), cols: dims(s.colInfo), meta: s.meta }) as { cells: Record<string, any>; rows: any; cols: any; meta: any };
-}
-/** Repack a file after editing parts of it, e.g. to pose as another application. */
-export function edit(file: Uint8Array, fn: (parts: Record<string, string>) => void): Uint8Array {
-  const z = unzipSync(file), t: Record<string, string> = {};
-  for (const k of Object.keys(z)) if (/\.(xml|rels|vml)$/.test(k)) t[k] = strFromU8(z[k]);
-  const before = Object.keys(t);
-  fn(t);
-  for (const k of before) if (!(k in t)) delete z[k];
-  for (const k of Object.keys(t)) z[k] = strToU8(t[k]);
-  return zipSync(z);
 }
 
 describe('xlsx round trip', () => {
