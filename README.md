@@ -1,0 +1,242 @@
+# xlsx-ts
+
+A spreadsheet for React and Next.js that works the way Excel does, with the parts of Airtable that Excel lacks: typed fields, file attachments, linked records, and kanban, gallery, calendar, timeline and form views of the same table.
+
+![Budget workbook with formulas, sparklines and a chart](docs/images/sheet.png)
+
+```bash
+npm install @ccomkhj/xlsx-ts
+```
+
+```tsx
+import { Spreadsheet } from '@ccomkhj/xlsx-ts';
+
+export default function Page() {
+  return (
+    <main style={{ height: '100vh' }}>
+      <Spreadsheet defaultValue={[
+        ['Item', 'Cost'],
+        ['Desk', 200],
+        ['Chair', 90],
+        ['Total', '=SUM(B2:B3)'],
+      ]} />
+    </main>
+  );
+}
+```
+
+That is a complete Next.js page. There is no stylesheet to import, no provider and no `dynamic(..., { ssr: false })`: the component marks itself as a client component, renders an empty frame on the server and fills it in the browser. Give it a parent with a height, or pass `height`.
+
+React 18 or newer. One small dependency (`fflate`, for zip files).
+
+## What you get
+
+- **Excel's keyboard and mouse.** Copy, cut and paste with formulas adjusted, to and from Excel and Google Sheets; undo and redo; fill handle; point-and-click formula entry; F2, F4, Ctrl+arrows, Ctrl+D and [more than 70 shortcuts](docs/FEATURES.md#keyboard).
+- **Over 500 functions**, including XLOOKUP, FILTER, LET, LAMBDA, dynamic arrays that spill, structured references and iterative calculation.
+- **Formatting and analysis.** Number formats, conditional formatting, validation, tables, sort and filter, PivotTables, 28 chart types, sparklines, goal seek, comments, protection, print.
+- **Airtable's tables.** 30 field types, attachments, linked records with lookups and rollups, seven ways to view a table, an expanded record editor and comments on records.
+- **Files.** Reads and writes `.xlsx` with styles, charts, tables, validation and conditional formats; CSV; a JSON snapshot for your database.
+- **Collaboration.** Live editing with other people's selections and per-person undo, over any connection.
+- **Size.** A million filled cells scroll at full frame rate. The headless engine runs in Node, route handlers and workers.
+
+The [feature list](docs/FEATURES.md) goes through all of it and says what is missing or different from Excel.
+
+## Use it as a data grid
+
+Pass `rows` and `columns` and handle `onRowsChange`. Records keep their shape: dates stay `Date` or ISO text, and fields without a column are left alone.
+
+```tsx
+'use client';
+import { useState } from 'react';
+import { Spreadsheet, type Column } from '@ccomkhj/xlsx-ts';
+
+interface Item { id: number; name: string; price: number; qty: number; due: string }
+
+const columns: Column<Item>[] = [
+  { field: 'id', header: 'ID', width: 50, readOnly: true },
+  { field: 'name', header: 'Name', width: 180 },
+  { field: 'price', header: 'Price', type: 'currency', options: { symbol: '$' },
+    validate: (v) => (typeof v === 'number' && v >= 0 ? null : 'Enter a price of 0 or more.') },
+  { field: 'qty', header: 'Qty' },
+  { field: 'total', header: 'Total', formula: '[@Price]*[@Qty]', format: '#,##0.00' },
+  { field: 'due', header: 'Due', type: 'date' },
+];
+
+export function Items({ initial }: { initial: Item[] }) {
+  const [rows, setRows] = useState(initial);
+  return (
+    <Spreadsheet<Item>
+      rows={rows}
+      columns={columns}
+      getRowId={(r) => r.id}
+      onRowsChange={(next, { added, updated, removed }) => {
+        setRows(next);
+        // save only what changed: added, updated, removed
+      }}
+      chrome="compact"
+      height={480}
+    />
+  );
+}
+```
+
+## Open and save files
+
+`defaultValue` takes `.xlsx` bytes, a saved snapshot, a two-dimensional array, or named sheets. The ref gives you the workbook back.
+
+```tsx
+'use client';
+import { useRef } from 'react';
+import { Spreadsheet, toJSON, type SpreadsheetRef, type WorkbookJSON } from '@ccomkhj/xlsx-ts';
+
+export function Editor({ saved }: { saved: WorkbookJSON }) {
+  const sheet = useRef<SpreadsheetRef>(null);
+  return (
+    <Spreadsheet
+      ref={sheet}
+      defaultValue={saved}
+      onSave={(wb) => fetch('/api/workbook', { method: 'PUT', body: JSON.stringify(toJSON(wb)) })}
+      height="80vh"
+    />
+  );
+}
+```
+
+Ctrl+S calls `onSave`. Without it, Ctrl+S downloads an `.xlsx`. The File menu opens and exports `.xlsx`, `.csv` and JSON.
+
+| `SpreadsheetRef` | |
+|---|---|
+| `get('B4')`, `set('B4', '=B3*2')`, `set('A1', [[1, 2], [3, 4]])` | Read and write cells |
+| `toXlsx()`, `toCsv()`, `toJSON()`, `load(data)` | Files and snapshots |
+| `select('Sheet2!A1:C3')`, `focus()`, `undo()`, `redo()` | Drive the UI |
+| `exec('insertChart', 'line')` | Run any ribbon command |
+| `workbook`, `sheet`, `controller` | The engine and the UI state |
+
+## Attachments
+
+Files can go in any cell: drop them on the grid, paste them, or use Insert > Attach file. They are embedded as data URLs unless you store them yourself:
+
+```tsx
+'use client';
+import { Spreadsheet } from '@ccomkhj/xlsx-ts';
+
+export const WithUploads = () => (
+  <Spreadsheet
+    uploadFile={async (file) => {
+      const res = await fetch('/api/upload?name=' + encodeURIComponent(file.name), { method: 'POST', body: file });
+      return (await res.json()).url;
+    }}
+    maxFileSize={50 * 1024 * 1024}
+  />
+);
+```
+
+Set `uploadFile` in production. Embedded files travel inside every save and every collaboration message.
+
+## Tables with fields and views
+
+![The Projects table as a kanban board](docs/images/board.png)
+
+Select a range and press Ctrl+T (or Ctrl+L where the browser keeps Ctrl+T), then add fields and views from the Table tab. In code:
+
+```ts
+import { createTable, setViews, Workbook } from '@ccomkhj/xlsx-ts/core';
+
+const wb = new Workbook(), s = wb.sheets[0];
+wb.transact('Set up', () => {
+  wb.setRange(s, 0, 0, [['Task', 'Status', 'Due'], ['Write brief', 'Doing', new Date(2026, 3, 2)], ['Review', 'Next', null]]);
+  const t = createTable(s, { r1: 0, c1: 0, r2: 2, c2: 2 }, {
+    header: true, name: 'Tasks',
+    fields: { Status: { type: 'singleSelect', options: { options: [{ id: 'a', name: 'Next', color: '#cfe2ff' }, { id: 'b', name: 'Doing', color: '#fff3bf' }] } }, Due: { type: 'date' } },
+  });
+  setViews(s, t.id, [{ id: 'board', name: 'Board', type: 'kanban', stackBy: 'Status' }]);
+});
+```
+
+## On the server
+
+`@ccomkhj/xlsx-ts/core` has no React and no DOM. Use it in server components, route handlers, jobs and tests. (The main entry is a client module, so import `Workbook` from `/core` in server code.)
+
+```ts
+import { readXlsx, sheetToCsv, Workbook, writeXlsx } from '@ccomkhj/xlsx-ts/core';
+
+export async function POST(req: Request) {
+  const wb = readXlsx(await req.arrayBuffer());
+  const s = wb.sheets[0];
+  wb.setRange(s, 0, 5, [['Total'], ['=SUM(B:B)']]);
+  console.log(s.value(1, 5), sheetToCsv(s).length);
+  return new Response(writeXlsx(wb) as BodyInit, {
+    headers: { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+  });
+}
+```
+
+Add your own functions once, before calculating, on every side that calculates:
+
+```ts
+import { defineFunction } from '@ccomkhj/xlsx-ts/core';
+
+// 's' = plain value: errors pass through and arrays are handled for you
+defineFunction('NETPRICE', 'Custom', 'gross, [rate]', 'Price without tax', 's', ([gross, rate]) => Number(gross) / (1 + Number(rate ?? 0.19)));
+```
+
+## Work together
+
+One `CollabHost` per document orders the edits; each browser runs a `Collab`. Edits show immediately, merge by cell and by setting, follow rows and columns that others insert or delete, and undo takes back only your own changes. After a dropped connection the client resumes where it was.
+
+```tsx
+'use client';
+import { useEffect, useState } from 'react';
+import { connectCollab, Spreadsheet, Workbook } from '@ccomkhj/xlsx-ts';
+
+export function Shared({ url, name }: { url: string; name: string }) {
+  const [collab, setCollab] = useState<ReturnType<typeof connectCollab>>();
+  useEffect(() => { const c = connectCollab(new Workbook(), url, { name }); setCollab(c); return () => c.disconnect(); }, [url, name]);
+  return collab ? <Spreadsheet collab={collab} user={name} height="100vh" /> : null;
+}
+```
+
+The server, here with [`ws`](https://www.npmjs.com/package/ws):
+
+```js
+import { WebSocketServer } from 'ws';
+import { CollabHost, toJSON } from '@ccomkhj/xlsx-ts/core';
+
+const host = new CollabHost(await loadSnapshot(), { onChange: (h) => saveSoon(toJSON(h.workbook)) });
+new WebSocketServer({ port: 4000 }).on('connection', (ws) => {
+  const link = host.connect((m) => ws.send(m));
+  ws.on('message', (m) => link.receive(String(m)));
+  ws.on('close', link.close);
+});
+```
+
+`loadSnapshot` and `saveSoon` are yours. Check who is connecting before you call `connect`, and pass `allow` to keep viewers from editing. Next.js route handlers don't hold WebSockets, so run the host as a small separate process.
+
+## Props
+
+| Prop | |
+|---|---|
+| `defaultValue`, `workbook` | Initial content, or a `Workbook` you own |
+| `rows`, `columns`, `onRowsChange`, `getRowId` | Bind an array of records |
+| `collab`, `cursors` | Live editing, or only other people's selections |
+| `onChange`, `onSelectionChange`, `onSave`, `onOpen`, `onError`, `onButton` | Events |
+| `uploadFile`, `maxFileSize` | Attachment storage |
+| `readOnly`, `user`, `users` | Permissions and people |
+| `theme` (`light`, `dark`, `auto`), `accent` | Look |
+| `chrome` (`full`, `compact`, `minimal`), `ribbon`, `formulaBar`, `sheetTabs`, `statusBar` | How much of the interface to show |
+| `toolbarLeft`, `toolbarRight`, `menuItems` | Add your own controls and menu entries |
+| `height`, `width`, `style`, `className`, `autoFocus`, `fileName` | Placement |
+
+Every prop is documented in the type declarations.
+
+## Develop
+
+```bash
+npm install
+npm run dev        # playground at http://127.0.0.1:5199
+npm test           # engine tests
+npm run e2e        # browser tests
+npm run build      # dist/
+```
+
+MIT licensed. Icons are from [Lucide](THIRD_PARTY_NOTICES.md).

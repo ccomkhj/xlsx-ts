@@ -1,0 +1,123 @@
+# Features
+
+What the component does, compared with Excel and Airtable, and where it falls short of them. "Tested" claims below come from this repository's unit and browser tests and from comparing results with LibreOffice; nothing here has been checked in a running copy of Microsoft Excel yet.
+
+## Spreadsheet
+
+| Area | Included |
+|---|---|
+| Editing | Enter and edit modes, in-cell and formula-bar editing, point mode across sheets, function autocomplete with argument hints, matching-bracket and reference colours, autocomplete from the column, line breaks, IME input |
+| Clipboard | Copy and cut with adjusted references, multiple ranges, paste special (values, formulas, formats, widths, transpose, skip blanks, arithmetic, link), HTML and text to and from other programs, format painter, pictures |
+| Fill | Numbers, dates, weekdays, months, text with numbers, custom lists, growth and linear series, right-drag options, double-click to fill down, flash fill |
+| Rows and columns | Insert, delete, hide, group, auto-fit, freeze, 1,048,576 rows by 16,384 columns |
+| Formatting | Fonts, fills, borders including diagonal, alignment, wrap, rotation, merge, cell styles, all number format codes including sections, conditions, fractions and elapsed time |
+| Conditional formatting | Cell rules, top and bottom, average, duplicates, dates, formula, colour scales, data bars, icon sets |
+| Validation | Lists, numbers, dates, text length, formula, input and error messages |
+| Data | Sort by value, colour or custom list on several levels; filters with conditions, colours, top N and search; remove duplicates; text to columns; subtotals; goal seek |
+| Tables | Banded styles, calculated columns, totals row, structured references, automatic growth |
+| PivotTables | Rows, columns, values, filters, date and number grouping, show values as, drill-down |
+| Charts | Column, bar, line, area (plain, stacked, 100%), pie, doughnut, scatter, bubble, radar, combo, waterfall, funnel, treemap, histogram, box plot, candlestick, heatmap, gauge; trend lines, secondary axis, data labels, PNG and SVG export |
+| Review | Threaded comments, notes, sheet and workbook protection, change history |
+| Other | Sparklines, pictures, shapes, links, named ranges, trace precedents and dependents, find and replace with wildcards, print with page setup, dark mode, touch |
+
+## Formulas
+
+Over 500 functions: math, statistics, text, dates, lookup, logic, finance, engineering, database and array functions, including `LET`, `LAMBDA`, `MAP`, `REDUCE`, `SCAN`, `FILTER`, `SORTBY`, `UNIQUE`, `XLOOKUP`, `TEXTSPLIT`, `GROUPBY` and `PIVOTBY`. Results spill, `#` and `@` work, and iterative calculation can be switched on for circular references.
+
+Differences from Excel:
+
+- `CUBE*`, `WEBSERVICE`, `RTD` and other functions that need Excel's servers or add-ins return an error. A file that uses them keeps the last calculated value.
+- `FORECAST.ETS` uses the same method, but its fitted parameters, and so the last digits, can differ.
+- Arrays of references are not supported, e.g. `SUBTOTAL(3, OFFSET(A1, ROW(1:9), 0))`.
+- `IMAGE` returns its address; the picture is not drawn.
+- PivotTables have no calculated fields.
+- Trimmed references such as `A1:.A100` are not read.
+- VBA macros and Office Scripts do not run.
+
+## Fields and views
+
+| Area | Included |
+|---|---|
+| Text and numbers | Single line, long text, number, currency, percent, progress, rating, duration, barcode, URL, email, phone |
+| Choices | Single select, multiple select, checkbox, user |
+| Dates | Date, date and time |
+| Files | Attachments with thumbnails, full-window preview, drag and drop, paste, your own upload function |
+| Relations | Linked records, lookup, rollup, count |
+| Computed | Formula, autonumber, created and modified time, created and modified by, button |
+| Views | Sheet, grouped grid, kanban, gallery, calendar, timeline, form |
+| View settings | Filters with and/or, sorts, groups up to several levels, hidden and reordered fields, colours, row height, summaries, search; saved with the workbook |
+| Records | Expanded editor, comments, duplicate, previous and next |
+
+All of this is the same data as the sheet: a formula can sum a kanban column, and a pasted range fills typed fields.
+
+Not included: automations, interface designer, record-level permissions, synced tables, and Airtable's scripting and extension marketplace. `onChange`, `onButton` and the headless engine are the hooks for building those in your app.
+
+## Files
+
+`.xlsx` files are read and written with values, formulas, styles, merges, sizes, frozen panes, tables, filters, conditional formats, validation, names, comments, pictures, charts, sparklines, protection and page setup. These do not survive a trip through `.xlsx` unchanged:
+
+- PivotTables from other programs are read as plain cells. Ours are written as cells plus a private part that this package reads back.
+- Attachments, field types and views are stored in that private part. Excel keeps the cell text and ignores the rest, and drops it when it saves the file.
+- Waterfall, funnel, treemap, histogram, box plot, heatmap and gauge charts are written as the nearest classic chart.
+- Theme colours become plain colours, gradient fills become solid, and grouped shapes are separated.
+- Macros and form controls are not kept.
+
+Use `toJSON` for your own storage. It keeps everything.
+
+## Collaboration
+
+Edits are ordered by one host per document, and every copy ends up the same; a test makes random conflicting edits from three people and compares the results. When two people change the same cell or the same setting at once, the edit that reaches the host last wins. Values, formats and comments of one cell count separately.
+
+## Performance
+
+Measured in this repository on a cloud container, so treat them as rough:
+
+| | |
+|---|---|
+| Draw a frame while scrolling 1.2 million filled cells | 2 ms typical |
+| Recalculate 100,000 formulas after one edit | 0.1 s |
+| Load and calculate 100,000 formulas | 1.5 s |
+| Read or write an `.xlsx` with 1,000,000 cells | 1 to 2 s each |
+| Added to a Next.js page | about 380 kB, compressed |
+
+## Keyboard
+
+On a Mac, Cmd works in place of Ctrl. Press the shortcut list button in the File menu to search these.
+
+| Edit | |
+|---|---|
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste |
+| Ctrl+Shift+V, Ctrl+Alt+V | Paste values, paste special |
+| F2, Alt+Enter, Ctrl+Enter | Edit, line break, fill the selection |
+| Ctrl+D, Ctrl+R, Ctrl+E | Fill down, fill right, flash fill |
+| Ctrl+;, Ctrl+Shift+:, Ctrl+' | Date, time, formula from above |
+| F4 | Repeat; while editing, cycle `$` |
+
+| Move and select | |
+|---|---|
+| Ctrl+Arrow, Shift+Arrow | Edge of the data, extend |
+| Ctrl+Home, Ctrl+End | First cell, last used cell |
+| Ctrl+A, Ctrl+Space, Shift+Space | Region then all, column, row |
+| Ctrl+G, Ctrl+F, Ctrl+H | Go to, find, replace |
+| Ctrl+PageUp, Ctrl+PageDown | Previous, next sheet |
+| F8, Alt+; | Extend mode, visible cells |
+
+| Formulas and data | |
+|---|---|
+| Alt+=, Shift+F3, Ctrl+F3 | AutoSum, insert function, names |
+| Ctrl+Shift+Enter, F9 | Array formula, calculate |
+| Ctrl+[, Ctrl+], Ctrl+` | Precedents, dependents, show formulas |
+| Ctrl+L, Ctrl+Shift+L, Alt+Down | Table, filter, open the list |
+| Ctrl+Shift+Plus, Ctrl+- | Insert, delete |
+| Ctrl+9, Ctrl+0 | Hide rows, hide columns |
+| F11, Ctrl+Q | Chart, quick analysis |
+
+| Format and records | |
+|---|---|
+| Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+5 | Bold, italic, underline, strikethrough |
+| Ctrl+1 | Format cells |
+| Ctrl+Shift+~ ! $ % # | General, number, currency, percent, date |
+| Ctrl+K, Shift+F2, Ctrl+Alt+M | Link, note, comment |
+| Ctrl+Shift+K, Space | Expand record, toggle or preview |
+| Ctrl+S, Ctrl+P | Save, print |
