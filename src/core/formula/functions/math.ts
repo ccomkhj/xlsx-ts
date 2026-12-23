@@ -1,5 +1,6 @@
 import { MAX_COLS, MAX_ROWS } from '../../address.js';
 import { CellError, ERR } from '../../errors.js';
+import { running } from './running.js';
 import { bool, eachNumber, eachValue, finite, int, num, numbers, str } from '../coerce.js';
 import type { EvalContext } from '../evaluate.js';
 import { def } from '../registry.js';
@@ -24,7 +25,7 @@ export const intT = (v: Scalar | undefined) => Math.trunc(numT(v));
 /** Drop binary noise beyond the 15 significant digits Excel keeps. */
 export const tidy = (n: number) => (Number.isFinite(n) ? +n.toPrecision(15) : finite(n));
 
-def('SUM', 'Math', 'number1, [number2], ...', 'Adds its arguments', 'a', (args) => ksum((cb) => eachNumber(args, cb)));
+def('SUM', 'Math', 'number1, [number2], ...', 'Adds its arguments', 'a', (args, cx) => { const q = running(args, cx); if (q) { if (q.err) throw q.err; return q.sum; } return ksum((cb) => eachNumber(args, cb)); });
 def('SEQUENCE', 'Array', 'rows, [columns], [start], [step]', 'Generates a list of sequential numbers in an array', 's', ([r, c, s, st]) => {
   const R = r === null ? 1 : int(r), C = c === undefined || c === null ? 1 : int(c), a = s === undefined || s === null ? 1 : num(s), d = st === undefined || st === null ? 1 : num(st);
   if (R < 1 || C < 1) throw ERR.CALC;

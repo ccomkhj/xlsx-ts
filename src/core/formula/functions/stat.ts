@@ -1,5 +1,6 @@
 import { serialToParts } from '../../dates.js';
 import { CellError, ERR } from '../../errors.js';
+import { running } from './running.js';
 import { bool, eachNumber, eachValue, finite, int, num, numbers, numbersA } from '../coerce.js';
 import type { EvalContext } from '../evaluate.js';
 import { alias, def } from '../registry.js';
@@ -90,17 +91,17 @@ const df = (v: Scalar) => { const n = int(v); if (n < 1 || n > 1e10) throw ERR.N
 const LIST = 'number1, [number2], ...', LISTA = 'value1, [value2], ...';
 const agg = (name: string, desc: string, f: (a: number[]) => number, sig = LIST, get = numbers) => def(name, 'Statistical', sig, desc, 'a', (args) => finite(f(get(args))));
 agg('AVEDEV', 'Returns the average of the absolute deviations of data points from their mean', (a) => { if (!a.length) throw ERR.NUM; const m = mean(a); return sumOf(a.map((x) => Math.abs(x - m))) / a.length; });
-def('AVERAGE', 'Statistical', LIST, 'Returns the average (arithmetic mean) of its arguments', 'a', (args) => { let n = 0; const s = ksum((cb) => eachNumber(args, (x) => { n++; cb(x); })); if (!n) throw ERR.DIV0; return s / n; });
+def('AVERAGE', 'Statistical', LIST, 'Returns the average (arithmetic mean) of its arguments', 'a', (args, cx) => { const q = running(args, cx); if (q) { if (q.err) throw q.err; if (!q.count) throw ERR.DIV0; return q.sum / q.count; } let n = 0; const s = ksum((cb) => eachNumber(args, (x) => { n++; cb(x); })); if (!n) throw ERR.DIV0; return s / n; });
 agg('AVERAGEA', 'Returns the average of its arguments, counting text as 0 and TRUE as 1', mean, LISTA, numbersA);
-def('COUNT', 'Statistical', LISTA, 'Counts the cells that contain numbers', 'a', (args) => {
+def('COUNT', 'Statistical', LISTA, 'Counts the cells that contain numbers', 'a', (args, cx) => { const q = running(args, cx); if (q) { return q.count; }
   let n = 0;
   eachValue(args, (v, direct) => { if (typeof v === 'number' || (direct && (v === null || typeof v === 'boolean' || (typeof v === 'string' && textToNumber(v) !== null)))) n++; });
   return n;
 });
 def('COUNTA', 'Statistical', LISTA, 'Counts the cells that are not empty', 'a', (args) => { let n = 0; eachValue(args, (v, direct) => { if (v !== null || direct) n++; }); return n; });
 def('COUNTBLANK', 'Statistical', 'range', 'Counts the empty cells in a range', 'a', ([v]) => { const g = refArg(v); let n = g.rows * g.cols; g.each((x) => { if (x !== '') n--; }); return n; });
-def('MAX', 'Statistical', LIST, 'Returns the largest value in a set of values', 'a', (args) => { let m = -Infinity; eachNumber(args, (x) => { if (x > m) m = x; }); return m === -Infinity ? 0 : m; });
-def('MIN', 'Statistical', LIST, 'Returns the smallest value in a set of values', 'a', (args) => { let m = Infinity; eachNumber(args, (x) => { if (x < m) m = x; }); return m === Infinity ? 0 : m; });
+def('MAX', 'Statistical', LIST, 'Returns the largest value in a set of values', 'a', (args, cx) => { const q = running(args, cx); if (q) { if (q.err) throw q.err; return q.count ? q.max : 0; } let m = -Infinity; eachNumber(args, (x) => { if (x > m) m = x; }); return m === -Infinity ? 0 : m; });
+def('MIN', 'Statistical', LIST, 'Returns the smallest value in a set of values', 'a', (args, cx) => { const q = running(args, cx); if (q) { if (q.err) throw q.err; return q.count ? q.min : 0; } let m = Infinity; eachNumber(args, (x) => { if (x < m) m = x; }); return m === Infinity ? 0 : m; });
 agg('MAXA', 'Returns the largest value, counting text as 0 and TRUE as 1', maxOf, LISTA, numbersA);
 agg('MINA', 'Returns the smallest value, counting text as 0 and TRUE as 1', minOf, LISTA, numbersA);
 agg('MEDIAN', 'Returns the median, the number in the middle of the set', median);

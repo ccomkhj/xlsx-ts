@@ -87,6 +87,8 @@ Measured in this repository on a cloud container, so treat them as rough:
 | Draw a frame while scrolling 1.2 million filled cells | 2 ms typical |
 | Recalculate 100,000 formulas after one edit | 0.1 s |
 | Load and calculate 100,000 formulas | 1.5 s |
+| Calculate 100,000 running totals (`SUM(A$1:A1)` filled down) | 0.5 s |
+| Insert a row above 100,000 formulas | 0.3 s |
 | Read or write an `.xlsx` with 1,000,000 cells | 1 to 2 s each |
 | Added to a Next.js page | about 400 kB with gzip, 330 kB with Brotli |
 
