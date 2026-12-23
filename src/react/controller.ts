@@ -71,11 +71,15 @@ export class Controller {
   viewOf = new Map<number, { table: string; view: string } | null>();
   record: { sheet: Sheet; table: string; row: number } | null = null;
   viewer: { files: Attachment[]; index: number } | null = null;
+  /** Text in the search box of the active record view. */
+  viewSearch = '';
   recalcMs = 0;
   /** Used for downloads. */
   fileName = '';
   /** Chrome state. */
-  ui = { tab: 'Home', ribbon: true, bar: true };
+  ui = { tab: 'Home', ribbon: true, bar: true, /** Record views start with the ribbon collapsed. */ viewRibbon: false };
+  get ribbonOpen() { return this.viewOf.get(this.sheet.id) ? this.ui.viewRibbon : this.ui.ribbon; }
+  set ribbonOpen(on: boolean) { this.ui = this.viewOf.get(this.sheet.id) ? { ...this.ui, viewRibbon: on } : { ...this.ui, ribbon: on }; }
   view: GridView | null = null;
   input: HTMLTextAreaElement | null = null;
   bar: HTMLTextAreaElement | null = null;

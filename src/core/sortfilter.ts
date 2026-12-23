@@ -208,12 +208,14 @@ export function distinctValues(s: Sheet, t: FilterTarget, col: number, limit = 1
 }
 
 // ---- record views ------------------------------------------------------------------------------------------------
+/** Views refer to columns by id; names are accepted too. */
+export const fieldIndex = (t: Table, key: string | undefined) => { if (!key) return -1; const i = t.columns.findIndex((c) => c.id === key); return i >= 0 ? i : t.columns.findIndex((c) => c.name === key); };
 const isGroup = (x: ViewFilter | ViewFilterGroup): x is ViewFilterGroup => 'items' in x;
 export function matchesFilter(s: Sheet, t: Table, r: number, f: ViewFilterGroup | undefined): boolean {
   if (!f?.items.length) return true;
   const one = (x: ViewFilter | ViewFilterGroup): boolean => {
     if (isGroup(x)) return matchesFilter(s, t, r, x);
-    const i = t.columns.findIndex((c) => c.name === x.column);
+    const i = fieldIndex(t, x.column);
     return i < 0 || testCondition(x.cond, s.value(r, t.ref.c1 + i), displayText(s, r, t.ref.c1 + i));
   };
   return f.join === 'or' ? f.items.some(one) : f.items.every(one);
@@ -226,7 +228,7 @@ export function viewRows(s: Sheet, t: Table, v: { filter?: ViewFilterGroup; sort
     if (q) { let hit = false; for (let c = d.c1; c <= d.c2 && !hit; c++) hit = displayText(s, r, c).toLowerCase().includes(q); if (!hit) continue; }
     rows.push(r);
   }
-  const keys = (v.sorts ?? []).map((k) => ({ i: t.columns.findIndex((c) => c.name === k.column), desc: k.desc })).filter((k) => k.i >= 0);
+  const keys = (v.sorts ?? []).map((k) => ({ i: fieldIndex(t, k.column), desc: k.desc })).filter((k) => k.i >= 0);
   if (keys.length) {
     const orders = keys.map((k) => { const o = t.columns[k.i].options?.options; return o ? new Map(o.map((x, i) => [x.name, i])) : null; });
     rows.sort((a, b) => {

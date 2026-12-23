@@ -20,6 +20,7 @@ function band(s: Sheet, t: Table, r: number): number {
   return b.at[r - d.r1] & 1;
 }
 /** Effective look of a cell: table style, then cell format, then conditional formats. */
+const TYPED = new WeakMap<Table, boolean>(), typed = (t: Table) => { let b = TYPED.get(t); if (b === undefined) TYPED.set(t, (b = t.columns.some((c) => c.type))); return b; };
 export function lookAt(s: Sheet, cfe: CfEngine, r: number, c: number, t: GridTheme): Look {
   const theme = s.wb.meta.theme;
   let st = s.style(r, c), bg = resolveColor(st.bg, theme), color = resolveColor(st.color, theme), table: Table | null = null, part: Look['part'] = null, tc: TableColors | undefined;
@@ -33,6 +34,7 @@ export function lookAt(s: Sheet, cfe: CfEngine, r: number, c: number, t: GridThe
       if (table.banded !== false) bg ??= odd ? tc.band2 : t.dark && tc.band1 && !tc.fg ? undefined : tc.band1; else bg ??= tc.band2;
       if (table.bandedCols && ((c - table.ref.c1) & 1) === 0) bg ??= tc.band1;
       color ??= tc.fg;
+      if (!st.valign && typed(table)) st = { ...st, valign: 'middle' }; // chips and text share a line
       if ((table.firstCol && c === table.ref.c1) || (table.lastCol && c === table.ref.c2)) st = { ...st, bold: true };
     }
     if (t.dark && part === 'body' && st.bg === undefined && bg && tc.fg !== '#ffffff') bg = undefined;

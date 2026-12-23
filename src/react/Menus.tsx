@@ -19,6 +19,7 @@ export function Menus({ extra }: { extra?: (m: MenuState, c: Controller) => Item
   const c = useCtl(), m = c.menu; if (!m) return null; const close = () => { c.closeMenu(); c.focus(); }, pop = { x: m.x, y: m.y, onClose: close };
   switch (m.type) {
     case 'cell': case 'row': case 'col': case 'drawing': return <Popover key={m.x + '|' + m.y} {...pop} focus width={244} role="presentation"><Menu focus label="Context menu" items={[...(m.type === 'drawing' ? drawingItems(c) : cellItems(c, m)), ...(extra?.(m, c) ?? [])]} onDone={close} /></Popover>;
+    case 'custom': return <Popover key={m.x + '|' + m.y} {...pop} focus width={210} role="presentation"><Menu focus label="Context menu" items={m.items} onDone={close} /></Popover>;
     case 'filter': return <Popover key={m.c} {...pop} right={m.right} width={268} label="Filter"><FilterMenu r={m.r} col={m.c} close={close} /></Popover>;
     case 'choices': return <Popover key={`${m.r}|${m.c}`} {...pop} focus width={Math.max(220, m.w)} label="Options"><Choices r={m.r} col={m.c} close={close} /></Popover>;
     case 'date': return <Popover {...pop} width={252} label="Choose a date"><CalendarPick r={m.r} col={m.c} close={close} /></Popover>;

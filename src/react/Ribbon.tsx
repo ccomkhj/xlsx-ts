@@ -32,15 +32,15 @@ export function Ribbon({ left, right }: { left?: ReactNode; right?: ReactNode })
       <div className="xts-ribbon-tabs" role="tablist" aria-label="Ribbon">
         {left}
         <DropMenu title="File" label="File" caret={false} className="xts-file" items={() => fileMenu(c)} />
-        {tabs.map((k) => <button key={k} type="button" role="tab" aria-selected={k === tab && c.ui.ribbon} className={cx('xts-tab', k === tab && c.ui.ribbon && 'xts-on', k === 'Table' && 'xts-ctx')} onMouseDown={(e) => e.preventDefault()} onClick={() => { c.ui = { ...c.ui, tab: k, ribbon: !(c.ui.ribbon && k === tab) || c.ui.tab !== k ? true : true }; c.notify(); }} onDoubleClick={x('toggleRibbon')}>{k}</button>)}
+        {tabs.map((k) => <button key={k} type="button" role="tab" aria-selected={k === tab && c.ribbonOpen} className={cx('xts-tab', k === tab && c.ribbonOpen && 'xts-on', k === 'Table' && 'xts-ctx')} onMouseDown={(e) => e.preventDefault()} onClick={() => { c.ui = { ...c.ui, tab: k }; c.ribbonOpen = true; c.notify(); }} onDoubleClick={x('toggleRibbon')}>{k}</button>)}
         <span className="xts-spacer" />
         {!c.readOnly && <><Btn icon="undo-2" title={c.wb.canUndo ? `Undo ${c.wb.undoStack[c.wb.undoStack.length - 1].label}` : 'Undo'} hint="Ctrl+Z" disabled={!c.wb.canUndo} onClick={x('undo')} /><Btn icon="redo-2" title="Redo" hint="Ctrl+Y" disabled={!c.wb.canRedo} onClick={x('redo')} /></>}
         {chart && !c.readOnly && <Btn icon="chart-column" label="Edit chart" title="Edit chart" onClick={x('editChart')} />}
         <Btn icon="search" title="Find" hint="Ctrl+F" onClick={x('find')} /><Btn icon="message-square" title="Comments" on={c.panel?.type === 'comments'} onClick={x('comments')} />
         {right}
-        <Btn icon={c.ui.ribbon ? 'chevron-up' : 'chevron-down'} title={c.ui.ribbon ? 'Collapse the ribbon' : 'Show the ribbon'} hint="Ctrl+F1" onClick={x('toggleRibbon')} />
+        <Btn icon={c.ribbonOpen ? 'chevron-up' : 'chevron-down'} title={c.ribbonOpen ? 'Collapse the ribbon' : 'Show the ribbon'} hint="Ctrl+F1" onClick={x('toggleRibbon')} />
       </div>
-      {c.ui.ribbon && <div className="xts-ribbon-body" role="tabpanel" aria-label={tab} data-own-scroll>{tab === 'Home' ? <Home /> : tab === 'Insert' ? <Insert /> : tab === 'Formulas' ? <Formulas /> : tab === 'Data' ? <Data /> : tab === 'Review' ? <Review /> : tab === 'View' ? <View /> : <TableTab />}</div>}
+      {c.ribbonOpen && <div className="xts-ribbon-body" role="tabpanel" aria-label={tab} data-own-scroll>{tab === 'Home' ? <Home /> : tab === 'Insert' ? <Insert /> : tab === 'Formulas' ? <Formulas /> : tab === 'Data' ? <Data /> : tab === 'Review' ? <Review /> : tab === 'View' ? <View /> : <TableTab />}</div>}
     </div>
   );
 }

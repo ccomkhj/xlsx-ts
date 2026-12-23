@@ -25,8 +25,8 @@ export async function openWorkbook(f: File | Blob, name = (f as File).name ?? ''
 function decode(b: Uint8Array): string { if (b[0] === 0xff && b[1] === 0xfe) return new TextDecoder('utf-16le').decode(b); if (b[0] === 0xfe && b[1] === 0xff) return new TextDecoder('utf-16be').decode(b); try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { return new TextDecoder('windows-1252').decode(b); } }
 export function importSheets(c: Controller, from: Workbook) { c.run(() => { const s = importWorkbook(c.wb, from).find((x) => !x.meta.hidden); if (s) c.activate(s); }); }
 Object.assign(COMMANDS, {
-  toggleRibbon: (c) => { c.ui = { ...c.ui, ribbon: !c.ui.ribbon }; c.notify(); }, toggleFormulaBar: (c) => { c.ui = { ...c.ui, bar: !c.ui.bar }; c.notify(); },
-  ribbonTab: (c, t: string) => { c.ui = { ...c.ui, tab: t, ribbon: true }; c.notify(); },
+  toggleRibbon: (c) => { c.ribbonOpen = !c.ribbonOpen; c.notify(); }, toggleFormulaBar: (c) => { c.ui = { ...c.ui, bar: !c.ui.bar }; c.notify(); },
+  ribbonTab: (c, t: string) => { c.ui = { ...c.ui, tab: t }; c.ribbonOpen = true; c.notify(); },
   openFile: async (c, o: { add?: boolean; file?: File } = {}) => {
     if (c.readOnly) return; const f = o.file ?? (await c.pickFiles('.xlsx,.xlsm,.csv,.tsv,.txt,.json', false))[0]; if (!f) return;
     try { const wb = await openWorkbook(f); if (o.add) importSheets(c, wb); else if (c.options.onOpen) { c.options.onOpen(wb, f.name); } } catch (e) { c.toast(e instanceof Error ? e.message : 'The file could not be opened.', 'error'); }

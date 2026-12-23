@@ -218,8 +218,13 @@ function restyle(s: Sheet, r: number, c: number, fn: (id: number, r: number, c: 
   s.wb.putCell(s, r, c, { v: x?.p ? null : x?.v ?? null, f: x?.f, s: n, x: x?.x });
 }
 export function setStyle(s: Sheet, ranges: Range[], patch: StylePatch, label?: string) {
-  const key = JSON.stringify(patch);
-  mapStyle(s, ranges, (id) => s.wb.styles.patch(id, patch, key), label);
+  const key = JSON.stringify(patch), go = () => mapStyle(s, ranges, (id) => s.wb.styles.patch(id, patch, key), label);
+  if (!patch.size || patch.size <= 11) { go(); return; }
+  // rows without a set height grow with the font, as in Excel
+  s.wb.transact(label ?? 'Format Cells', () => {
+    go(); const h = Math.round(patch.size! * 1.7 + 1.5);
+    for (const g of ranges) if (!isFullCols(g)) for (let r = g.r1; r <= Math.min(g.r2, g.r1 + 2000); r++) { const d = s.rowInfo.get(r); if (!d?.fixed && (d?.size ?? 20) < h) s.wb.putDim(s, 'row', r, { size: h, fixed: undefined }); }
+  });
 }
 export type BorderKind = 'none' | 'all' | 'outer' | 'inside' | 'top' | 'bottom' | 'left' | 'right' | 'insideH' | 'insideV' | 'topBottom' | 'thickOuter' | 'doubleBottom' | 'thickBottom';
 export function setBorders(s: Sheet, ranges: Range[], kind: BorderKind, b: Border = { style: 'thin' }) {

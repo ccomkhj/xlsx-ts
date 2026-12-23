@@ -22,6 +22,7 @@ import { rangeOfRef, refsIn } from './refs.js';
 
 type Cmd = (c: Controller, arg?: any) => void;
 const add = (o: Record<string, Cmd>) => Object.assign(COMMANDS, o);
+let lastPatch = { key: '', at: 0 };
 const at = (c: Controller, p?: Partial<Pos>) => ({ r: p?.r ?? c.sel.active.r, c: p?.c ?? c.sel.active.c });
 const toggle = (k: 'bold' | 'italic' | 'strike'): Cmd => (c) => c.format({ [k]: c.activeStyle[k] ? null : true }, k[0].toUpperCase() + k.slice(1));
 const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
@@ -229,19 +230,24 @@ add({
   deleteField: (c, o: { table?: string; col?: string } = {}) => { const t = tableOf(c, o.table), id = o.col ?? t?.columns[c.sel.active.c - t.ref.c1]?.id; if (t && id && c.guard([t.ref])) c.run(() => T.deleteColumn(c.sheet, t.id, id)); },
   expandRecord: (c, o: { table?: string; row?: number } = {}) => { const t = tableOf(c, o.table); if (!t) return; const d = T.dataRange(t), r = o.row ?? c.sel.active.r; if (r >= d.r1 && r <= d.r2) { c.record = { sheet: c.sheet, table: t.id, row: r }; c.notify(); } },
   closeRecord: (c) => { c.record = null; c.notify(); c.focus(); },
-  showView: (c, v: { table: string; view: string } | null) => { if (v) c.viewOf.set(c.sheet.id, v); else c.viewOf.delete(c.sheet.id); c.menu = null; c.notify(); },
+  showView: (c, v: { table: string; view: string } | null) => { if (v) c.viewOf.set(c.sheet.id, v); else c.viewOf.delete(c.sheet.id); c.menu = null; c.viewSearch = ''; if (c.panel && c.panel.type !== 'comments') c.panel = null; c.notify(); },
   addView: (c, { table, type, name: n }: { table?: string; type: TableView['type']; name?: string }) => {
     let t = tableOf(c, table) ?? c.sheet.meta.tables[0]; if (!t) { c.toast('Create a table first (Insert › Table).'); return; } const has = t.views ?? [], id = uid(), find = (...k: string[]) => t!.columns.find((x) => k.includes(x.type ?? ''))?.id, label = { grid: 'Grid', kanban: 'Kanban', gallery: 'Gallery', calendar: 'Calendar', form: 'Form', timeline: 'Timeline' }[type];
     let nm = n ?? label; for (let i = 2; has.some((x) => x.name === nm); i++) nm = `${n ?? label} ${i}`;
     const dates = t.columns.filter((x) => /^(date|datetime|createdTime)$/.test(x.type ?? ''));
-    const v: TableView = { id, name: nm, type, ...(type === 'kanban' ? { stackBy: find('singleSelect', 'user', 'checkbox') } : {}), ...(type === 'gallery' || type === 'kanban' ? { cover: find('attachment') } : {}), ...(type === 'calendar' ? { dateColumn: dates[0]?.id } : {}), ...(type === 'timeline' ? { dateColumn: dates[0]?.id, endColumn: dates[1]?.id } : {}) };
+    const v: TableView = { id, name: nm, type, ...(type === 'kanban' || type === 'gallery' ? { hidden: t.columns.slice(1).filter((x) => x.type !== 'attachment').slice(5).map((x) => x.id) } : {}), ...(type === 'kanban' ? { stackBy: find('singleSelect', 'user', 'checkbox') } : {}), ...(type === 'gallery' || type === 'kanban' ? { cover: find('attachment') } : {}), ...(type === 'calendar' ? { dateColumn: dates[0]?.id } : {}), ...(type === 'timeline' ? { dateColumn: dates[0]?.id, endColumn: dates[1]?.id } : {}) };
     c.run(() => T.setViews(c.sheet, t!.id, [...has, v])); COMMANDS.showView(c, { table: t.id, view: id });
   },
-  updateView: (c, { table, view, patch }: { table: string; view: string; patch: Partial<TableView> }) => { const t = tableOf(c, table); if (t && !c.readOnly) c.run(() => T.setViews(c.sheet, t.id, (t.views ?? []).map((v) => (v.id === view ? { ...v, ...patch } : v)))); },
+  updateView: (c, { table, view, patch }: { table: string; view: string; patch: Partial<TableView> }) => {
+    const t = tableOf(c, table); if (!t || c.readOnly) return; const key = view + Object.keys(patch), now = Date.now(), go = () => T.setViews(c.sheet, t.id, (t.views ?? []).map((v) => (v.id === view ? { ...v, ...patch } : v)));
+    // typing in a filter or dragging a width is one undo step
+    const same = lastPatch.key === key && now - lastPatch.at < 1500 && c.wb.undoStack[c.wb.undoStack.length - 1]?.label === 'Edit View' && !c.wb.canRedo; lastPatch = { key, at: now }; c.run(() => { if (same) c.wb.amend(go); else c.wb.transact('Edit View', go); });
+  },
+  setViews: (c, { table, views }: { table: string; views: TableView[] }) => { const t = tableOf(c, table); if (t && !c.readOnly) c.run(() => T.setViews(c.sheet, t.id, views)); },
   removeView: (c, { table, view }) => { const t = tableOf(c, table); if (t && !c.readOnly) { c.run(() => T.setViews(c.sheet, t.id, (t.views ?? []).filter((v) => v.id !== view))); if (c.viewOf.get(c.sheet.id)?.view === view) COMMANDS.showView(c, null); } },
 
   // ---- comments
-  addComment: (c, { r, c: k, text }) => { if (c.readOnly || !text.trim()) return; const old = c.sheet.cell(r, k)?.x?.thread, e: CommentEntry = { id: uid(), author: c.wb.user, text: text.trim(), at: new Date().toISOString() }; c.run(() => E.patchExtra(c.sheet, r, k, { thread: { ...old, resolved: undefined, entries: [...(old?.entries ?? []), e] } })); },
+  addComment: (c, { r, c: k, text, sheet = c.sheet }: { r: number; c: number; text: string; sheet?: Sheet }) => { if (c.readOnly || !text.trim()) return; const old = sheet.cell(r, k)?.x?.thread, e: CommentEntry = { id: uid(), author: c.wb.user, text: text.trim(), at: new Date().toISOString() }; c.run(() => E.patchExtra(sheet, r, k, { thread: { ...old, resolved: undefined, entries: [...(old?.entries ?? []), e] } })); },
   resolveComment: (c, { r, c: k, on }) => { const t = c.sheet.cell(r, k)?.x?.thread; if (t && !c.readOnly) c.run(() => E.patchExtra(c.sheet, r, k, { thread: { ...t, resolved: on || undefined } })); },
   deleteComment: (c, { r, c: k, id }: { r: number; c: number; id?: string }) => { const t = c.sheet.cell(r, k)?.x?.thread; if (!t || c.readOnly) return; const e = id ? t.entries.filter((x) => x.id !== id) : []; c.run(() => E.patchExtra(c.sheet, r, k, { thread: e.length ? { ...t, entries: e } : undefined })); },
   setNote: (c, { r, c: k, text }) => c.run(() => E.patchExtra(c.sheet, r, k, { note: text.trim() || undefined })),
