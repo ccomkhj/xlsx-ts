@@ -96,6 +96,7 @@ export class Controller {
   root: HTMLElement | null = null;
   lastCommand: (() => void) | null = null;
   tick = 0;
+  /** Why the start document could not be opened. */ failed = '';
   private open: { sheet: Sheet; table: string; at: Place; id: number } | null = null; private opened = 0;
   /** The record shown in the record dialog. It stays the same record when rows are inserted, deleted or sorted. */
   get record(): { sheet: Sheet; table: string; row: number; id: number; at: Place } | null { const o = this.open; return !o || o.at.gone ? null : { sheet: o.sheet, table: o.table, row: o.at.r, id: o.id, at: o.at }; }

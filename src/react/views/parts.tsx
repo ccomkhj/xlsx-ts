@@ -48,9 +48,9 @@ export function Thumb({ a, size, onClick }: { a: Attachment; size?: number; onCl
   const u = safeUrl(a.thumbnail ?? a.url), b = fileBadge(a), [bad, setBad] = useState(false), body = isImg(a) && u && !bad ? <img src={u} alt="" draggable={false} loading="lazy" onError={() => setBad(true)} /> : <span className="xts-badge" style={{ background: b.color }}>{b.label}</span>, st = size ? { height: size, minWidth: size } : undefined;
   return onClick ? <button type="button" className="xts-thumb" style={st} title={a.name} aria-label={`Open ${a.name}`} onClick={(e) => { e.stopPropagation(); onClick(); }}>{body}</button> : <span className="xts-thumb" style={st} title={a.name}>{body}</span>;
 }
-export function Stars({ n, max, icon, onPick, size = 15 }: { n: number; max: number; icon?: string; onPick?: (n: number | null) => void; size?: number }) {
+export function Stars({ n, max, icon, onPick, size = 15, label }: { label?: string; n: number; max: number; icon?: string; onPick?: (n: number | null) => void; size?: number }) {
   const [hot, setHot] = useState(0), g = { star: 'star', heart: 'heart', flag: 'flag', thumb: 'thumbs-up' }[icon ?? 'star'] as 'star';
-  return <span className="xts-stars" onMouseLeave={() => setHot(0)}>{Array.from({ length: max }, (_, i) => { const on = i < (hot || n), el = <Icon name={g} size={size} style={{ fill: on ? '#e8a200' : 'none', color: on ? '#e8a200' : 'var(--xline2)' }} />; return onPick ? <button key={i} type="button" aria-label={`${i + 1} of ${max}`} aria-pressed={i < n} onMouseEnter={() => setHot(i + 1)} onClick={(e) => { e.stopPropagation(); onPick(n === i + 1 ? null : i + 1); }}>{el}</button> : i < n ? <span key={i}>{el}</span> : null; })}</span>;
+  return <span className="xts-stars" role={onPick ? 'group' : 'img'} aria-label={onPick ? label : `${n} of ${max}`} onMouseLeave={() => setHot(0)}>{Array.from({ length: max }, (_, i) => { const on = i < (hot || n), el = <Icon name={g} size={size} style={{ fill: on ? '#e8a200' : 'none', color: on ? '#e8a200' : 'var(--xline2)' }} />; return onPick ? <button key={i} type="button" aria-label={`${label ? label + ': ' : ''}${i + 1} of ${max}`} aria-pressed={i < n} onMouseEnter={() => setHot(i + 1)} onClick={(e) => { e.stopPropagation(); onPick(n === i + 1 ? null : i + 1); }}>{el}</button> : i < n ? <span key={i}>{el}</span> : null; })}</span>;
 }
 /** Read-only rendering of one field. */
 export function FieldValue({ c, s, r, k, f, line = true }: { c: Controller; s: Sheet; r: number; k: number; f: TableColumn; line?: boolean }): ReactNode {
@@ -93,7 +93,7 @@ export function FieldInput({ c, slot: x, id, invalid }: { c: Controller; slot: S
   if (x.ro) return <div className="xts-ro" id={id}>{x.show || <span className="xts-hint">Empty</span>}</div>;
   switch (f.type) {
     case 'checkbox': return <input id={id} type="checkbox" className="xts-tick" checked={x.value === true} onChange={(e) => x.set(e.target.checked)} />;
-    case 'rating': return <Stars n={typeof x.value === 'number' ? x.value : 0} max={o.max ?? 5} icon={o.ratingIcon} size={21} onPick={x.set} />;
+    case 'rating': return <Stars n={typeof x.value === 'number' ? x.value : 0} max={o.max ?? 5} icon={o.ratingIcon} size={21} label={f.name} onPick={x.set} />;
     case 'progress': return <Slide x={x} id={id} />;
     case 'attachment': return <FileDrop c={c} files={x.files} onChange={x.putFiles} hold={x.hold} accept={o.accept} />;
     case 'singleSelect': case 'multiSelect': case 'user': case 'link': return <ChoiceBox c={c} x={x} id={id} invalid={invalid} />;

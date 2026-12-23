@@ -39,7 +39,7 @@ export function gridKey(c: Controller, e: KeyboardEvent): boolean {
       const to = axis === 'row' ? { r: t, c: p.c } : { r: p.r, c: t }; if (far) c.extendTo(to.r, to.c); else c.selectCell(to.r, to.c); return true;
     }
     case 'F2': if (sh) return go(ctrl ? 'comment' : 'note'); if (c.drawing) return go('editChart'); c.startEdit({ mode: 'edit' }); return true;
-    case 'F3': return go(sh ? 'insertFunction' : ctrl ? 'names' : 'pasteName'); case 'F4': if (ctrl) return false; return go('repeat'); case 'F5': if (ctrl || sh) return false; return go('goTo'); case 'F7': return true;
+    case 'F3': return go(sh ? 'insertFunction' : ctrl ? 'names' : 'pasteName'); case 'F4': if (ctrl) return false; return go('repeat'); case 'F5': if (ctrl || sh) return false; return go('goTo'); case 'F6': if (ctrl || alt) return false; leave(c, sh); return true; case 'F7': return true;
     case 'F8': if (alt) return true; c.extend = sh ? (c.extend === 'add' ? 'off' : 'add') : c.extend === 'extend' ? 'off' : 'extend'; c.notify(); return true;
     case 'F9': if (sh || !ctrl) return go('calcNow'); return go('calcNow'); case 'F10': if (sh) { menuKey(c); return true; } return false; case 'F11': if (sh) return go('addSheet'); if (alt || ctrl) return false; return go('insertChart'); case 'F1': if (ctrl) return go('toggleRibbon'); if (alt) return go('insertChart'); return go('shortcuts'); case 'ContextMenu': menuKey(c); return true;
   }
@@ -79,6 +79,11 @@ function drawingKey(c: Controller, k: string, sh: boolean): boolean {
 }
 function menuKey(c: Controller) { const v = c.view!, a = c.sel.active, b = v.box({ r1: a.r, c1: a.c, r2: a.r, c2: a.c }), p = v.pointer.client(b.x + Math.min(40, b.w), b.y + b.h); if (filterAt(c.sheet, a.r, a.c) && false) return; c.openMenu({ type: E.isFullCols(c.range) ? 'col' : E.isFullRows(c.range) ? 'row' : 'cell', ...p, r: a.r, c: a.c, focus: true }); }
 
+/** F6 moves the focus out of the cells: to the sheet tabs and on, or with Shift back to the formula bar and ribbon. */
+function leave(c: Controller, back: boolean) {
+  const g = c.root?.querySelector('.xts-grid'); if (!g) return; const l = [...(g.getRootNode() as Document | ShadowRoot).querySelectorAll<HTMLElement>('a[href],button,input,select,textarea,[tabindex]')].filter((x) => x.tabIndex >= 0 && !(x as HTMLButtonElement).disabled && !g.contains(x) && x.offsetParent && !x.closest('.xts-portal'));
+  const side = l.filter((x) => !!(g.compareDocumentPosition(x) & (back ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING))); (back ? side[side.length - 1] : side[0])?.focus();
+}
 /** Keys while a cell is being edited. Autocomplete keys are handled before this by the editor. */
 export function editKey(c: Controller, e: KeyboardEvent): boolean {
   const k = e.key, ctrl = e.ctrlKey || e.metaKey, sh = e.shiftKey, alt = e.altKey, ed = c.edit!; const formula = ed.text[0] === '=';

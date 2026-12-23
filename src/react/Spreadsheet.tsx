@@ -60,6 +60,7 @@ export interface SpreadsheetProps<Row extends object = any> {
   /** Selections of other people, drawn in the grid. Filled in for you with `collab`. */
   cursors?: RemoteCursor[];
   /** Options for File > Export as CSV, e.g. `{ escapeFormulas: true }` when others open the file in a spreadsheet program. */ csv?: SheetCsvOptions;
+  /** For a Content-Security-Policy without 'unsafe-inline' styles: the nonce of the page. A `<meta property="csp-nonce" nonce="…">` works too. */ nonce?: string;
   fileName?: string; autoFocus?: boolean; className?: string; style?: CSSProperties; height?: number | string; width?: number | string;
 }
 export interface SpreadsheetRef {
@@ -79,15 +80,19 @@ export function toWorkbook(v: SpreadsheetProps['defaultValue']): Workbook {
   wb.load(() => { const l = sheets.map((s) => wb.loadSheet(s.name)); sheets.forEach((s, i) => wb.setRange(l[i], 0, 0, s.data)); }); wb.recalc(true); return wb;
 }
 
+/** The start content, or an empty workbook and a message when it can't be read. */
+function startWorkbook(p: SpreadsheetProps): { wb: Workbook; error?: string } {
+  try { return { wb: toWorkbook(p.defaultValue) }; } catch (e) { return { wb: new Workbook(), error: `The document could not be opened${e instanceof Error && e.message ? ': ' + e.message.replace(/\.$/, '') : ''}.` }; }
+}
 /** Excel-grade spreadsheet with Airtable-style tables. Renders nothing but a placeholder on the server. */
 export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetProps, ref: Ref<SpreadsheetRef>) {
   const root = useRef<HTMLDivElement>(null), live = useRef(props); live.current = props;
   const [own, setOwn] = useState<Workbook | null>(null), [ctl, setCtl] = useState<Controller | null>(null), [portal, setPortal] = useState<HTMLElement | null>(null), [sysDark, setSysDark] = useState(false), binding = useRef<RowBinding | null>(null), opened = useRef('');
   const dark = props.theme === 'dark' || (props.theme === 'auto' && sysDark), accent = /^#[0-9a-f]{6}$/i.test(props.accent ?? '') ? props.accent! : dark ? '#2f9e73' : '#117a55';
   useEffect(() => { if (props.theme !== 'auto') return; const m = matchMedia('(prefers-color-scheme: dark)'), f = () => setSysDark(m.matches); f(); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, [props.theme]);
-  useLayoutEffect(() => { injectCss(root.current!); }, []);
+  useLayoutEffect(() => { injectCss(root.current!, live.current.nonce); }, []);
   // one controller per workbook; made in an effect so StrictMode and SSR are safe
-  const fresh = useRef<Workbook | null>(null), wbOf = () => live.current.workbook ?? live.current.collab?.workbook ?? own ?? (fresh.current ??= live.current.rows || live.current.columns ? new Workbook() : toWorkbook(live.current.defaultValue));
+  const fresh = useRef<Workbook | null>(null), broken = useRef(''), told = useRef(false), first = () => { const { wb, error } = startWorkbook(live.current); broken.current = error ?? ''; return wb; }, wbOf = () => live.current.workbook ?? live.current.collab?.workbook ?? own ?? (fresh.current ??= live.current.rows || live.current.columns ? new Workbook() : first());
   useEffect(() => {
     const wb = wbOf(), P = () => live.current, opts: ControllerOptions = {
       get readOnly() { return P().readOnly; }, get uploadFile() { return P().uploadFile; }, get maxFileSize() { return P().maxFileSize; }, get cellImages() { return P().cellImages; }, get printTitle() { return P().fileName; }, get csv() { return P().csv; },
@@ -98,7 +103,7 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
     if ((P().rows || P().columns) && !own) binding.current = bindRows(wb, () => live.current as any);
     const c = new Controller(wb, opts); c.fileName = P().fileName ?? opened.current; const act = wb.meta.active !== undefined && wb.sheetById(wb.meta.active); if (act && !act.meta.hidden) c.sheet = act; if (binding.current) binding.current.home(c);
     let last = c.sel, sheet = c.sheet; const offs = [wb.on('change', (e) => { if (e.ops.length || e.source !== 'load') P().onChange?.({ ...e, workbook: wb }); }), c.subscribe(() => { if (c.sel !== last || c.sheet !== sheet) { last = c.sel; sheet = c.sheet; P().onSelectionChange?.({ sheet: c.sheet.name, ranges: c.sel.ranges, active: { row: c.sel.active.r, column: c.sel.active.c } }); } })];
-    c.root = root.current; setCtl(c); return () => { offs.forEach((f) => f()); binding.current?.dispose(); binding.current = null; c.dispose(); setCtl((x) => (x === c ? null : x)); };
+    c.root = root.current; if (broken.current && wb === fresh.current) { c.failed = broken.current; if (!told.current) { told.current = true; P().onError?.(c.failed); } } setCtl(c); return () => { offs.forEach((f) => f()); binding.current?.dispose(); binding.current = null; c.dispose(); setCtl((x) => (x === c ? null : x)); };
   }, [props.workbook, props.collab, own, !!(props.rows || props.columns)]);
   useEffect(() => { const el = document.createElement('div'); const host = root.current!.getRootNode(); (host instanceof ShadowRoot ? host : document.body).appendChild(el); setPortal(el); return () => el.remove(); }, []);
   useLayoutEffect(() => { if (portal) { portal.className = cx('xts-root xts-portal', dark && 'xts-dark'); portal.style.setProperty('--xa', accent); } }, [portal, dark, accent]);
@@ -132,6 +137,13 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
 
 function Shell({ p }: { p: SpreadsheetProps }) {
   const c = useCtl(), full = (p.chrome ?? 'full') === 'full', min = p.chrome === 'minimal', v = viewOf(c), grid = !v;
+  // little room: the ribbon folds to its tabs, then only the formula bar, cells and sheet tabs are left
+  useEffect(() => {
+    const el = c.root; if (!el) return; let folded: { ribbon: boolean; viewRibbon: boolean } | null = null;
+    const ro = new ResizeObserver(() => { const h = el.clientHeight; if (!h) return; el.classList.toggle('xts-tiny', h < 290); if (h < 430 && !folded) { folded = { ribbon: c.ui.ribbon, viewRibbon: c.ui.viewRibbon }; c.ui = { ...c.ui, ribbon: false, viewRibbon: false }; c.notify(); } else if (h >= 430 && folded) { c.ui = { ...c.ui, ribbon: c.ui.ribbon || folded.ribbon, viewRibbon: c.ui.viewRibbon || folded.viewRibbon }; folded = null; c.notify(); } });
+    ro.observe(el); return () => ro.disconnect();
+  }, [c]);
+  if (c.failed) return <div role="alert" style={{ padding: 24, display: 'grid', gap: 10, justifyItems: 'start' }}><b>{c.failed}</b><span className="xts-hint">The file may be damaged, or not a spreadsheet.</span><Btn label="Start with an empty workbook" title="Start with an empty workbook" onClick={() => { c.failed = ''; c.notify(); }} /></div>;
   return (<>
     {(p.ribbon ?? full) && <Ribbon left={p.toolbarLeft} right={p.toolbarRight} />}
     <ViewBar />

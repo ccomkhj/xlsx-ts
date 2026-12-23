@@ -8,7 +8,7 @@ export const CSS = `
 .xts-root h2,.xts-root h3,.xts-root p{margin:0;font-size:inherit;font-weight:inherit}
 .xts-app{position:relative;display:flex;flex-direction:column;background:var(--xbg);overflow:hidden;width:100%;height:100%;min-height:0;isolation:isolate}
 .xts-portal{position:absolute;top:0;left:0;width:0;height:0;z-index:2147483000}
-.xts-main{flex:1;display:flex;min-height:0;position:relative}
+.xts-main{flex:1 1 340px;display:flex;min-height:0;position:relative}.xts-tiny .xts-ribbon,.xts-tiny .xts-viewbar,.xts-tiny .xts-status{display:none}
 .xts-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .xts-spacer{flex:1}.xts-icon{flex:none;display:block}
 .xts-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:26px;min-width:26px;padding:0 5px;border:1px solid transparent;border-radius:5px;background:none;cursor:default;white-space:nowrap;user-select:none}
@@ -22,7 +22,7 @@ export const CSS = `
 .xts-ribbon-tabs{display:flex;align-items:center;gap:1px;padding:4px 8px 0;height:34px}
 .xts-tab{border:0;background:none;height:30px;padding:0 11px;border-radius:5px 5px 0 0;position:relative;cursor:default;white-space:nowrap}.xts-tab:hover{background:var(--xhover)}
 .xts-tab.xts-on{font-weight:600}.xts-tab.xts-on::after{content:"";position:absolute;left:10px;right:10px;bottom:1px;height:3px;border-radius:2px;background:var(--xa)}.xts-tab.xts-ctx{color:var(--xfocus);font-weight:600}
-.xts-file.xts-btn{background:var(--xa);color:var(--xa-ink);padding:0 13px;font-weight:600;margin-right:5px}.xts-file.xts-btn:hover:not(:disabled),.xts-file.xts-open{background:color-mix(in srgb,var(--xa) 82%,#000)}
+.xts-file.xts-btn{background:var(--xa);color:var(--xa-ink);padding:0 13px;font-weight:600;margin-right:5px}.xts-dark .xts-file.xts-btn,.xts-dark .xts-button.xts-primary{background:color-mix(in srgb,var(--xa) 76%,#000)}.xts-file.xts-btn:hover:not(:disabled),.xts-file.xts-open{background:color-mix(in srgb,var(--xa) 82%,#000)}
 .xts-ribbon-body{display:flex;height:92px;padding:4px 6px 0;margin:2px 6px 6px;background:var(--xbg);border:1px solid var(--xline);border-radius:8px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
 .xts-group{display:flex;flex-direction:column;padding:0 7px;border-right:1px solid var(--xline);flex:none}.xts-group:last-child{border-right:0}
 .xts-group-in{display:flex;flex:1;align-items:flex-start;gap:3px;min-height:0}.xts-group-label{font-size:10.5px;color:var(--xmute);text-align:center;height:17px;line-height:15px;white-space:nowrap}
@@ -92,7 +92,7 @@ export const CSS = `
 `;
 export let EXTRA_CSS = '';
 export const addCss = (css: string) => { EXTRA_CSS += css; };
-export function injectCss(at: Node) {
+export function injectCss(at: Node, given?: string) {
   const root = at.getRootNode() as Document | ShadowRoot, host = root instanceof Document ? root.head : root; if (host.querySelector('style[data-xts]')) return;
-  const el = document.createElement('style'); el.dataset.xts = ''; const nonce = (document.querySelector('meta[property=csp-nonce]') as HTMLElement | null)?.nonce; if (nonce) el.nonce = nonce; el.textContent = CSS + EXTRA_CSS; host.prepend(el);
+  const el = document.createElement('style'); el.dataset.xts = ''; const nonce = given ?? (document.querySelector('meta[property=csp-nonce]') as HTMLElement | null)?.nonce; if (nonce) el.nonce = nonce; el.textContent = CSS + EXTRA_CSS; host.prepend(el);
 }

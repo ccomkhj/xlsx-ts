@@ -39,6 +39,8 @@ export class GridView {
     this.painter = new Painter(this, this.bc, ctl, this.images);
     this.pointer = new Pointer(this);
     this.ro = new ResizeObserver(() => { if (this.measure()) this.flush(); }); this.ro.observe(dom.root);
+    // out of the flow even while the style sheet is missing, or the canvas would push its container to grow for ever
+    dom.root.style.position = 'relative'; dom.root.style.overflow = 'hidden'; for (const c of [dom.base, dom.over]) { c.style.position = 'absolute'; c.style.top = c.style.left = '0'; }
     this.measure(); ctl.view = this;
     this.antTimer = window.setInterval(() => { if (this.ctl.ants && document.visibilityState === 'visible') this.paintOver(); }, 90);
     this.font = () => this.invalidate(); document.fonts?.addEventListener?.('loadingdone', this.font);

@@ -50,9 +50,9 @@ export function Popover({ x, y, onClose, children, className, right, anchor, foc
   return portal ? createPortal(el, portal) : el;
 }
 /** Button that opens a popover. */
-export function Drop({ children, width, className, popClass, right, ...b }: Omit<BtnProps, 'children'> & { children: any; width?: number; popClass?: string; right?: boolean }) {
+export function Drop({ children, width, className, popClass, popLabel, right, ...b }: Omit<BtnProps, 'children'> & { children: any; width?: number; popClass?: string; popLabel?: string; right?: boolean }) {
   const [open, setOpen] = useState(false), ref = useRef<HTMLButtonElement>(null), close = useCallback(() => setOpen(false), []);
-  return (<><Btn {...b} innerRef={ref} className={cx(className, open && 'xts-open')} caret={b.caret ?? true} expanded={open} onClick={() => setOpen(!open)} />{open && <Popover anchor={ref.current} onClose={close} width={width} className={popClass} right={right}>{typeof children === 'function' ? children(close) : <div onClick={close}>{children}</div>}</Popover>}</>);
+  return (<><Btn {...b} innerRef={ref} className={cx(className, open && 'xts-open')} caret={b.caret ?? true} expanded={open} onClick={() => setOpen(!open)} />{open && <Popover anchor={ref.current} onClose={close} width={width} className={popClass} label={popLabel ?? b.title} right={right}>{typeof children === 'function' ? children(close) : <div onClick={close}>{children}</div>}</Popover>}</>);
 }
 /** Default action plus a drop-down of variants. */
 export const Split = ({ onClick, children, width, menuTitle, ...b }: Omit<BtnProps, 'children'> & { children: any; width?: number; menuTitle?: string }) => (<span className="xts-split"><Btn {...b} onClick={onClick} /><Drop title={menuTitle ?? `${b.title} options`} className="xts-split-arrow" disabled={b.disabled} width={width}>{children}</Drop></span>);

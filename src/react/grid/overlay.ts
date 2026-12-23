@@ -77,7 +77,7 @@ function layer(c: CanvasRenderingContext2D, v: GridView, ctl: Controller, t: Gri
   if (v.dropCell) { const g = { r1: v.dropCell.r, r2: v.dropCell.r, c1: v.dropCell.c, c2: v.dropCell.c }, b = part(g); if (b) { c.fillStyle = t.accent + '33'; c.fillRect(b.x, b.y, b.w - 1, b.h - 1); frame(g, t.accent, 2); } }
   // collaborators
   for (const k of ctl.cursors) if (k.sheet === s.name) for (const g of k.ranges) {
-    const b = part(g); if (!b) continue; c.fillStyle = k.color + '22'; c.fillRect(b.x, b.y, b.w - 1, b.h - 1); frame(g, k.color, 2);
+    const b = part(g); if (!b) continue; c.fillStyle = k.color; c.globalAlpha = 0.13; c.fillRect(b.x, b.y, b.w - 1, b.h - 1); c.globalAlpha = 1; frame(g, k.color, 2);
     c.font = `600 10px ${t.font}`; const w = c.measureText(k.name).width + 8, ty = b.y - 15 < clip.y ? b.y + b.h : b.y - 15; c.fillStyle = k.color; c.fillRect(b.x - 1, ty, w, 14); c.fillStyle = '#fff'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillText(k.name, b.x + 3, ty + 7.5);
   }
   // trace arrows

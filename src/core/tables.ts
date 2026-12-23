@@ -383,7 +383,7 @@ export function addColumn(s: Sheet, id: string, col: { name?: string; type?: Fie
     }
     t = getTable(s, id)!;
     setValue(s, t.ref.r1, c, name);
-    if (!s.colInfo.get(c)?.size) s.wb.putDim(s, 'col', c, { size: col.type === 'longText' || col.type === 'multiSelect' || col.type === 'attachment' ? 180 : 120 });
+    if (!s.colInfo.get(c)?.size) s.wb.putDim(s, 'col', c, { size: col.type === 'longText' || col.type === 'multiSelect' || col.type === 'attachment' ? 180 : /^(datetime|createdTime|modifiedTime)$/.test(col.type ?? '') ? 150 : 120 });
     if (col.type || col.formula) setColumnType(s, id, cid, col.type, col.options, col.formula);
   });
   return cid;

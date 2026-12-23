@@ -21,7 +21,7 @@ export function Grid() {
   useLayoutEffect(() => { if (view) { view.theme = gridTheme(dark, accent); view.invalidate(); } }, [view, dark, accent]);
   const pane = (r: React.RefObject<HTMLDivElement | null>, i: number) => <div ref={r} className="xts-pane"><div>{view && <Drawings pane={i} />}</div></div>;
   return (
-    <div ref={root} className="xts-grid">
+    <div ref={root} className="xts-grid" dir="ltr">
       <canvas ref={base} aria-hidden="true" /><canvas ref={over} className="xts-over" aria-hidden="true" />
       {pane(p0, 0)}{pane(p1, 1)}{pane(p2, 2)}{pane(p3, 3)}
       <div ref={vb} className="xts-sbar xts-v" aria-hidden="true"><div /></div><div ref={hb} className="xts-sbar xts-hz" aria-hidden="true"><div /></div>

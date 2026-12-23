@@ -17,7 +17,7 @@ export function FormulaBar() {
         <Btn icon="x" title="Cancel" hint="Esc" disabled={!e} onClick={() => c.cancelEdit()} /><Btn icon="check" title="Enter" disabled={!e} onClick={() => { if (c.commit()) c.focus(); }} />
         <Btn title="Insert function" hint="Shift+F3" className="xts-fx" onClick={() => c.openDialog('insertFunction')}><i>fx</i></Btn>
       </span>
-      <div className="xts-fbar-text">
+      <div className="xts-fbar-text" dir="ltr">
         <div ref={back} className="xts-editor-back" aria-hidden="true"><Highlighted text={text} caret={e ? e.caret : -1} /></div>
         <textarea ref={ta} aria-label="Formula bar" spellCheck={false} rows={1} readOnly={c.readOnly || !!c.drawing} onScroll={(ev) => { if (back.current) back.current.scrollTop = ev.currentTarget.scrollTop; }}
           onFocus={() => { const t = ta.current!, at = t.selectionStart; if (c.edit) { if (c.edit.where !== 'bar') { c.edit = { ...c.edit, where: 'bar', mode: 'edit' }; c.notify(); } } else if (!c.readOnly && !c.startEdit({ mode: 'edit', where: 'bar', caret: at })) t.blur(); }}
