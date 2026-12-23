@@ -1,3 +1,4 @@
+import { displayText } from '../../display.js';
 import { colName, inRange, MAX_COLS, MAX_ROWS, normRange, parseRange, quoteSheet } from '../../address.js';
 import { CellError, ERR } from '../../errors.js';
 import type { Pivot, PivotAgg, PivotField } from '../../model.js';
@@ -338,20 +339,20 @@ def('LINKLOOKUP', 'Custom', 'link_text, key_range, value_range, [aggregate]', 'L
   if ((!kd && height(ka) !== 1) || (!vd && height(va) !== 1) || (kd ? height(ka) : breadth(ka)) !== (vd ? height(va) : breadth(va))) throw ERR.VALUE;
   const build = () => { const m = new Map<string, number>(), v = vec(cx, ka, kd); for (let i = 0; i < v.n; i++) { const x = v.at(i); if (x === null || x instanceof CellError) continue; const k = str(x).trim().toLowerCase(); if (!m.has(k)) m.set(k, i); } return m; };
   const keys = ka instanceof RangeVal ? cx.wb.cached(`link|${cx.wb.version}|${ka.sheet.id}|${ka.r1}|${ka.c1}|${ka.r2}|${ka.c2}`, build) : build();
-  const parts = str(t).split(',').map((s) => s.trim()), vals: Scalar[] = [];
+  const parts = str(t).split(',').map((s) => s.trim()), vals: Scalar[] = [], shown: string[] = [];
   for (let i = 0; i < parts.length; i++) {
     // keys may themselves contain commas: take the longest run of parts that is a key
     for (let j = parts.length; j > i; j--) {
       const k = parts.slice(i, j).join(', ').toLowerCase(), h = k ? keys.get(k) : undefined;
-      if (h !== undefined) { const v = vd ? cellAt(va, h, 0) : cellAt(va, 0, h); if (v instanceof CellError) throw v; vals.push(v); i = j - 1; break; }
+      if (h !== undefined) { const v = vd ? cellAt(va, h, 0) : cellAt(va, 0, h); if (v instanceof CellError) throw v; vals.push(v); if (v !== null && v !== '') shown.push(typeof v !== 'string' && va instanceof RangeVal ? displayText(va.sheet, vd ? va.r1 + h : va.r1, vd ? va.c1 : va.c1 + h) : str(v)); i = j - 1; break; }
     }
   }
   const nums = vals.filter((v): v is number => typeof v === 'number'), filled = vals.filter((v) => v !== null && v !== '');
   const flag = (v: Scalar) => { try { return bool(v); } catch { return v !== ''; } };
   switch (how) {
-    case '': return vals.length === 1 ? vals[0] ?? '' : filled.map(str).join(', ');
-    case 'JOIN': return filled.map(str).join(', ');
-    case 'UNIQUE': { const seen = new Set<string>(); return filled.map(str).filter((s) => { const k = s.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }).join(', '); }
+    case '': return vals.length === 1 ? vals[0] ?? '' : shown.join(', ');
+    case 'JOIN': return shown.join(', ');
+    case 'UNIQUE': { const seen = new Set<string>(); return shown.filter((s) => { const k = s.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }).join(', '); }
     case 'SUM': return nums.reduce((a, b) => a + b, 0);
     case 'AVERAGE': return nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : '';
     case 'MIN': return nums.length ? nums.reduce((a, b) => Math.min(a, b)) : '';

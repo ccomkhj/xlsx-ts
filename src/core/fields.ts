@@ -1,12 +1,15 @@
 import { dateToSerial } from './dates.js';
 import { CellError } from './errors.js';
+import { displayText, isTextField } from './display.js';
 import type { FieldOptions, FieldType, SelectOption, Table, TableColumn } from './model.js';
 import { parseInput } from './parseInput.js';
 import { EditError } from './edit.js';
+import { formatValue } from './numfmt.js';
 import type { Scalar } from './formula/values.js';
 import type { Sheet } from './sheet.js';
 import { uid } from './workbook.js';
-import { updateColumn } from './tables.js';
+import { dataRange, updateColumn } from './tables.js';
+export { isTextField };
 
 export interface FieldInfo { type: FieldType; label: string; group: 'Basic' | 'Choice' | 'Number' | 'Date' | 'Contact' | 'Relation' | 'System'; desc: string; computed?: boolean }
 export const FIELD_TYPES: FieldInfo[] = [
@@ -50,30 +53,47 @@ export const newOption = (name: string, i: number): SelectOption => ({ id: uid()
 /** Split a multi-value cell into its parts. */
 export const splitMulti = (v: Scalar): string[] => (typeof v === 'string' ? v.split(',').map((x) => x.trim()).filter(Boolean) : v === null || v instanceof CellError ? [] : [String(v)]);
 
+/** Names linked records can have, lower case. */
+function linkKeys(s: Sheet, col: TableColumn): Set<string> | null {
+  const t = col.options?.table ? s.wb.tableByName(col.options.table) : null;
+  return t && s.wb.cached(`linkkeys|${s.wb.version}|${t.id}`, () => { const o = new Set<string>(), d = dataRange(t); for (let r = d.r1; r <= d.r2; r++) { const n = displayText(t.sheet, r, d.c1).trim().toLowerCase(); if (n) o.add(n); } return o; });
+}
+/** Split a link cell into record names. Names may contain commas: the longest run that names a record wins. */
+export function splitLinks(s: Sheet, col: TableColumn, v: Scalar, also?: string): string[] {
+  const p = splitMulti(v); if (p.length < 2) return p;
+  const keys = linkKeys(s, col), extra = also?.toLowerCase(), out: string[] = [];
+  for (let i = 0; i < p.length; i++) { let j = p.length; for (; j > i + 1; j--) { const k = p.slice(i, j).join(', ').toLowerCase(); if (keys?.has(k) || k === extra) break; } out.push(p.slice(i, j).join(', ')); i = j - 1; }
+  return out;
+}
+/** Parts of a cell that can hold several values. */
+export const partsOf = (s: Sheet, col: TableColumn, v: Scalar) => (col.type === 'link' ? splitLinks(s, col, v) : col.type === 'singleSelect' ? (v === null || v === '' ? [] : [String(v)]) : splitMulti(v));
+
 /** Convert typed text for a typed column. `undefined` = no special handling. */
 export function coerceField(s: Sheet, col: TableColumn, text: string): Scalar | undefined {
-  const t = text.trim(), o = col.options ?? {}, wb = s.wb;
+  const t = isTextField(col.type) ? text.trim() : text.trim().replace(/^'/, ''), o = col.options ?? {}, wb = s.wb;
   if (isReadOnlyField(col.type)) throw new EditError(`"${col.name}" is a computed column and can't be edited.`);
   if (t === '') return col.type === 'checkbox' ? false : null;
   const num = (x: string) => { const v = parseInput(x, wb.locale).v; return typeof v === 'number' ? v : null; };
+  const need = (n: number | null, what: string) => { if (n === null) throw new EditError(`"${col.name}" needs ${what}.`); return n; };
   switch (col.type) {
     case 'text': case 'longText': case 'phone': case 'email': case 'url': case 'barcode': return text;
     case 'checkbox': return /^(true|yes|y|x|1|on|checked|✓|✔)$/i.test(t);
     case 'rating': { const n = num(t); return n === null ? null : Math.max(0, Math.min(o.max ?? 5, Math.round(n))) || null; }
-    case 'number': case 'currency': return num(t.replace(new RegExp(`^${(o.symbol ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*`), '')) ?? text;
-    case 'percent': { const n = num(t); return n === null ? text : t.includes('%') ? n : +(n / 100).toPrecision(15); }
-    case 'progress': { const n = num(t); return n === null ? null : Math.max(0, Math.min(1, t.includes('%') || Math.abs(n) <= 1 ? n : n / 100)); }
-    case 'date': case 'datetime': { const n = num(t); return n ?? text; }
+    case 'number': case 'currency': return need(num(t.replace(new RegExp(`^${(o.symbol ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*`), '')), 'a number');
+    case 'percent': { const n = need(num(t), 'a percentage'); return t.includes('%') ? n : +(n / 100).toPrecision(15); }
+    case 'progress': { const n = need(num(t), 'a percentage'); return Math.max(0, Math.min(1, t.includes('%') || /^0?[.,]\d/.test(t) ? n : n / 100)); }
+    case 'date': case 'datetime': { const d = /^(today|now)$/i.exec(t); if (d) return /now/i.test(t) && col.type === 'datetime' ? nowSerial() : Math.floor(nowSerial()); return need(num(t), 'a date, such as ' + formatValue(Math.floor(nowSerial()), 'm/d/yyyy', wb.locale).text); }
     case 'duration': {
       const m = /^(\d+):(\d{1,2})(?::(\d{1,2}(?:\.\d+)?))?$/.exec(t);
       if (m) return (+m[1] * 3600 + +m[2] * 60 + +(m[3] ?? 0)) / 86400;
       const u = /^(?:(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?)?\s*(?:(\d+(?:\.\d+)?)\s*m(?:in(?:utes?)?)?)?\s*(?:(\d+(?:\.\d+)?)\s*s(?:ec(?:onds?)?)?)?$/i.exec(t);
       if (u && (u[1] || u[2] || u[3])) return (+(u[1] ?? 0) * 3600 + +(u[2] ?? 0) * 60 + +(u[3] ?? 0)) / 86400;
-      const n = num(t); return n === null ? text : n / 24;
+      return need(num(t), 'a duration, such as 1:30') / 24;
     }
     case 'singleSelect': return ensureOptions(s, col, [t])[0];
     case 'multiSelect': return ensureOptions(s, col, [...new Set(splitMulti(t))]).join(', ');
-    case 'user': case 'link': return [...new Set(splitMulti(t))].join(', ');
+    case 'user': return [...new Set(splitMulti(t))].join(', ');
+    case 'link': return [...new Set(splitLinks(s, col, t))].join(', ');
     case 'attachment': return undefined;
     default: return undefined;
   }
@@ -97,8 +117,9 @@ export function relationFormula(t: Table, type: FieldType, o: FieldOptions): str
   if (!link || !target) return null;
   const esc = (n: string) => n.replace(/[[\]#'@]/g, "'$&");
   const src = `[@[${esc(link.name)}]]`;
-  if (type === 'count') return `IF(${src}="",0,LEN(${src})-LEN(SUBSTITUTE(${src},",",""))+1)`;
-  const key = `INDEX(${target}[],0,1)`, col = `${target}[${esc(o.targetColumn ?? '')}]`;
+  const key = `INDEX(${target}[],0,1)`;
+  if (type === 'count') return `IF(${src}="",0,LINKLOOKUP(${src},${key},${key},"COUNTA"))`;
+  const col = `${target}[${esc(o.targetColumn ?? '')}]`;
   if (!o.targetColumn) return null;
   return type === 'lookup' ? `IF(${src}="","",LINKLOOKUP(${src},${key},${col}))` : `LINKLOOKUP(${src},${key},${col},"${o.rollup ?? 'SUM'}")`;
 }

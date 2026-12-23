@@ -94,8 +94,8 @@ function FilterMenu({ r, col, close }: { r: number; col: number; close: () => vo
 }
 
 /** Option picker for select, collaborator and link fields. */
-export function ChoiceList({ options, value, multi, create, onChange, onDone, user, chips = true }: { options: { name: string; color?: string; sub?: string }[]; value: string[]; multi: boolean; create?: boolean; onChange: (v: string[]) => void; onDone: () => void; user?: boolean; chips?: boolean }) {
-  const [q, setQ] = useState(''), [at, setAt] = useState(0), list = options.filter((o) => o.name.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 300), exact = options.some((o) => o.name.toLowerCase() === q.trim().toLowerCase()), add = !!create && !!q.trim() && !exact, n = list.length + (add ? 1 : 0), ref = useRef<HTMLDivElement>(null);
+export function ChoiceList({ options, value, multi, create, onChange, onDone, user, chips = true, start = '' }: { options: { name: string; color?: string; sub?: string }[]; value: string[]; multi: boolean; create?: boolean; onChange: (v: string[]) => void; onDone: () => void; user?: boolean; chips?: boolean; start?: string }) {
+  const [q, setQ] = useState(start), [at, setAt] = useState(0), list = options.filter((o) => o.name.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 300), exact = options.some((o) => o.name.toLowerCase() === q.trim().toLowerCase()), add = !!create && !!q.trim() && !exact, n = list.length + (add ? 1 : 0), ref = useRef<HTMLDivElement>(null);
   useEffect(() => { ref.current?.querySelector('.xts-hot')?.scrollIntoView({ block: 'nearest' }); }, [at]);
   const has = (x: string) => value.some((v) => v.toLowerCase() === x.toLowerCase()), pick = (x: string) => { if (!multi) { onChange(has(x) ? [] : [x]); onDone(); return; } onChange(has(x) ? value.filter((v) => v.toLowerCase() !== x.toLowerCase()) : [...value, x]); setQ(''); };
   const go = (i: number) => { if (i < list.length) pick(list[i].name); else if (add) pick(q.trim().replace(/,/g, ' ')); };
@@ -125,8 +125,9 @@ export { MONTHS, DAYS };
 export const serialOf = (y: number, m: number, d: number) => dateToSerial(new Date(y, m, d));
 /** Month calendar working on date serials. */
 export function Calendar({ value, onPick }: { value: number | null; onPick: (serial: number) => void }) {
+  const [yt, setYt] = useState<string | null>(null);
   const today = Math.floor(dateToSerial(new Date())), p = serialToParts(Math.floor(value ?? today)), [ym, setYm] = useState({ y: p.y, m: p.m - 1 }), first = serialOf(ym.y, ym.m, 1), dow = new Date(ym.y, ym.m, 1).getDay(), move = (d: number) => setYm((o) => { const k = o.y * 12 + o.m + d; return { y: Math.floor(k / 12), m: ((k % 12) + 12) % 12 }; });
-  return <div className="xts-cal"><div className="xts-cal-head"><Btn icon="chevron-left" title="Previous month" onClick={() => move(-1)} /><b>{MONTHS[ym.m]}</b><input className="xts-input" type="number" aria-label="Year" value={ym.y} onChange={(e) => { const y = +e.target.value; if (y >= 1900 && y <= 9999) setYm({ ...ym, y }); }} /><Btn icon="chevron-right" title="Next month" onClick={() => move(1)} /></div>
+  return <div className="xts-cal"><div className="xts-cal-head"><Btn icon="chevron-left" title="Previous month" onClick={() => move(-1)} /><b>{MONTHS[ym.m]}</b><input className="xts-input" type="number" aria-label="Year" value={yt ?? ym.y} onBlur={() => setYt(null)} onChange={(e) => { const y = +e.target.value; setYt(e.target.value); if (y >= 1900 && y <= 9999) setYm({ ...ym, y }); }} /><Btn icon="chevron-right" title="Next month" onClick={() => move(1)} /></div>
     <div className="xts-cal-grid">{DAYS.map((d) => <span key={d}>{d}</span>)}{Array.from({ length: 42 }, (_, i) => { const n = first - dow + i, q = serialToParts(n), out = q.m - 1 !== ym.m; return <button key={i} type="button" className={cx(out && 'xts-out', n === today && 'xts-today', value !== null && n === Math.floor(value) && 'xts-on')} aria-label={`${MONTHS[q.m - 1]} ${q.d}, ${q.y}`} onClick={() => onPick(n)}>{q.d}</button>; })}</div></div>;
 }
 function CalendarPick({ r, col, close }: { r: number; col: number; close: () => void }) {

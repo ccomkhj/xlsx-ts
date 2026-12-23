@@ -3,7 +3,7 @@ import { cellRange, type Range } from '../../core/address.js';
 import { dateToSerial, serialToParts } from '../../core/dates.js';
 import { displayText, editText, fieldAt } from '../../core/display.js';
 import { setInput, setValue } from '../../core/edit.js';
-import { ensureOptions, isReadOnlyField, OPTION_COLORS, splitMulti } from '../../core/fields.js';
+import { ensureOptions, isReadOnlyField, OPTION_COLORS, partsOf, splitMulti } from '../../core/fields.js';
 import { CellError } from '../../core/errors.js';
 import type { Scalar } from '../../core/formula/values.js';
 import type { Attachment, Table, TableColumn, TableView } from '../../core/model.js';
@@ -62,7 +62,7 @@ export function FieldValue({ c, s, r, k, f, line = true }: { c: Controller; s: S
     case 'multiSelect': return <span className="xts-chips">{splitMulti(v).map((n) => <span key={n} className="xts-chip" style={{ background: optionColor(f, n) }}>{n}</span>)}</span>;
     case 'user': return <span className="xts-chips">{splitMulti(v).map((n) => <span key={n} className="xts-person"><Avatar name={n} />{n}</span>)}</span>;
     case 'createdBy': case 'modifiedBy': return text ? <span className="xts-person"><Avatar name={text} />{text}</span> : null;
-    case 'link': return <span className="xts-chips">{splitMulti(v).map((n) => <button key={n} type="button" className="xts-chip xts-linkchip" onClick={(e) => { e.stopPropagation(); openLinked(c, s, r, k, n); }}>{n}</button>)}</span>;
+    case 'link': return <span className="xts-chips">{partsOf(s, f, v).map((n) => <button key={n} type="button" className="xts-chip xts-linkchip" onClick={(e) => { e.stopPropagation(); openLinked(c, s, r, k, n); }}>{n}</button>)}</span>;
     case 'progress': { const p = Math.max(0, Math.min(1, typeof v === 'number' ? v : 0)); return v === null ? null : <span className="xts-prog"><i><b style={{ width: `${p * 100}%` }} /></i>{Math.round(p * 100)}%</span>; }
     case 'button': return <button type="button" className="xts-button xts-small" onClick={(e) => { e.stopPropagation(); press(c, s, r, k); }}>{o.buttonLabel || f.name}</button>;
     case 'url': case 'email': case 'phone': { if (!text) return null; const h = f.type === 'email' ? 'mailto:' + text : f.type === 'phone' ? 'tel:' + text.replace(/[^\d+]/g, '') : /^https?:\/\//i.test(text) ? text : 'https://' + text; return <a className="xts-a" href={h} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>{text}</a>; }
@@ -75,8 +75,8 @@ export const openLinked = (c: Controller, s: Sheet, r: number, k: number, name: 
 export const Tick = ({ on, onChange, label }: { on: boolean; onChange?: (v: boolean) => void; label: string }) => <input type="checkbox" className="xts-tick" aria-label={label} checked={on} disabled={!onChange} onClick={(e) => e.stopPropagation()} onChange={(e) => onChange?.(e.target.checked)} />;
 
 /** Where a field editor reads and writes: a record on the sheet, or a draft in a form. */
-export interface Slot { f: TableColumn; value: Scalar; text: string; edit: string; files: Attachment[]; set: (v: Scalar) => void; type: (t: string) => void; names: (n: string[]) => void; putFiles: (f: Attachment[]) => void; ro?: boolean; show: ReactNode }
-export const slotOf = (c: Controller, s: Sheet, r: number, k: number, f: TableColumn): Slot => ({ f, value: s.value(r, k), text: displayText(s, r, k), edit: editText(s, r, k), files: filesOf(s, r, k), set: (v) => setCell(c, s, r, k, v), type: (t) => typeCell(c, s, r, k, t), names: (n) => setNames(c, s, r, k, n), putFiles: (l) => setFiles(c, s, r, k, l), ro: !canWrite(c, f), show: <FieldValue c={c} s={s} r={r} k={k} f={f} line={false} /> });
+export interface Slot { f: TableColumn; value: Scalar; text: string; edit: string; files: Attachment[]; set: (v: Scalar) => void; type: (t: string) => void; names: (n: string[]) => void; putFiles: (f: Attachment[]) => void; parts: string[]; ro?: boolean; show: ReactNode }
+export const slotOf = (c: Controller, s: Sheet, r: number, k: number, f: TableColumn): Slot => ({ f, value: s.value(r, k), text: displayText(s, r, k), edit: editText(s, r, k), files: filesOf(s, r, k), set: (v) => setCell(c, s, r, k, v), type: (t) => typeCell(c, s, r, k, t), names: (n) => setNames(c, s, r, k, n), putFiles: (l) => setFiles(c, s, r, k, l), parts: partsOf(s, f, s.value(r, k)), ro: !canWrite(c, f), show: <FieldValue c={c} s={s} r={r} k={k} f={f} line={false} /> });
 
 /** Full editor for one field, used by the record dialog and forms. */
 export function FieldInput({ c, slot: x, id, invalid }: { c: Controller; slot: Slot; id: string; invalid?: boolean }) {
@@ -85,20 +85,25 @@ export function FieldInput({ c, slot: x, id, invalid }: { c: Controller; slot: S
   switch (f.type) {
     case 'checkbox': return <input id={id} type="checkbox" className="xts-tick" checked={x.value === true} onChange={(e) => x.set(e.target.checked)} />;
     case 'rating': return <Stars n={typeof x.value === 'number' ? x.value : 0} max={o.max ?? 5} icon={o.ratingIcon} size={21} onPick={x.set} />;
-    case 'progress': return <span className="xts-line"><input id={id} type="range" min={0} max={100} aria-label={f.name} value={Math.round((typeof x.value === 'number' ? x.value : 0) * 100)} style={{ flex: 1 }} onChange={(e) => x.set(+e.target.value / 100)} /><span style={{ width: 40, textAlign: 'right' }}>{Math.round((typeof x.value === 'number' ? x.value : 0) * 100)}%</span></span>;
+    case 'progress': return <Slide x={x} id={id} />;
     case 'attachment': return <FileDrop c={c} files={x.files} onChange={x.putFiles} accept={o.accept} />;
     case 'singleSelect': case 'multiSelect': case 'user': case 'link': return <ChoiceBox c={c} x={x} id={id} invalid={invalid} />;
     case 'date': case 'datetime': return <DateBox x={x} id={id} invalid={invalid} />;
     default: return <DraftText id={id} value={x.edit} area={f.type === 'longText' || x.edit.includes('\n')} type={f.type === 'email' ? 'email' : f.type === 'url' ? 'url' : f.type === 'phone' ? 'tel' : 'text'} label={f.name} invalid={invalid} onCommit={x.type} />;
   }
 }
+/** Progress slider: one change per drag, not one per step. */
+function Slide({ x, id }: { x: Slot; id: string }) {
+  const [n, setN] = useState<number | null>(null), cur = useRef<number | null>(null), was = Math.round((typeof x.value === 'number' ? x.value : 0) * 100), now = n ?? was, done = () => { const k = cur.current; cur.current = null; setN(null); if (k !== null && k !== was) x.set(k / 100); }, last = useRef(done); last.current = done; useEffect(() => () => last.current(), []);
+  return <span className="xts-line"><input id={id} type="range" min={0} max={100} aria-label={x.f.name} value={now} style={{ flex: 1 }} onChange={(e) => { cur.current = +e.target.value; setN(cur.current); }} onPointerUp={done} onBlur={done} /><span style={{ width: 40, textAlign: 'right' }}>{now}%</span></span>;
+}
 function DraftText({ value, onCommit, area, label, id, type, invalid }: { value: string; onCommit: (v: string) => void; area: boolean; label: string; id: string; type: string; invalid?: boolean }) {
-  const [t, setT] = useState<string | null>(null), done = () => { if (t !== null && t !== value) onCommit(t); setT(null); }, last = useRef(done); last.current = done; useEffect(() => () => last.current(), []);
-  const p = { id, 'aria-label': label, 'aria-invalid': invalid || undefined, value: t ?? value, onBlur: done, onChange: (e: any) => setT(e.target.value) };
+  const [t, setT] = useState<string | null>(null), cur = useRef<string | null>(null), done = () => { const n = cur.current; cur.current = null; setT(null); if (n !== null && n !== value) onCommit(n); }, last = useRef(done); last.current = done; useEffect(() => () => last.current(), []);
+  const p = { id, 'aria-label': label, 'aria-invalid': invalid || undefined, value: t ?? value, onBlur: done, onChange: (e: any) => { cur.current = e.target.value; setT(e.target.value); } };
   return area ? <textarea {...p} className={cx('xts-input xts-area', invalid && 'xts-invalid')} rows={4} /> : <input {...p} type={type} className={cx('xts-input', invalid && 'xts-invalid')} onKeyDown={(e) => { if (e.key === 'Enter') { done(); } }} />;
 }
 function ChoiceBox({ c, x, id, invalid }: { c: Controller; x: Slot; id: string; invalid?: boolean }) {
-  const ref = useRef<HTMLButtonElement>(null), [open, setOpen] = useState(false), { f } = x, multi = f.type === 'multiSelect' || (f.type === 'link' && f.options?.multiple !== false) || (f.type === 'user' && !!f.options?.multiple), v = f.type === 'singleSelect' ? (x.text ? [x.text] : []) : splitMulti(x.value);
+  const ref = useRef<HTMLButtonElement>(null), [open, setOpen] = useState(false), { f } = x, multi = f.type === 'multiSelect' || (f.type === 'link' && f.options?.multiple !== false) || (f.type === 'user' && !!f.options?.multiple), v = x.parts;
   return <><button ref={ref} id={id} type="button" className={cx('xts-input xts-choicebox', invalid && 'xts-invalid')} aria-haspopup="listbox" aria-expanded={open} aria-label={`${f.name}: ${v.join(', ') || 'none'}`} onClick={() => setOpen(true)}><span className="xts-chips xts-grow">{v.map((n) => f.type === 'user' ? <span key={n} className="xts-person"><Avatar name={n} />{n}</span> : <span key={n} className="xts-chip" style={{ background: f.type === 'link' ? undefined : optionColor(f, n) }}>{n}</span>)}</span><Icon name="chevron-down" size={13} /></button>{open && <Popover anchor={ref.current} focus width={260} onClose={() => setOpen(false)}><ChoiceList options={fieldChoices(c, f)} value={v} multi={multi} create={/Select$/.test(f.type!)} user={f.type === 'user'} chips={f.type !== 'link'} onChange={x.names} onDone={() => { setOpen(false); ref.current?.focus(); }} /></Popover>}</>;
 }
 function DateBox({ x, id, invalid }: { x: Slot; id: string; invalid?: boolean }) {
@@ -107,10 +112,10 @@ function DateBox({ x, id, invalid }: { x: Slot; id: string; invalid?: boolean })
 }
 /** Attachment list with drop target, paste, rename and remove. */
 export function FileDrop({ c, files, onChange, accept }: { c: Controller; files: Attachment[]; onChange: (f: Attachment[]) => void; accept?: string }) {
-  const [hot, setHot] = useState(false), [busy, setBusy] = useState(0), cur = useRef(files); cur.current = files;
+  const [hot, setHot] = useState(false), [busy, setBusy] = useState(0), [mv, setMv] = useState<string | null>(null), cur = useRef(files); cur.current = files;
   const add = async (l: File[]) => { if (!l.length) return; setBusy((n) => n + l.length); try { const a = await Promise.all(l.map((f) => c.toAttachment(f))); onChange([...cur.current, ...a]); } catch (e) { c.toast(e instanceof Error ? e.message : 'Upload failed.', 'error'); } finally { setBusy((n) => n - l.length); } };
   return <div className={cx('xts-drop', hot && 'xts-hot')} onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.stopPropagation(); setHot(true); } }} onDragLeave={() => setHot(false)} onDrop={(e) => { if (!e.dataTransfer.files.length) return; e.preventDefault(); e.stopPropagation(); setHot(false); void add([...e.dataTransfer.files]); }} onPaste={(e) => { const l = [...e.clipboardData.files]; if (l.length) { e.preventDefault(); e.stopPropagation(); void add(l); } }}>
-    {files.map((a, i) => <figure key={a.id} className="xts-file-card"><Thumb a={a} onClick={() => { c.viewer = { files, index: i }; c.notify(); }} /><figcaption title={a.name}><span>{a.name}</span><small>{fmtSize(a.size)}</small></figcaption><Btn icon="x" title={`Remove ${a.name}`} onClick={() => onChange(files.filter((q) => q !== a))} /></figure>)}
+    {files.map((a, i) => <figure key={a.id} className={cx('xts-file-card', mv === a.id && 'xts-drag')} draggable={files.length > 1} onDragStart={(e) => { setMv(a.id); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', a.name); }} onDragEnd={() => setMv(null)} onDragOver={(e) => { if (mv) { e.preventDefault(); e.stopPropagation(); } }} onDrop={(e) => { if (!mv) return; e.preventDefault(); e.stopPropagation(); const l = files.slice(), from = l.findIndex((q) => q.id === mv); if (from >= 0 && from !== i) { const [q] = l.splice(from, 1); l.splice(i, 0, q); onChange(l); } setMv(null); }}><Thumb a={a} onClick={() => { c.viewer = { files, index: i }; c.notify(); }} /><figcaption title={a.name}><span>{a.name}</span><small>{fmtSize(a.size)}</small></figcaption><Btn icon="x" title={`Remove ${a.name}`} onClick={() => onChange(files.filter((q) => q !== a))} /></figure>)}
     <button type="button" className="xts-addfile" onClick={async () => add(await c.pickFiles(accept))}><Icon name="paperclip" />{busy ? `Adding ${busy} file${busy > 1 ? 's' : ''}…` : 'Attach files'}<small>or drop them here</small></button></div>;
 }
 /** Summary functions for a field, as shown under grouped grids. */
@@ -122,6 +127,16 @@ export function summarize(s: Sheet, rows: number[], k: number, f: TableColumn, f
   if (/^date/.test(f.type ?? '')) return fn === 'range' ? `${Math.round(n)} days` : dateText(n, { year: 'numeric', month: 'short', day: 'numeric' }); if (f.type === 'progress') return `${Math.round(n * 100)}%`;
   return formatLike(s, rows, k, +n.toPrecision(12));
 }
+/** State that outlives a view while it is closed, e.g. a half-filled form. */
+const kept = new WeakMap<Controller, Map<string, unknown>>();
+export function useKept<T>(c: Controller, key: string, init: () => T): [T, (v: T | ((o: T) => T)) => void] {
+  let m = kept.get(c); if (!m) kept.set(c, (m = new Map())); const mm = m, [v, setV] = useState<T>(() => (mm.has(key) ? (mm.get(key) as T) : init()));
+  return [v, (n) => setV((o) => { const q = typeof n === 'function' ? (n as (o: T) => T)(o) : n; mm.set(key, q); return q; })];
+}
+/** After an action moves a card or event, put the focus back on it. */
+export function useRefocus(root: React.RefObject<HTMLElement | null>) { const want = useRef<number | null>(null); useEffect(() => { if (want.current === null) return; const el = root.current?.querySelector<HTMLElement>(`[data-r="${want.current}"]`); want.current = null; el?.focus(); }); return (r: number) => { want.current = r; }; }
+/** Records in the order a view shows them, groups included. */
+export function shownOrder(x: ViewCtx): number[] { const keys = x.v.type === 'grid' ? x.v.groupBy ?? [] : x.v.type === 'timeline' ? (x.v.groupBy ?? []).slice(0, 1) : [], walk = (l: number[], d: number): number[] => (d === keys.length ? l : col(x.t, keys[d].column) ? groupBy(x, l, keys[d].column, keys[d].desc).flatMap((g) => walk(g.rows, d + 1)) : walk(l, d + 1)); return walk(x.rows, 0); }
 import { cellFormat } from '../../core/display.js';
 import { formatValue } from '../../core/numfmt.js';
 const formatLike = (s: Sheet, rows: number[], k: number, n: number) => formatValue(n, cellFormat(s, rows[0], k) ?? (Number.isInteger(n) ? undefined : '#,##0.##'), s.wb.locale).text.trim();
@@ -141,7 +156,7 @@ export const recordMenu = (x: ViewCtx, r: number) => [{ label: 'Expand record', 
 /** Card for kanban and gallery views. */
 export function Card({ x, r, cover, fields, onKey, drag, style }: { x: ViewCtx; r: number; cover: boolean; fields: { f: TableColumn; k: number }[]; onKey?: (e: React.KeyboardEvent) => void; drag?: React.HTMLAttributes<HTMLElement> & { draggable?: boolean }; style?: CSSProperties }) {
   const { c, s, t, v } = x, cv = cover ? col(t, v.cover) : null, img = cv ? filesOf(s, r, cv.k) : [], hero = img.find(isImg) ?? img[0], bar = recordColor(x, r);
-  return <article className="xts-kcard" tabIndex={0} aria-label={recordName(s, t, r)} style={style} {...drag} onClick={() => openRecord(x, r)} onContextMenu={(e) => { e.preventDefault(); c.openMenu({ type: 'custom', x: e.clientX, y: e.clientY, items: recordMenu(x, r) }); }} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRecord(x, r); } else onKey?.(e); }}>
+  return <article className="xts-kcard" data-r={r} tabIndex={0} aria-label={recordName(s, t, r)} style={style} {...drag} onClick={() => openRecord(x, r)} onContextMenu={(e) => { e.preventDefault(); c.openMenu({ type: 'custom', x: e.clientX, y: e.clientY, items: recordMenu(x, r) }); }} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRecord(x, r); } else onKey?.(e); }}>
     {bar && <i className="xts-kbar" style={{ background: bar }} />}{hero && <div className={cx('xts-cover', v.coverFit === 'contain' && 'xts-contain')}><Thumb a={hero} />{img.length > 1 && <small>+{img.length - 1}</small>}</div>}{cover && cv && !hero && v.type === 'gallery' && <div className="xts-cover xts-nocover"><Icon name="image" size={22} /></div>}
     <h3>{recordName(s, t, r)}</h3>{fields.map(({ f, k }) => { const val = s.value(r, k); if (f.type !== 'checkbox' && f.type !== 'button' && (val === null || val === '')) return null; return <div key={f.id} className="xts-kf"><small>{f.name}</small><div><FieldValue c={c} s={s} r={r} k={k} f={f} /></div></div>; })}</article>;
 }

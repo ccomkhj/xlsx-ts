@@ -8,7 +8,7 @@ import { parseInput } from './parseInput.js';
 import type { Sheet } from './sheet.js';
 import type { Border, Style, StylePatch } from './style.js';
 import { afterTableEdit, renameRecordKey } from './tables.js';
-import { coerceField } from './fields.js';
+import { coerceField, isTextField } from './fields.js';
 import type { Workbook } from './workbook.js';
 
 export const isFullCols = (g: Range) => g.r1 === 0 && g.r2 === MAX_ROWS - 1;
@@ -88,7 +88,8 @@ export function setInput(s: Sheet, r: number, c: number, text: string, opts: { r
 function writeInput(s: Sheet, r: number, c: number, text: string, raw?: boolean) {
   const nf = cellFormat(s, r, c), wb = s.wb;
   const field = fieldAt(s, r, c);
-  if (text.length > 1 && (text[0] === '=' || (/^[+-]/.test(text) && /[A-Za-z(]/.test(text) && parseInput(text, wb.locale).v === text)) && nf !== '@' && !raw) {
+  if (field && isTextField(field.type) && !raw && nf === undefined) { setValue(s, r, c, coerceField(s, field, text) ?? null); return; } // like cells formatted as text: no formulas, no apostrophes
+  if (text.length > 1 && (text[0] === '=' || (!field?.type && /^[+-]/.test(text) && /[A-Za-z(]/.test(text) && parseInput(text, wb.locale).v === text)) && nf !== '@' && !raw) {
     const src = text[0] === '=' ? text.slice(1) : text;
     const f = wb.compile(src, r, c);
     setFormula(s, r, c, f, nf ? undefined : inferFormat(s, f, r, c));
@@ -127,7 +128,7 @@ export function fillInput(s: Sheet, ranges: Range[], active: { r: number; c: num
     if (text.length > 1 && text[0] === '=') f = s.wb.compile(text.slice(1), active.r, active.c);
     for (const g0 of ranges) {
       const g = clipToUsed(s, g0);
-      for (let r = g.r1; r <= g.r2; r++) { if (s.isRowHidden(r) && g.r1 !== g.r2) continue; for (let c = g.c1; c <= g.c2; c++) if (f) setFormula(s, r, c, f, cellFormat(s, r, c) ? undefined : inferFormat(s, f, r, c)); else writeInput(s, r, c, text); }
+      for (let r = g.r1; r <= g.r2; r++) { if (s.isRowHidden(r) && g.r1 !== g.r2) continue; for (let c = g.c1; c <= g.c2; c++) if (f && !isTextField(fieldAt(s, r, c)?.type)) setFormula(s, r, c, f, cellFormat(s, r, c) ? undefined : inferFormat(s, f, r, c)); else writeInput(s, r, c, text); }
       afterTableEdit(s, g);
     }
   });

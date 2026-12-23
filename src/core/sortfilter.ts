@@ -211,14 +211,17 @@ export function distinctValues(s: Sheet, t: FilterTarget, col: number, limit = 1
 /** Views refer to columns by id; names are accepted too. */
 export const fieldIndex = (t: Table, key: string | undefined) => { if (!key) return -1; const i = t.columns.findIndex((c) => c.id === key); return i >= 0 ? i : t.columns.findIndex((c) => c.name === key); };
 const isGroup = (x: ViewFilter | ViewFilterGroup): x is ViewFilterGroup => 'items' in x;
+/** Conditions still waiting for a value don't filter anything. */
+const isComplete = (x: ViewFilter | ViewFilterGroup): boolean => { if (isGroup(x)) return x.items.some(isComplete); const k = x.cond; return /^(empty|notEmpty|today|this)/.test(k.op) || !!k.values?.length || (k.value !== undefined && k.value !== null && k.value !== ''); };
 export function matchesFilter(s: Sheet, t: Table, r: number, f: ViewFilterGroup | undefined): boolean {
   if (!f?.items.length) return true;
+  const items = f.items.filter(isComplete); if (!items.length) return true;
   const one = (x: ViewFilter | ViewFilterGroup): boolean => {
     if (isGroup(x)) return matchesFilter(s, t, r, x);
     const i = fieldIndex(t, x.column);
     return i < 0 || testCondition(x.cond, s.value(r, t.ref.c1 + i), displayText(s, r, t.ref.c1 + i));
   };
-  return f.join === 'or' ? f.items.some(one) : f.items.every(one);
+  return f.join === 'or' ? items.some(one) : items.every(one);
 }
 /** Sheet rows of a table's records after a view's filter and sorts. */
 export function viewRows(s: Sheet, t: Table, v: { filter?: ViewFilterGroup; sorts?: { column: string; desc?: boolean }[] }, search = ''): number[] {

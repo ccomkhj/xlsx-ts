@@ -74,6 +74,7 @@ export class Controller {
   viewer: { files: Attachment[]; index: number } | null = null;
   /** Text in the search box of the active record view. */
   viewSearch = '';
+  /** Sheet row of the record added last. */ lastRecord = -1;
   recalcMs = 0;
   /** Used for downloads. */
   fileName = '';

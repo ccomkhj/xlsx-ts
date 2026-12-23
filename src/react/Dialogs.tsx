@@ -6,13 +6,13 @@ import { fillSeries } from '../core/fill.js';
 import { fieldInfo, FIELD_TYPES, OPTION_COLORS } from '../core/fields.js';
 import { listFunctions } from '../core/formula/registry.js';
 import { filePasswordHash, toBase64, verifyFilePassword } from '../core/io/password.js';
-import type { CfPoint, CfRule, DefinedName, FieldOptions, FieldType, Protection, SelectOption, SortKey, TableColumn, Validation } from '../core/model.js';
+import type { CfPoint, CfRule, DefinedName, FieldOptions, FieldType, Protection, SelectOption, SortKey, Table, TableColumn, Validation } from '../core/model.js';
 import { formatValue } from '../core/numfmt.js';
 import { parseInput } from '../core/parseInput.js';
 import { savePivot } from '../core/pivot.js';
 import { LISTS, sortRange } from '../core/sortfilter.js';
 import type { Border, Style, StylePatch } from '../core/style.js';
-import { addColumn, renameColumn, setColumnType, updateColumn, validName } from '../core/tables.js';
+import { addColumn, dataRange, renameColumn, setColumnType, updateColumn, validName } from '../core/tables.js';
 import { goalSeek, insertSubtotals, removeDuplicates, textToColumns, type SpecialKind } from '../core/tools.js';
 import { ICON_SETS } from '../core/cf.js';
 import { uid } from '../core/workbook.js';
@@ -218,12 +218,23 @@ REG.cfManager = ({ c, close }) => {
 };
 
 // ---- fields --------------------------------------------------------------------------------------------------------
-const ICON: Partial<Record<FieldType, any>> = { text: 'type', longText: 'text-align-start', attachment: 'paperclip', checkbox: 'square-check', singleSelect: 'list', multiSelect: 'list-checks', user: 'user', rating: 'star', number: 'hash', currency: 'dollar-sign', percent: 'percent', progress: 'activity', duration: 'clock', date: 'calendar', datetime: 'calendar-days', url: 'link', email: 'at-sign', phone: 'phone', barcode: 'binary', link: 'arrow-right-left', lookup: 'search', rollup: 'sigma', count: 'calculator', formula: 'square-function', button: 'mouse-pointer-click', autoNumber: 'hash', createdTime: 'clock', modifiedTime: 'history', createdBy: 'user', modifiedBy: 'user' };
+const ICON: Partial<Record<FieldType, any>> = { text: 'type', longText: 'text-align-start', attachment: 'paperclip', checkbox: 'square-check', singleSelect: 'list', multiSelect: 'list-checks', user: 'user', rating: 'star', number: 'hash', currency: 'dollar-sign', percent: 'percent', progress: 'activity', duration: 'clock', date: 'calendar', datetime: 'calendar-days', url: 'link', email: 'mail', phone: 'phone', barcode: 'binary', link: 'arrow-right-left', lookup: 'search', rollup: 'sigma', count: 'calculator', formula: 'square-function', button: 'mouse-pointer-click', autoNumber: 'hash', createdTime: 'clock', modifiedTime: 'history', createdBy: 'user', modifiedBy: 'user' };
 export const fieldIcon = (t: FieldType | undefined) => ICON[t ?? 'text'] ?? 'type';
+/** Why a formula can't be saved, or ''. */
+function badFormula(c: Controller, s: Controller['sheet'], t: Table, f: string): string {
+  const x = f.replace(/^=/, '').trim(); if (!x) return 'Enter a formula.'; const d = dataRange(t);
+  try {
+    for (const o of c.wb.compile(x, d.r1, d.c1).ops) {
+      if (o.t === 'sref') { const q = o.table && o.table.toLowerCase() !== t.name.toLowerCase() ? c.wb.tableByName(o.table) : t; if (!q) return `There is no table named "${o.table}".`; for (const n of [o.c1, o.c2]) if (n && !q.columns.some((k) => k.name.toLowerCase() === n.toLowerCase())) return `There is no field named "${n}".`; }
+      if (o.t === 'name' && !c.wb.resolveName(o.name, s.id) && !c.wb.tableByName(o.name)) return `"${o.name}" isn't a field. Write fields as [@${t.columns[0].name}].`;
+    }
+  } catch (e) { return e instanceof Error ? e.message : 'This formula has an error.'; }
+  return '';
+}
 REG.field = ({ c, d, close }) => {
   const s = c.sheet, t = s.meta.tables.find((x) => x.id === d.table), col = t?.columns.find((x) => x.id === d.col), [name, setName] = useState(col?.name ?? ''), [type, setType] = useState<FieldType>(col?.type ?? (col?.formula ? 'formula' : 'text')), [o, setO] = useState<FieldOptions>(col?.options ?? {}), [f, setF] = useState(col?.formula ? '=' + col.formula : ''), [desc, setDesc] = useState(col?.description ?? ''), [q, setQ] = useState(''), [pickT, setPickT] = useState(!col); if (!t) return null;
   const up = (p: Partial<FieldOptions>) => setO({ ...o, ...p }), info = fieldInfo(type)!, taken = t.columns.some((x) => x !== col && x.name.toLowerCase() === name.trim().toLowerCase()), links = t.columns.filter((x) => x.type === 'link'), tables = c.wb.sheets.flatMap((x) => x.meta.tables.filter((y) => y.id !== t.id)), linkT = links.find((x) => x.name === o.linkColumn)?.options?.table, target = linkT ? c.wb.tableByName(linkT) : null;
-  const err = taken ? 'Another field has this name.' : type === 'link' && !o.table ? 'Choose the table to link to.' : /^(lookup|rollup|count)$/.test(type) && !o.linkColumn ? (links.length ? 'Choose a link field.' : 'Add a "Link to another table" field first.') : /^(lookup|rollup)$/.test(type) && !o.targetColumn ? 'Choose a field to show.' : '';
+  const err = taken ? 'Another field has this name.' : type === 'link' && !o.table ? 'Choose the table to link to.' : /^(lookup|rollup|count)$/.test(type) && !o.linkColumn ? (links.length ? 'Choose a link field.' : 'Add a "Link to another table" field first.') : /^(lookup|rollup)$/.test(type) && !o.targetColumn ? 'Choose a field to show.' : type === 'formula' ? badFormula(c, s, t, f) : '';
   const ok = () => { const n = name.trim() || info.label, form = type === 'formula' ? f.replace(/^=/, '') : undefined; if (c.run(() => c.wb.transact(col ? 'Edit Field' : 'Add Field', () => { let id = col?.id; if (!col) { let u = n; for (let i = 2; t.columns.some((x) => x.name.toLowerCase() === u.toLowerCase()); i++) u = `${n} ${i}`; id = addColumn(s, t.id, { name: u, type, options: o, formula: form }, d.at); } else { if (n !== col.name) renameColumn(s, t.id, col.id, n); if (type !== col.type || JSON.stringify(o) !== JSON.stringify(col.options ?? {}) || (form ?? '') !== (col.formula ?? '')) setColumnType(s, t.id, col.id, type, o, form); } if (desc !== (col?.description ?? '')) updateColumn(s, t.id, id!, { description: desc || undefined }); }))) close(); };
   const setOpt = (i: number, p: Partial<SelectOption>) => up({ options: o.options!.map((x, j) => (j === i ? { ...x, ...p } : x)) }), linkPick = <Field label="Link field"><Pick title="Link field" value={o.linkColumn ?? ''} onChange={(v) => up({ linkColumn: v, targetColumn: undefined })} options={[['', 'Choose…'], ...links.map((x) => [x.name, x.name] as [string, string])]} /></Field>, prec = <Field label="Decimal places"><Pick title="Decimal places" value={o.precision ?? -1} onChange={(v) => up({ precision: v < 0 ? undefined : v })} options={[[-1, 'Automatic'], ...[0, 1, 2, 3, 4, 5, 6].map((n) => [n, String(n)] as [number, string])]} /></Field>;
   return <Dialog title={col ? `Edit field` : 'New field'} onClose={close} onOk={ok} okDisabled={!!err || pickT} ok={col ? 'Save' : 'Add field'} width={430}>

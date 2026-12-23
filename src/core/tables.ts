@@ -3,7 +3,7 @@ import { displayText } from './display.js';
 import { EditError, deleteAxis, moveRange, setFormula, setValue, shiftCells } from './edit.js';
 import type { Formula } from './formula/formula.js';
 import type { Scalar } from './formula/values.js';
-import { nowSerial, relationFormula, splitMulti } from './fields.js';
+import { coerceField, isTextField, nowSerial, relationFormula, splitLinks, splitMulti } from './fields.js';
 import type { FieldOptions, FieldType, Table, TableColumn, TableView } from './model.js';
 import type { Sheet } from './sheet.js';
 import { uid } from './workbook.js';
@@ -146,8 +146,8 @@ export function afterTableEdit(s: Sheet, g: Range, typed = false, inserted = fal
     const r1 = Math.max(g.r1, d.r1), r2 = Math.min(g.r2, d.r2);
     if (typed && single) {
       const x = s.cell(g.r1, g.c1);
-      if (x?.f && !x.f.cse && d.r2 > d.r1) {
-        const col = t.columns[g.c1 - d.c1];
+      const col = t.columns[g.c1 - d.c1];
+      if (x?.f && !x.f.cse && d.r2 > d.r1 && (!col.type || col.type === 'formula')) { // a typed field stays editable
         let fill = true;
         const old = col.formula;
         for (let r = d.r1; r <= d.r2 && fill; r++) if (r !== g.r1) { const y = s.cell(r, g.c1); if (y && (y.v !== null || y.f) && !(y.f && old && y.f.text({ r, c: g.c1, sheetName: s.wb.sheetNameOf }) === colFormulaText(s, t, col, r))) fill = false; }
@@ -168,17 +168,22 @@ function colFormulaText(s: Sheet, t: Table, col: TableColumn, r: number): string
 }
 const rowEmpty = (s: Sheet, t: Table, r: number, except: number) => { for (let c = t.ref.c1; c <= t.ref.c2; c++) if (c !== except && s.value(r, c) !== null) return false; return true; };
 const colEmpty = (s: Sheet, t: Table, c: number, except: number) => { for (let r = t.ref.r1; r <= t.ref.r2; r++) if (r !== except && s.value(r, c) !== null) return false; return true; };
+/** Value a new record gets in a field. */
+export function defaultOf(s: Sheet, col: TableColumn): Scalar {
+  const d = col.options?.defaultValue; if (d === undefined || d === '') return null;
+  try { return col.type ? coerceField(s, col, String(d)) ?? null : d; } catch { return null; }
+}
 /** Fill calculated columns, defaults and formats of a newly added row. */
-export function extendRow(s: Sheet, t: Table, r: number, from = r - 1) {
+export function extendRow(s: Sheet, t: Table, r: number, from = r - 1, given?: Set<number>) {
   const d = dataRange(t), src = from >= d.r1 && from <= d.r2 && from !== r ? from : r === d.r1 && d.r2 > r ? r + 1 : -1;
   t.columns.forEach((col, i) => {
     const c = d.c1 + i, x = s.cell(r, c);
     if (src >= 0 && !x?.s) { const st = s.styleId(src, c); if (st) s.wb.putCell(s, r, c, { v: x?.v ?? null, f: x?.f, s: st, x: x?.x }); }
     const y = s.cell(r, c);
-    if (y && (y.v !== null || y.f)) return;
+    if ((y && (y.v !== null || y.f)) || given?.has(i)) return;
     if (col.formula) { try { setFormula(s, r, c, s.wb.compile(col.formula, d.r1, c)); } catch { /* keep blank */ } }
     else if (col.type === 'checkbox') setValue(s, r, c, false);
-    else if (col.options?.defaultValue !== undefined) setValue(s, r, c, col.options.defaultValue);
+    else { const v = defaultOf(s, col); if (v !== null) setValue(s, r, c, v); }
   });
   stampRows(s, t, r, r);
 }
@@ -202,7 +207,7 @@ export function renameRecordKey(s: Sheet, t: Table, old: string, now: string) {
   for (const sh of s.wb.sheets) for (const q of sh.meta.tables) q.columns.forEach((col, i) => {
     if (col.type !== 'link' || col.options?.table !== t.name) return;
     const d = dataRange(q);
-    for (let r = d.r1; r <= d.r2; r++) { const v = sh.value(r, d.c1 + i), parts = splitMulti(v); if (parts.some((p) => p === old)) setValue(sh, r, d.c1 + i, parts.map((p) => (p === old ? now : p)).join(', ')); }
+    for (let r = d.r1; r <= d.r2; r++) { const v = sh.value(r, d.c1 + i), parts = splitLinks(sh, col, v, old); if (parts.some((p) => p === old)) setValue(sh, r, d.c1 + i, parts.map((p) => (p === old ? now : p)).join(', ')); }
   });
 }
 
@@ -286,16 +291,27 @@ export function addRecord(s: Sheet, id: string, values: Record<string, Scalar> =
         if (want) { const ref = { ...t.ref, r2: t.ref.r2 + 1, r1: Math.min(t.ref.r1, d.r1 - (t.header ? 1 : 0)) }; updateTable(s, id, { ref, filter: t.filter && { ...t.filter, ref } }); }
       }
     }
-    t = getTable(s, id)!;
-    for (const [k, v] of Object.entries(values)) { const i = t.columns.findIndex((c) => c.name === k || c.id === k); if (i >= 0) setValue(s, at, t.ref.c1 + i, v); }
-    extendRow(s, t, at);
+    t = getTable(s, id)!; const given = new Set<number>();
+    for (const [k, v] of Object.entries(values)) { const i = t.columns.findIndex((c) => c.name === k || c.id === k); if (i >= 0) { setValue(s, at, t.ref.c1 + i, v); given.add(i); } }
+    extendRow(s, t, at, at - 1, given);
   });
   return at;
+}
+/** Take records that are about to go out of the fields that link to them. */
+function unlinkRecords(s: Sheet, t: Table, rows: number[]) {
+  if (!s.wb.sheets.some((sh) => sh.meta.tables.some((q) => q.columns.some((c) => c.type === 'link' && c.options?.table === t.name)))) return;
+  const d = dataRange(t), going = new Set(rows), gone = new Set<string>(); for (const r of going) if (r >= d.r1 && r <= d.r2) { const n = displayText(s, r, d.c1); if (n) gone.add(n); }
+  for (let r = d.r1; r <= d.r2 && gone.size; r++) if (!going.has(r)) gone.delete(displayText(s, r, d.c1));
+  if (gone.size) for (const sh of s.wb.sheets) for (const q of sh.meta.tables) q.columns.forEach((col, i) => {
+    if (col.type !== 'link' || col.options?.table !== t.name) return; const e = dataRange(q);
+    for (let r = e.r1; r <= e.r2; r++) { const p = splitLinks(sh, col, sh.value(r, e.c1 + i)), keep = p.filter((n) => !gone.has(n)); if (keep.length < p.length) setValue(sh, r, e.c1 + i, keep.length ? keep.join(', ') : null); }
+  });
 }
 export function deleteRecords(s: Sheet, id: string, rows: number[]) {
   const t0 = getTable(s, id);
   if (!t0) return;
   s.wb.transact('Delete Records', () => {
+    unlinkRecords(s, t0, rows);
     for (const r of [...new Set(rows)].sort((a, b) => b - a)) {
       const t = getTable(s, id)!, d = dataRange(t);
       if (r < d.r1 || r > d.r2) continue;
@@ -356,16 +372,26 @@ export function setColumnType(s: Sheet, id: string, colId: string, type: FieldTy
       for (let r = d.r1; r <= d.r2; r++) for (const p of type === 'multiSelect' ? splitMulti(s.value(r, c)) : [displayText(s, r, c)]) if (p && !names.has(p.toLowerCase())) { names.add(p.toLowerCase()); seen.push(p); }
       if (seen.length <= 200) options = { ...options, options: seen.map((n, k) => ({ id: uid(), name: n, color: PAL[k % PAL.length] })) };
     }
+    // what the old type showed, and option renames and removals (options keep their id)
+    const shown: string[] = []; for (let r = d.r1; r <= d.r2; r++) shown.push(displayText(s, r, c));
+    const renamed = new Map<string, string | null>(); if (/Select$/.test(was.type ?? '') && /Select$/.test(type ?? '')) for (const o of was.options?.options ?? []) { const n = options.options?.find((x) => x.id === o.id); if (!n ? !names.has(o.name.toLowerCase()) : n.name !== o.name) renamed.set(o.name, n ? n.name : null); }
+    const ren = (n: string) => (renamed.has(n) ? renamed.get(n)! : n), renAll = (l: string[]) => l.map(ren).filter((x) => x !== null);
+    if (renamed.size) {
+      if (options.defaultValue !== undefined) options = { ...options, defaultValue: renAll(splitMulti(options.defaultValue)).join(', ') || undefined };
+      if (t.views?.length) { const fix = (q: any): any => (q.items ? { ...q, items: q.items.map(fix) } : q.column !== colId && q.column !== was.name ? q : { ...q, cond: { ...q.cond, values: q.cond.values && renAll(q.cond.values), value: typeof q.cond.value === 'string' ? ren(q.cond.value) ?? '' : q.cond.value } }); updateTable(s, id, { views: t.views.map((v) => (v.filter ? { ...v, filter: fix(v.filter) } : v)) }); }
+    }
     updateColumn(s, id, colId, { type, options, formula: fx });
+    const col = getTable(s, id)!.columns[i];
     for (let r = d.r1; r <= d.r2; r++) {
       if (fx) { try { setFormula(s, r, c, s.wb.compile(fx, d.r1, c)); } catch { setValue(s, r, c, null); } continue; }
       const x = s.cell(r, c), v = x?.v ?? null;
       if (x?.f && type !== 'formula') setValue(s, r, c, v);
-      const txt = displayText(s, r, c);
+      const txt = shown[r - d.r1];
+      if (renamed.size && typeof v === 'string') { const n = renAll(was.type === 'multiSelect' ? splitMulti(v) : [v]).join(', '); if (n !== v) setValue(s, r, c, n || null); continue; }
       if (type === 'checkbox') setValue(s, r, c, v === true || (typeof v === 'number' && v !== 0) || /^(true|yes|y|x|1|checked|✓|✔)$/i.test(txt));
-      else if (/^(text|longText|singleSelect|multiSelect|user|url|email|phone|link)$/.test(type ?? '') && typeof v !== 'string' && v !== null) setValue(s, r, c, txt);
       else if (/^(autoNumber|createdTime|modifiedTime|createdBy|modifiedBy)$/.test(type ?? '')) setValue(s, r, c, null);
-      else if (/^(number|currency|percent|progress|rating|date|datetime|duration)$/.test(type ?? '') && typeof v === 'string') { const n = Number(v.replace(/[^\d.eE+-]/g, '')); if (v.trim() && Number.isFinite(n) && /^[\s$€£¥\d.,%+-]+$/.test(v)) setValue(s, r, c, v.includes('%') ? n / 100 : n); }
+      else if (isTextField(type) && typeof v !== 'string' && v !== null) setValue(s, r, c, v === false ? null : txt);
+      else if (typeof v === 'string' && v.trim() && /^(number|currency|percent|rating|progress|date|datetime|duration)$/.test(type ?? '')) { try { const n = coerceField(s, col, v); if (typeof n === 'number') setValue(s, r, c, n); } catch { /* keep the text */ } }
     }
     stampRows(s, getTable(s, id)!, d.r1, d.r2);
   });
