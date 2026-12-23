@@ -1,3 +1,4 @@
+import { cellImage, placeImage } from './cellImage.js';
 import { colName, inRange, type Range } from '../../core/address.js';
 import { display } from '../../core/display.js';
 import { CellError } from '../../core/errors.js';
@@ -122,6 +123,14 @@ export class Painter {
       for (const h of hits) this.hits.push({ box: h.box, r: it.r, c: it.c, kind: 'field', hit: h });
       return;
     }
+    const im = this.picture(cell);
+    if (im) {
+      const ok = this.ctl.imageState(im.url) === 'show', pic = ok ? this.img.get(im.url, true) : null;
+      c.save(); c.beginPath(); c.rect(box.x, box.y, box.w, box.h); c.clip();
+      if (pic) { const q = placeImage(im, box, pic.naturalWidth, pic.naturalHeight, z); c.drawImage(pic, q.x, q.y, q.w, q.h); }
+      else if (!ok || this.img.failed(im.url)) { c.font = fontOf(look.st, z); c.fillStyle = ok ? t.muted : t.accent; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillText(ok ? 'Picture not found' : 'Show picture', box.x + 3 * z, box.y + box.h / 2); if (!ok) this.hits.push({ box: { ...box, w: Math.min(box.w, measure(c.font, 'Show picture') + 6 * z) }, r: it.r, c: it.c, kind: 'field', hit: { box, kind: 'image', index: 0, value: im.url } }); }
+      c.restore();
+    }
     if (cell?.x?.files) {
       const hits: FieldHit[] = [];
       c.save(); c.beginPath(); c.rect(box.x, box.y, box.w, box.h); c.clip(); paintFiles(c, cell.x.files as Attachment[], box, t, z, this.img, active, hits); c.restore();
@@ -129,10 +138,13 @@ export class Painter {
     }
   }
 
+  /** The picture an IMAGE formula shows here, unless the address is to be shown instead. */
+  private picture(cell: Cell | undefined) { const im = this.ctl.sheet.meta.showFormulas ? null : cellImage(cell); return im && this.ctl.imageState(im.url) !== 'text' ? im : null; }
   private layout(it: Item, t: GridTheme, z: number, covered: Set<number>): TextItem | null {
     const { cell, look } = it, s = this.ctl.sheet;
     if (!cell || cell.v === null || cell.v === '') { if (!(cell?.f && s.meta.showFormulas)) return null; }
     if (cell!.x?.checkbox && !look.field) return null;
+    if (this.picture(cell)) return null;
     if (cell!.x?.files || look.cf?.icon?.hideValue || look.cf?.bar?.hideValue) return null;
     if (look.field && FIELD_PAINTED.has(look.field.type ?? 'text') && !(cell!.v instanceof CellError) && !(look.field.type === 'progress' && typeof cell!.v !== 'number')) return null;
     const st = look.st, v = cell!.v, fmt = display(s, it.r, it.c); let text = fmt.text;

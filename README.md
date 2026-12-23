@@ -228,6 +228,7 @@ new WebSocketServer({ port: 4000 }).on('connection', async (ws, req) => {
 | `collab`, `cursors` | Live editing, or only other people's selections |
 | `onChange`, `onSelectionChange`, `onSave`, `onOpen`, `onError`, `onButton`, `onReady` | Events |
 | `uploadFile`, `maxFileSize` | Attachment storage |
+| `cellImages` | Whether `IMAGE` formulas may load pictures from other sites; by default the user is asked per site |
 | `readOnly`, `user`, `users` | Permissions and people |
 | `theme` (`light`, `dark`, `auto`), `accent` | Look |
 | `chrome` (`full`, `compact`, `minimal`), `ribbon`, `formulaBar`, `sheetTabs`, `statusBar` | How much of the interface to show |

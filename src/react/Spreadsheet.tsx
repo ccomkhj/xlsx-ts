@@ -46,6 +46,8 @@ export interface SpreadsheetProps<Row extends object = any> {
   onOpen?: (wb: Workbook, fileName: string) => void;
   /** Store an attached file and return its URL. Without it, files are embedded as data URLs. */
   uploadFile?: (file: File) => Promise<{ url: string; thumbnail?: string } | string>; maxFileSize?: number;
+  /** Pictures that `IMAGE` formulas load from other sites: `true` loads all, `false` none, a function decides per address. By default the user is asked per site. */
+  cellImages?: ControllerOptions['cellImages'];
   onButton?: ControllerOptions['onButton']; onError?: (message: string) => void;
   /** Name written on comments and created-by fields, and people offered by user fields. */
   user?: string; users?: UserInfo[];
@@ -88,7 +90,7 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
   const fresh = useRef<Workbook | null>(null), wbOf = () => live.current.workbook ?? live.current.collab?.workbook ?? own ?? (fresh.current ??= live.current.rows || live.current.columns ? new Workbook() : toWorkbook(live.current.defaultValue));
   useEffect(() => {
     const wb = wbOf(), P = () => live.current, opts: ControllerOptions = {
-      get readOnly() { return P().readOnly; }, get uploadFile() { return P().uploadFile; }, get maxFileSize() { return P().maxFileSize; }, get printTitle() { return P().fileName; }, get csv() { return P().csv; },
+      get readOnly() { return P().readOnly; }, get uploadFile() { return P().uploadFile; }, get maxFileSize() { return P().maxFileSize; }, get cellImages() { return P().cellImages; }, get printTitle() { return P().fileName; }, get csv() { return P().csv; },
       onButton: (e) => P().onButton?.(e), onError: (m) => P().onError?.(m), get onSave() { return P().onSave ? () => P().onSave!(wb) : undefined; },
       onOpen: (w, name) => { opened.current = name.replace(/\.\w+$/, ''); P().onOpen?.(w, name); if (P().collab) importWorkbook(wb, w); else if (!P().workbook) setOwn(w); },
     };

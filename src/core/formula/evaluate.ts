@@ -6,7 +6,7 @@ import type { BinOp, NameRef, Node, Ref, SRef } from './ast.js';
 import { bool, compare, num, scalar, str } from './coerce.js';
 import { refRange, type Formula } from './formula.js';
 import { getFunction, type FnSpec } from './registry.js';
-import { isMatrix, isRef, isScalar, LambdaVal, MAX_CELLS, OMITTED, RangeVal, UnionVal, type Matrix, type Scalar, type Scope, type Value } from './values.js';
+import { isMatrix, isRef, isScalar, LambdaVal, MAX_CELLS, OMITTED, RangeVal, trimRange, UnionVal, type Matrix, type Scalar, type Scope, type Value } from './values.js';
 
 const MAX_DEPTH = 1200;
 
@@ -94,7 +94,8 @@ export class EvalContext {
       const sheets = this.wb.sheetsBetween(o.sheet!, o.sheet2);
       return sheets.length ? new UnionVal(sheets.map((s) => new RangeVal(s, g.r1, g.c1, g.r2, g.c2))) : ERR.REF;
     }
-    return new RangeVal(sheet, g.r1, g.c1, g.r2, g.c2);
+    const v = new RangeVal(sheet, g.r1, g.c1, g.r2, g.c2);
+    return o.trim ? trimRange(v, o.trim, o.trim) ?? ERR.REF : v;
   }
   private name(o: NameRef): Value {
     if (o.sheet === undefined && !o.sheetName) { const s = this.lookupScope(o.name); if (s !== undefined) return s; }

@@ -49,6 +49,13 @@ export class RangeVal implements Range {
     return out;
   }
 }
+/** The range without the empty rows (`R`) and columns (`C`) at its edges: 1 leading, 2 trailing, 3 both. Null when nothing is left. */
+export function trimRange(g: RangeVal, R: number, C: number): RangeVal | null {
+  let r1 = Infinity, r2 = -1, c1 = Infinity, c2 = -1;
+  g.each((_v, i, j) => { if (i < r1) r1 = i; if (i > r2) r2 = i; if (j < c1) c1 = j; if (j > c2) c2 = j; });
+  if (r2 < 0) return null;
+  return new RangeVal(g.sheet, g.r1 + (R & 1 ? r1 : 0), g.c1 + (C & 1 ? c1 : 0), R & 2 ? g.r1 + r2 : g.r2, C & 2 ? g.c1 + c2 : g.c2);
+}
 /** Multi-area reference such as (A1:B2,D4). */
 export class UnionVal { constructor(readonly areas: RangeVal[]) {} }
 /** A LAMBDA closure. Call through `ctx.call(lambda, args)`. */

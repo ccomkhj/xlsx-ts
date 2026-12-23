@@ -100,7 +100,7 @@ export class FormulaWriter {
   }
   private operand(o: Operand, sheet: Sheet | null, r: number, c: number): string {
     switch (o.t) {
-      case 'ref': if (o.sheet === -1) this.bad = true; break;
+      case 'ref': if (o.sheet === -1) this.bad = true; if (o.trim) return `_xlfn._TRO_${['LEADING', 'TRAILING', 'ALL'][o.trim - 1]}(${operandText({ ...o, trim: undefined }, { r, c, sheetName: this.wb.sheetNameOf })})`; break;
       case 'name': {
         if (o.sheet === -1) this.bad = true;
         else if (o.sheet === undefined && getFunction(o.name.toUpperCase()) && !this.wb.resolveName(o.name, sheet?.id ?? -1)) return '_xleta.' + o.name.toUpperCase();
@@ -221,6 +221,7 @@ export function fromFile(s: string, books?: string[]): string {
   // XlsxWriter leaves out the inner brackets of the column
   if (/\[#This Row\],/i.test(s)) s = outside(s, (x) => x.replace(/\[\[#This Row\],\s*([^[\]]+)\]/gi, '[[#This Row],[$1]]'));
   if (!/_xl/i.test(s)) return s;
+  if (/_TRO_/i.test(s)) s = outside(s, (x) => x.replace(/_xlfn\._TRO_(LEADING|TRAILING|ALL)\(((?:'(?:[^']|'')*'|[^()':])+):([^():']+)\)/gi, (_, k: string, a: string, b: string) => `${a}${k.toUpperCase() === 'LEADING' ? '.:' : k.toUpperCase() === 'TRAILING' ? ':.' : '.:.'}${b}`));
   s = outside(s, (x) => x.replace(/_xlop\.([\w.\u0080-\uffff]+)/gi, '[$1]').replace(/_(?:xlpm|xlfn|xlws|xludf|xll|xleta)\./gi, ''));
   if (!/\b(?:ANCHORARRAY|SINGLE)\(/i.test(s)) return s;
   const T = tokenize(s, { r: 0, c: 0 }), out = T.map((t) => t.s);

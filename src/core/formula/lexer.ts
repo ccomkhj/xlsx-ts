@@ -18,6 +18,8 @@ const SHEET = /(?:'((?:[^']|'')+)'|([\w.\u0080-\uffff]+(?::[\w.\u0080-\uffff]+)?
 const CELL = /(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d{0,6})(?![\w.(\u0080-\uffff]|!)/y;
 const COLS = /(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![\w.(\u0080-\uffff]|!)/y;
 const ROWS = /(\$?)([1-9]\d{0,6}):(\$?)([1-9]\d{0,6})(?![\w.(\u0080-\uffff]|!)/y;
+/** Trimmed references: `A1:.A100`, `A.:.C`. */
+const TRIM = /(\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}|\$?[A-Za-z]{1,3}|\$?[1-9]\d{0,6})(\.:\.?|:\.)(\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}|\$?[A-Za-z]{1,3}|\$?[1-9]\d{0,6})(?![\w.(\u0080-\uffff]|!)/y;
 const FUNC = /[A-Za-z_\u0080-\uffff][\w.\u0080-\uffff]*(?=\()/y;
 /** `SUM (A1)`: the space goes away, as in Excel. */
 const FUNC_SPACE = /[A-Za-z][\w.]*\s+(?=\()/y;
@@ -98,7 +100,12 @@ export function tokenize(src: string, cx: LexContext): Token[] {
     i += len;
   };
   const refAt = (at: number, sheet: Pick<Ref, 'sheet' | 'sheet2' | 'sheetName'>): { o: Ref; len: number } | null => {
-    let m = test(CELL, at);
+    let m = test(TRIM, at);
+    if (m) {
+      const [t, x] = tokenize(`${m[1]}:${m[3]}`, cx), o = t?.o;
+      if (!x && o?.t === 'ref' && o.kind !== 'cell') return { len: m[0].length, o: { ...o, ...sheet, trim: m[2] === '.:' ? 1 : m[2] === ':.' ? 2 : 3 } };
+    }
+    m = test(CELL, at);
     if (m) {
       const c1 = colIndex(m[2]), r1 = +m[4] - 1;
       if (c1 < MAX_COLS && r1 < MAX_ROWS) {

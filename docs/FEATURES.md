@@ -37,9 +37,8 @@ Differences from Excel:
 - `CUBE*`, `WEBSERVICE`, `RTD` and other functions that need Excel's servers or add-ins return an error. A file that uses them keeps the last calculated value.
 - `FORECAST.ETS` uses the same method, but its fitted parameters, and so the last digits, can differ.
 - Arrays of references are not supported, e.g. `SUBTOTAL(3, OFFSET(A1, ROW(1:9), 0))`.
-- `IMAGE` returns its address; the picture is not drawn.
+- `IMAGE` asks before it loads a picture from another site, because its address can contain cell values. The `cellImages` prop allows or blocks this without asking. The picture is drawn only in the cell whose own formula calls `IMAGE`.
 - PivotTables have no calculated fields.
-- Trimmed references such as `A1:.A100` are not read.
 - VBA macros and Office Scripts do not run.
 - Work is limited so that one formula cannot freeze the page: an array holds up to 5 million cells, and a formula that calls a `LAMBDA` more than 10 million times returns `#NUM!`.
 - `REGEXTEST`, `REGEXEXTRACT` and `REGEXREPLACE` use JavaScript syntax. Patterns that could take exponential time run on a slower matcher whose time stays in proportion to the text.

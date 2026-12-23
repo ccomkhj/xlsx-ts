@@ -9,11 +9,12 @@ export interface Box { x: number; y: number; w: number; h: number }
 export class ImageCache {
   private m = new Map<string, HTMLImageElement | 'bad'>();
   constructor(private onload: () => void) {}
-  get(url: string): HTMLImageElement | null {
+  failed(url: string) { return this.m.get(url) === 'bad'; }
+  get(url: string, quiet = false): HTMLImageElement | null {
     const h = this.m.get(url);
     if (h) return h !== 'bad' && h.complete && h.naturalWidth ? h : null;
     const i = new Image(); this.m.set(url, i);
-    i.onload = this.onload; i.onerror = () => { this.m.set(url, 'bad'); };
+    i.onload = this.onload; i.onerror = () => { this.m.set(url, 'bad'); this.onload(); }; if (quiet) i.referrerPolicy = 'no-referrer';
     i.src = url;
     return null;
   }
@@ -47,7 +48,7 @@ export function checkbox(c: CanvasRenderingContext2D, b: Box, on: boolean, t: Gr
   else { c.strokeStyle = t.ctl; c.lineWidth = 1.2; c.stroke(); }
   return { x, y, w: s, h: s };
 }
-export interface FieldHit { box: Box; kind: 'check' | 'rating' | 'file' | 'addFile' | 'link' | 'button' | 'record'; index: number; value?: string }
+export interface FieldHit { box: Box; kind: 'check' | 'rating' | 'image' | 'file' | 'addFile' | 'link' | 'button' | 'record'; index: number; value?: string }
 
 /** Paint a typed cell. Returns true when it handled the content; `hits` collects clickable zones. */
 export function paintField(c: CanvasRenderingContext2D, col: TableColumn, v: Scalar, text: string, files: Attachment[] | undefined, b: Box, t: GridTheme, z: number, img: ImageCache, font: string, active: boolean, hits?: FieldHit[]): boolean {

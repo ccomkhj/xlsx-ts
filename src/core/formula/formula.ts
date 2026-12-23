@@ -32,10 +32,11 @@ export function refText(o: Ref, cx: PrintContext): string {
   const d = (f: boolean) => (f ? '$' : '');
   const r1 = o.ar1 ? o.r1 : o.r1 + cx.r, r2 = o.ar2 ? o.r2 : o.r2 + cx.r, c1 = o.ac1 ? o.c1 : o.c1 + cx.c, c2 = o.ac2 ? o.c2 : o.c2 + cx.c;
   if (o.dead || Math.min(r1, r2, c1, c2) < 0 || Math.max(r1, r2) >= MAX_ROWS || Math.max(c1, c2) >= MAX_COLS) return p + '#REF!';
-  if (o.kind === 'cols') return `${p}${d(o.ac1)}${colName(c1)}:${d(o.ac2)}${colName(c2)}`;
-  if (o.kind === 'rows') return `${p}${d(o.ar1)}${r1 + 1}:${d(o.ar2)}${r2 + 1}`;
+  const to = o.trim ? ['.:', ':.', '.:.'][o.trim - 1] : ':';
+  if (o.kind === 'cols') return `${p}${d(o.ac1)}${colName(c1)}${to}${d(o.ac2)}${colName(c2)}`;
+  if (o.kind === 'rows') return `${p}${d(o.ar1)}${r1 + 1}${to}${d(o.ar2)}${r2 + 1}`;
   const a = `${p}${d(o.ac1)}${colName(c1)}${d(o.ar1)}${r1 + 1}`;
-  return o.kind === 'cell' ? a : `${a}:${d(o.ac2)}${colName(c2)}${d(o.ar2)}${r2 + 1}`;
+  return o.kind === 'cell' ? a : `${a}${to}${d(o.ac2)}${colName(c2)}${d(o.ar2)}${r2 + 1}`;
 }
 export function operandText(o: Operand, cx: PrintContext): string {
   switch (o.t) {

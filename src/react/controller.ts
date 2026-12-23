@@ -1,3 +1,4 @@
+import { cellImage, imageHost } from './grid/cellImage.js';
 import type { SheetCsvOptions } from '../core/io/csv.js';
 import { cellRange, colName, contains, inRange, intersects, MAX_COLS, MAX_ROWS, normRange, parseRange, quoteSheet, rangeName, sameRange, shiftRange, type Axis, type Range } from '../core/address.js';
 import type { Collab } from '../core/collab.js';
@@ -40,6 +41,8 @@ export interface ControllerOptions {
   /** Store an uploaded file and return where it can be fetched. Defaults to an in-memory data URL. */
   uploadFile?: (file: File) => Promise<{ url: string; thumbnail?: string } | string>;
   maxFileSize?: number;
+  /** Pictures that `IMAGE` formulas load from other sites. By default each site is loaded once the user asks for it. */
+  cellImages?: boolean | ((url: string) => boolean);
   onButton?: (e: { sheet: Sheet; table: Table; row: number; column: string }) => void;
   onError?: (message: string) => void;
   /** Ctrl+S. */
@@ -360,6 +363,13 @@ export class Controller {
   cancelEdit() { if (!this.edit) return; const s = this.edit.sheet; this.edit = null; if (s !== this.sheet) this.activateQuiet(s); this.notify(); this.focus(); }
   private activateQuiet(s: Sheet) { this.saveScroll(); this.sheet = s; this.loadScroll(); }
   /** Commit the edit. Returns false (and stays editing) when the entry is rejected. */
+  private imageHosts = new Set<string>();
+  /** An IMAGE formula can send cell contents to its address, so other sites wait for the user. */
+  imageState(url: string): 'show' | 'ask' | 'text' {
+    const o = this.options.cellImages, h = imageHost(url); if (!h) return 'show';
+    return o === undefined ? (this.imageHosts.has(h) ? 'show' : 'ask') : (typeof o === 'function' ? o(url) : o) ? 'show' : 'text';
+  }
+  showImages(url: string) { const h = imageHost(url); if (h) this.imageHosts.add(h); this.view?.invalidate(); this.notify(); }
   commit(how: 'normal' | 'fill' | 'array' = 'normal', force = false): boolean {
     let e = this.edit;
     if (!e) return true;
@@ -387,7 +397,7 @@ export class Controller {
     if (s !== this.sheet) this.activateQuiet(s);
     this.lastCommand = () => E.fillInput(this.sheet, this.sel.ranges, { r, c }, text);
     this.view?.autoRowHeight(s, r, r); this.view?.widenFor(s, r, c);
-    const v = s.value(r, c);
+    const v = s.value(r, c), im = cellImage(s.cell(r, c)); if (im) this.showImages(im.url);
     if (isError(v) && v.code === '#CIRC!' && s.cell(r, c)?.f) this.toast('There is a circular reference: a formula refers to its own cell directly or indirectly.', 'error');
     this.notify(); this.focus();
     return true;

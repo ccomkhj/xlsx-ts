@@ -6,6 +6,7 @@ import { chartToSvgString } from './charts/ChartView.js';
 import type { Controller } from './controller.js';
 import { resolveColor } from './grid/colors.js';
 import { lookAt } from './grid/looks.js';
+import { cellImage } from './grid/cellImage.js';
 import { gridTheme } from './grid/theme.js';
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -18,7 +19,8 @@ export function printHtml(c: Controller): string {
     if (!s.rowGeom.size(r)) return ''; const td = cols.map((k) => {
       const g = s.mergeAt(r, k); if (g && (g.r1 !== r || g.c1 !== k) && !(r === u.r1 && k === g.c1)) return ''; const l = lookAt(s, cf, r, k, th), v = display(s, r, k), st = l.st, num = typeof s.value(r, k) === 'number', css = [styleCss({ ...st, bg: undefined, color: undefined, bt: undefined, bb: undefined, bl: undefined, br: undefined }), l.bg ? `background:${l.bg}` : '', `color:${v.color ?? l.fg}`, !st.align && num ? 'text-align:right' : '', p.gridlines ? 'border:1px solid #d0d4d8' : ''];
       for (const [q, n] of [['bt', 'top'], ['bb', 'bottom'], ['bl', 'left'], ['br', 'right']] as const) { const b = (l as any)[q] ?? st[q]; if (b) css.push(`border-${n}:${b.style === 'double' ? '3px double' : `${b.style === 'thick' ? 2 : /^medium/.test(b.style) ? 1.5 : 1}px ${/dash/i.test(b.style) ? 'dashed' : b.style === 'dotted' ? 'dotted' : 'solid'}`} ${resolveColor(b.color, c.wb.meta.theme) ?? '#000'}`); }
-      return `<td${g ? ` colspan="${cols.filter((x) => x >= g.c1 && x <= g.c2).length}" rowspan="${g.r2 - g.r1 + 1}"` : ''} style="${esc(css.filter(Boolean).join(';'))}"><div>${esc(v.text)}</div></td>`;
+      const im = cellImage(s.cell(r, k)), pic = im && c.imageState(im.url) === 'show' ? `<img referrerpolicy="no-referrer" src="${esc(im.url)}" style="display:block;margin:auto;${im.sizing === 2 ? '' : im.sizing === 3 ? `${im.width ? `width:${im.width}px;` : ''}${im.height ? `height:${im.height}px;` : ''}` : `width:100%;height:${(g ? s.rowGeom.offset(g.r2 + 1) - s.rowGeom.offset(g.r1) : s.rowGeom.size(r)) - 1}px;object-fit:${im.sizing ? 'fill' : 'contain'}`}">` : null;
+      return `<td${g ? ` colspan="${cols.filter((x) => x >= g.c1 && x <= g.c2).length}" rowspan="${g.r2 - g.r1 + 1}"` : ''} style="${esc(css.filter(Boolean).join(';'))}">${pic ?? `<div>${esc(v.text)}</div>`}</td>`;
     }).join(''); return `<tr style="height:${s.rowGeom.size(r)}px${p.breaks?.includes(r) ? ';break-before:page' : ''}">${td}</tr>`;
   };
   if (p.titleRows) for (let r = p.titleRows[0]; r <= p.titleRows[1]; r++) head.push(line(r)); for (let r = u.r1; r <= r2; r++) if (!p.titleRows || r < p.titleRows[0] || r > p.titleRows[1]) rows.push(line(r));

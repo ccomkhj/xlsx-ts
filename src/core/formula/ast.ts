@@ -14,6 +14,8 @@ export interface Ref {
   sheetName?: string;
   r1: number; c1: number; r2: number; c2: number;
   ar1: boolean; ac1: boolean; ar2: boolean; ac2: boolean;
+  /** `A1:.A9` leaves out empty rows and columns at the end (2), `A1.:A9` at the start (1), `A1.:.A9` both (3). */
+  trim?: 1 | 2 | 3;
   /** Target was deleted: evaluates to #REF!. */
   dead?: boolean;
 }

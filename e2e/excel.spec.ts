@@ -88,3 +88,11 @@ test('quick analysis, recommended charts and filter by cell', async ({ page: p }
   await key(p, 'Control+z'); await click(p, 'B2'); await cmd(p, 'recommendedCharts'); const d = p.getByRole('dialog', { name: 'Recommended charts' }); expect(await d.getByRole('option').count()).toBeGreaterThan(4); await d.getByRole('option').nth(1).click(); await d.getByRole('button', { name: 'Insert' }).click(); await expect(p.locator('.xts-drawing')).toHaveCount(1); await key(p, 'Delete');
   await click(p, 'A3'); await cmd(p, 'filterByCell', 'value'); expect(await ev(p, '[1,2,3].map((r)=>s.sheet.isRowHidden(r))')).toEqual([true, false, true]);
 });
+test('IMAGE draws its picture, and asks before loading one from another site', async ({ page: p }) => {
+  const svg = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#ff0000"/></svg>')}`, asked: string[] = [];
+  await p.route('https://pictures.example/**', (r) => { asked.push(r.request().url()); return r.fulfill({ contentType: 'image/svg+xml', body: decodeURIComponent(svg.split(',')[1]) }); });
+  await open(p); const px = (a: string) => p.evaluate((a) => { const c = (window as any).sheet.controller, v = c.view, cv = v.base ?? document.querySelector('canvas'), q = { A1: [0, 0], B1: [0, 1], C1: [0, 2] }[a]!, k = cv.width / cv.clientWidth; return [...cv.getContext('2d').getImageData((v.colX(q[1]) + v.colW(q[1]) / 2) * k, (v.rowY(q[0]) + v.rowH(q[0]) / 2) * k, 1, 1).data].slice(0, 3); }, a);
+  await set(p, 'A1', [[`=IMAGE("${svg}")`, '=IMAGE("https://pictures.example/a.svg?"&A5)']]); await expect.poll(() => px('A1')).toEqual([255, 0, 0]); await p.waitForTimeout(150); expect(asked).toEqual([]);
+  await click(p, 'B1'); await expect.poll(() => asked.length).toBe(1);
+  await click(p, 'C1'); await p.keyboard.type('=IMAGE("https://pictures.example/b.svg",,1)'); await key(p, 'Enter'); await expect.poll(() => asked.length).toBe(2); await p.waitForTimeout(200); if (process.env.SHOT) await p.screenshot({ path: process.env.SHOT, clip: { x: 0, y: 160, width: 500, height: 200 } });
+});

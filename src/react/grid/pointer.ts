@@ -175,6 +175,7 @@ export class Pointer {
   private clickHit(h: CellHit, p: { r: number; c: number }, add: boolean, dbl: boolean): boolean {
     const v = this.v, ctl = v.ctl, wasActive = ctl.sel.active.r === p.r && ctl.sel.active.c === p.c && ctl.single;
     if (h.kind === 'filter') { ctl.selectCell(p.r, p.c, false); ctl.openMenu({ type: 'filter', ...this.client(h.box.x + h.box.w, h.box.y + h.box.h), r: p.r, c: p.c, right: true }); return true; }
+    if (h.kind === 'field' && h.hit.kind === 'image') { ctl.selectCell(p.r, p.c, false); ctl.showImages(h.hit.value!); return true; }
     if (ctl.readOnly && !(h.kind === 'field' && /^(file|link|record|button)$/.test(h.hit.kind))) return false;
     if (h.kind === 'check' || (h.kind === 'field' && h.hit.kind === 'check')) { ctl.selectCell(p.r, p.c, false); if (!dbl || true) ctl.exec('toggleCheck', p); return true; }
     if (h.kind !== 'field') return false;
