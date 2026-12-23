@@ -144,12 +144,13 @@ export function RangeBox({ value, onChange, title, abs, single, auto }: { value:
 
 /** Formula box: clicking cells puts their reference at the caret. */
 export function FormulaBox({ value, onChange, title, placeholder, auto }: { value: string; onChange: (v: string) => void; title: string; placeholder?: string; auto?: boolean }) {
-  const { ctl } = useUi(), ref = useRef<HTMLInputElement>(null), now = useRef({ value, onChange }); now.current = { value, onChange }; const spot = useRef<{ from: number; to: number } | null>(null);
+  const { ctl } = useUi(), ref = useRef<HTMLInputElement>(null), now = useRef({ value, onChange }); now.current = { value, onChange }; const spot = useRef<{ from: number; to: number } | null>(null), caret = useRef<number | null>(null);
+  useLayoutEffect(() => { const k = caret.current; if (k !== null) { caret.current = null; ref.current?.setSelectionRange(k, k); } }, [value]); // before the next key
   const pick = useCallback((g: Range | null) => {
     const el = ref.current; if (!el) return; if (!g) { el.focus({ preventScroll: true }); return; } let v = now.current.value; if (v[0] !== '=') { v = '='; spot.current = { from: 1, to: 1 }; }
     if (!spot.current) { const a = el.selectionStart ?? v.length, b = el.selectionEnd ?? a; spot.current = { from: Math.max(1, a), to: Math.max(1, b) }; }
     const { from, to } = spot.current, t = ctl.dialog?.home && ctl.dialog.home !== ctl.sheet ? absRef(ctl.sheet, g) : rangeName(g, true), n = v.slice(0, from) + t + v.slice(to);
-    spot.current = { from, to: from + t.length }; now.current.value = n; now.current.onChange(n); requestAnimationFrame(() => el.setSelectionRange(from + t.length, from + t.length));
+    spot.current = { from, to: from + t.length }; now.current.value = n; caret.current = from + t.length; now.current.onChange(n);
   }, [ctl]);
   useEffect(() => { if (ref.current === document.activeElement && ctl.dialog) ctl.dialog.pick = pick; return () => { if (ctl.dialog?.pick === pick) delete ctl.dialog.pick; }; }, [ctl, pick]);
   return <span className="xts-range"><input ref={ref} className="xts-input" aria-label={title} placeholder={placeholder} value={value} data-autofocus={auto || undefined} spellCheck={false} onFocus={() => { if (ctl.dialog) ctl.dialog.pick = pick; }} onKeyDown={(e) => { if (/^(Arrow|Home|End)/.test(e.key)) spot.current = null; }} onPointerDown={() => { spot.current = null; }} onChange={(e) => { spot.current = null; onChange(e.target.value); }} /><Icon name="mouse-pointer-click" size={14} /></span>;

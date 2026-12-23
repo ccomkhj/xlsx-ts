@@ -80,7 +80,7 @@ Use `toJSON` for your own storage. It keeps everything.
 
 ## Collaboration
 
-Edits are ordered by one host per document, and every copy ends up the same; a test makes random conflicting edits from three people and compares the results. When two people change the same cell or the same setting at once, the edit that reaches the host last wins. Values, formats and comments of one cell count separately. A row added to a table that has other content beside it can move that content; give shared tables their own sheet.
+Edits are ordered by one host per document, and every copy ends up the same; a test makes random conflicting edits from three people and compares the results. When two people change the same cell or the same setting at once, the edit that reaches the host last wins. Values, formats and comments of one cell count separately. If a table has other content beside it, two people who add a row at the same moment write into the same row; give shared tables their own sheet.
 
 ## Performance
 
