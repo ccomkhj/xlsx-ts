@@ -640,7 +640,7 @@ export class Workbook {
     const m = axis === 'row' ? s.rowInfo : s.colInfo, old = m.get(i);
     let now: DimInfo | undefined;
     if (patch) {
-      const d: any = { ...old, ...patch };
+      const d: any = { ...old, ...patch }; if (patch.size !== undefined && !patch.fit) delete d.fit;
       for (const k in d) if (d[k] === undefined || d[k] === false || (k === 's' && !d[k]) || (k === 'level' && !d[k])) delete d[k];
       now = Object.keys(d).length ? d : undefined;
     }

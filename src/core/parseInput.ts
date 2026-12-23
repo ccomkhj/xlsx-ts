@@ -90,7 +90,7 @@ function parseNumberLike(s: string, L: Locale): ParsedInput | null {
     if (neg) v = -v;
     const dec = body.includes('.') && !/\.$/.test(body) && !/e/i.test(body);
     if (pct) return { v: +(v / 100).toPrecision(15), nf: dec ? '0.00%' : '0%' };
-    if (cur) { const n = dec ? '#,##0.00' : '#,##0'; return { v, nf: curAfter ? `${n} ${cur}` : `${cur === '$' ? '$' : cur}${n}` }; }
+    if (cur) { const n = dec ? '#,##0.00' : '#,##0'; if (neg && cur === '$' && !curAfter) return { v, nf: `$${n}_);[Red]($${n})` }; return { v, nf: curAfter ? `${n} ${cur}` : `${cur === '$' ? '$' : cur}${n}` }; }
     if (/e/i.test(body)) return { v, nf: '0.00E+00' };
     return grouped ? { v, nf: dec ? '#,##0.00' : '#,##0' } : { v };
   }

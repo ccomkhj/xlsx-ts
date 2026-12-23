@@ -43,6 +43,8 @@ export interface ControllerOptions {
   maxFileSize?: number;
   /** Pictures that `IMAGE` formulas load from other sites. By default each site is loaded once the user asks for it. */
   cellImages?: boolean | ((url: string) => boolean);
+  /** New entries under a list take over its format, its formulas and its totals. On by default. */
+  extendLists?: boolean;
   onButton?: (e: { sheet: Sheet; table: Table; row: number; column: string }) => void;
   onError?: (message: string) => void;
   /** Ctrl+S. */
@@ -53,6 +55,8 @@ export interface ControllerOptions {
 }
 const REF_BEFORE = /(^=|[-+*/^&=<>,;(:{@\s!])$/;
 const REF = "(?:(?:'(?:[^']|'')+'|[\\w.]+)!)?\\$?[A-Za-z]{1,3}\\$?\\d{1,7}(?::\\$?[A-Za-z]{1,3}\\$?\\d{1,7})?";
+/** An unchanged entry still changes the cell when its format was switched to or from text. */
+const rereads = (s: Sheet, r: number, c: number, text: string): boolean => { const x = s.cell(r, c); return !!x && !x.f && text !== '' && (cellFormat(s, r, c) === '@' ? typeof x.v === 'number' : typeof x.v === 'string' && text !== editText(s, r, c)); };
 const A_REF = new RegExp(`^(?:${REF}|\\$?[A-Za-z]{1,3}:\\$?[A-Za-z]{1,3}|\\$?\\d{1,7}:\\$?\\d{1,7}|\\w+\\[[^\\]]*\\])$`), REF_END = new RegExp(`${REF}$`);
 
 /** All interactive state of one spreadsheet instance: selection, editing, clipboard, dialogs. UI components subscribe to it. */
@@ -333,6 +337,7 @@ export class Controller {
     let sh = this.sheet, a = t;
     const m = /^(?:'((?:[^']|'')+)'|([^!']+))!(.+)$/.exec(t);
     if (m) { const s = this.wb.sheet((m[1] ?? m[2]).replace(/''/g, "'")); if (!s) return false; sh = s; a = m[3]; }
+    a = a.replace(/(^|[,:])r(\d{1,7})c(\d{1,5})(?=$|[,:])/gi, (x, p, r, k) => (+r && +k && +r <= MAX_ROWS && +k <= MAX_COLS ? `${p}${rangeName(cellRange(+r - 1, +k - 1))}` : x));
     const parts = a.split(',').map((x) => parseRange(x)), all = parts.every(Boolean);
     if (all) { if (sh !== this.sheet) this.activate(sh); this.selectRanges(parts as Range[]); return true; }
     const v = this.wb.evaluate(t, this.sheet, this.sel.active.r, this.sel.active.c);
@@ -353,12 +358,22 @@ export class Controller {
     if (!this.canEdit(r, c)) return false;
     const spill = s.cell(r, c)?.p;
     if (spill && opts.text === undefined) return false;
-    const cur = editText(s, r, c).replace(/^\{(=.*)\}$/s, '$1'), text = opts.text ?? cur;
+    const old = editText(s, r, c).replace(/^\{(=.*)\}$/s, '$1'), cur = old[0] === "'" && this.wasText.some((x) => x.s === s && x.r === r && x.c === c) ? old.slice(1) : old, text = opts.text ?? cur;
     const caret = opts.caret ?? text.length;
     this.edit = { sheet: s, r, c, text, caret, selEnd: caret, mode: opts.mode ?? 'edit', where: opts.where ?? 'cell', original: cur };
     this.menu = null; this.reveal({ r, c }); this.notify();
     if (opts.where !== 'bar') this.input?.focus({ preventScroll: true });
     return true;
+  }
+  /** Entries made while the cell was formatted as text; editing them again reads them as numbers and dates, as in Excel. */
+  private wasText: { s: Sheet; r: number; c: number }[] = [];
+  /** Sheets selected together with the active one. Typing, clearing and formatting apply to all of them. */
+  group = new Set<number>();
+  /** Run an edit on the active sheet and on the sheets grouped with it, as one undo step. */
+  onGroup(label: string, fn: (s: Sheet) => void) {
+    const l = [...this.group].map((id) => this.wb.sheetById(id)).filter((x): x is Sheet => !!x && x !== this.sheet && !x.meta.hidden); if (!l.length) { fn(this.sheet); return; }
+    for (const s of l) if (E.isLocked(s, this.sel.ranges)) throw new E.EditError(`"${s.name}" is protected. Ungroup the sheets or unprotect it first.`);
+    this.wb.transact(label, () => { fn(this.sheet); for (const s of l) fn(s); });
   }
   updateEdit(text: string, caret: number, selEnd = caret, auto?: string) {
     if (!this.edit) return;
@@ -379,7 +394,7 @@ export class Controller {
     if (!e) return true;
     if (e.auto && e.text.toLowerCase() === e.auto.toLowerCase()) e = { ...e, text: e.auto }; // a completed entry is spelled like the one it repeats
     const { sheet: s, r, c, text } = e;
-    if (e.text === e.original && how === 'normal') { this.edit = null; if (s !== this.sheet) this.activateQuiet(s); this.notify(); return true; }
+    if (e.text === e.original && how === 'normal' && !this.group.size && !rereads(s, r, c, text)) { this.edit = null; if (s !== this.sheet) this.activateQuiet(s); this.notify(); return true; }
     if (!force && e.text !== '') {
       const v = this.validateEntry(s, r, c, e.text);
       if (v) { this.openDialog('validationError', { rule: v }); return false; }
@@ -388,7 +403,8 @@ export class Controller {
     const ok = (() => {
       try {
         if (how === 'array') E.fillInput(s, [ranges[ranges.length - 1]], { r, c }, e.text, { cse: true });
-        else if (how === 'fill') E.fillInput(s, ranges, { r, c }, e.text); else E.setInput(s, r, c, e.text);
+        else if (how === 'fill') E.fillInput(s, ranges, { r, c }, e.text);
+        else { const put = (t: Sheet) => this.wb.transact('Typing', () => { const x = t.cell(r, c), fresh = e!.text !== '' && (!x || (x.v === null && !x.f)) && this.options.extendLists !== false; if (fresh) E.continueFormat(t, r, c); E.setInput(t, r, c, e!.text); if (fresh) E.continueList(t, r, c); }); if (s === this.sheet) this.onGroup('Typing', put); else put(s); }
         return true;
       } catch (err) {
         if (err instanceof FormulaSyntaxError) { this.openDialog('formulaError', { message: err.message, pos: err.pos + 1 }); return false; }
@@ -470,7 +486,8 @@ export class Controller {
     const lo = Math.min(e.caret, e.selEnd), hi = Math.max(e.caret, e.selEnd);
     let sel = hits.filter((h) => h.to >= lo && h.from <= hi);
     if (sel.length === 1) { // include the other end of an adjoining range
-      const h = sel[0], j = hits.find((x) => (x.from === h.to + 1 && e.text[h.to] === ':') || (h.from === x.to + 1 && e.text[x.to] === ':'));
+      // with whole columns both ends move together; otherwise only the end at the caret does, as in Excel
+      const h = sel[0], j = h.m[2] ? undefined : hits.find((x) => (x.from === h.to + 1 && e.text[h.to] === ':') || (h.from === x.to + 1 && e.text[x.to] === ':'));
       if (j) sel = hits.filter((x) => x === h || x === j);
     }
     if (!sel.length) return;
@@ -616,7 +633,8 @@ export class Controller {
   }
   format(patch: StylePatch, label?: string) {
     if (!this.allowed('formatCells')) return;
-    this.run(() => { E.setStyle(this.sheet, this.sel.ranges, patch, label); if ('size' in patch || 'wrap' in patch || 'font' in patch) { const d = this.data; if (d.r2 - d.r1 < 5000) this.view?.autoRowHeight(this.sheet, d.r1, d.r2); } }, true);
+    const s = this.sheet; if ('nf' in patch && patch.nf !== '@') { const was: Range[] = []; for (const g of this.sel.ranges) s.each(E.clipToUsed(s, g), (x, r, c) => { if (was.length < 20000 && typeof x.v === 'string' && !x.f && s.wb.styles.get(x.s).nf === '@') was.push(cellRange(r, c)); }); if (was.length) this.wasText.push(...was.map((g) => ({ s, r: g.r1, c: g.c1 }))); }
+    this.run(() => { this.onGroup(label ?? 'Format Cells', (t) => E.setStyle(t, this.sel.ranges, patch, label)); if ('nf' in patch) for (const g of this.sel.ranges) this.view?.widenRange(s, E.clipToUsed(s, g)); if ('size' in patch || 'wrap' in patch || 'font' in patch) { const d = this.data; if (d.r2 - d.r1 < 5000) this.view?.autoRowHeight(this.sheet, d.r1, d.r2); } }, true);
   }
   get activeStyle() { return this.sheet.style(this.sel.active.r, this.sel.active.c); }
   get activeFormat() { return cellFormat(this.sheet, this.sel.active.r, this.sel.active.c); }

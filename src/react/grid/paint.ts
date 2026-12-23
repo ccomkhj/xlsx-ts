@@ -3,7 +3,7 @@ import { colName, inRange, type Range } from '../../core/address.js';
 import { display } from '../../core/display.js';
 import { CellError } from '../../core/errors.js';
 import type { Border, Style } from '../../core/style.js';
-import { generalNumber, type Formatted } from '../../core/numfmt.js';
+import { fitNumber, type Formatted } from '../../core/numfmt.js';
 import { matrix } from '../../core/formula/coerce.js';
 import type { Attachment, Cell, Sparkline } from '../../core/model.js';
 import type { Sheet } from '../../core/sheet.js';
@@ -166,7 +166,7 @@ export class Painter {
     if (st.shrink && tw > w) { const k = Math.max(0.2, w / tw); font = fontOf({ ...st, size: (st.size ?? 11) * k }, z); return { it, text, fmt, font, align, x, w, ox: it.x, ow: it.w }; }
     if (num && tw > w + 1) {
       const nf = st.nf;
-      if ((!nf || nf === 'General') && !look.field?.type) { for (let d = 10; d > 0 && tw > w + 1; d--) { text = generalNumber(v as number, s.wb.locale, d); tw = measure(font, text); } }
+      if ((!nf || nf === 'General') && !look.field?.type) { const t = fitNumber(v as number, s.wb.locale, (q) => measure(font, q) <= w + 1); if (t !== null) { text = t; tw = 0; } }
       if (tw > w + 1) text = '#'.repeat(Math.max(1, Math.floor(w / measure(font, '#'))));
       return { it, text, fmt: { text }, font, align: 'right', x, w, ox: it.x, ow: it.w };
     }

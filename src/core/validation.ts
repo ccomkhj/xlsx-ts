@@ -26,7 +26,9 @@ export function checkValidation(s: Sheet, r: number, c: number, value: Scalar): 
   if (!v || v.type === 'any') return null;
   if (value === null || value === '') return v.allowBlank === false ? v : null;
   const g = v.ranges[0], ev = (f: string | undefined): Scalar => (f === undefined || f === '' ? null : scalar(s.wb.evaluate(f, s, r, c, { r: g.r1, c: g.c1 })));
-  if (v.type === 'list') { const t = str(value instanceof CellError ? '' : value); return listItems(s, v, r, c).some((x) => x.v === value || str(x.v instanceof CellError ? '' : x.v) === t || x.text === t) ? null : v; }
+  if (v.type === 'list') { // items typed into the rule are matched exactly, those in cells without regard to case
+    const any = v.f1?.trim()[0] !== '"', fold = (t: string) => (any ? t.toLowerCase() : t), t = fold(str(value instanceof CellError ? '' : value)); return listItems(s, v, r, c).some((x) => x.v === value || fold(str(x.v instanceof CellError ? '' : x.v)) === t || fold(x.text) === t) ? null : v;
+  }
   if (v.type === 'custom') { const x = ev(v.f1); return x === true || (typeof x === 'number' && x !== 0) ? null : v; }
   let x: Scalar = value;
   if (v.type === 'length') x = str(value instanceof CellError ? '' : value).length;

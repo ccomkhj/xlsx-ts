@@ -1,4 +1,4 @@
-import { cellRange, contains, inRange, intersect, intersects, MAX_COLS, MAX_ROWS, normRange, shiftRange, type Axis, type Range } from './address.js';
+import { cellRange, colIndex, colName, contains, inRange, intersect, intersects, MAX_COLS, MAX_ROWS, normRange, shiftRange, type Axis, type Range } from './address.js';
 import { cellFormat, displayText, fieldAt } from './display.js';
 import type { Formula } from './formula/formula.js';
 import type { Scalar } from './formula/values.js';
@@ -7,7 +7,9 @@ import { formatKind } from './numfmt.js';
 import { parseInput } from './parseInput.js';
 import type { Sheet } from './sheet.js';
 import type { Border, Style, StylePatch } from './style.js';
-import { afterTableEdit, renameRecordKey } from './tables.js';
+import type { CalcNode } from './graph.js';
+import { removePivot } from './pivot.js';
+import { afterTableEdit, dataRange, renameRecordKey } from './tables.js';
 import { coerceField, isReadOnlyField, isTextField } from './fields.js';
 import type { Workbook } from './workbook.js';
 
@@ -83,8 +85,34 @@ function inferFormat(s: Sheet, f: Formula, r: number, c: number): string | undef
   return fmts[0];
 }
 export interface InputResult { r: number; c: number }
+/** Results of PivotTables and of array formulas entered with Ctrl+Shift+Enter can't be changed in part. `whole`: covering them completely is fine. */
+export function refuseParts(s: Sheet, ranges: Range[], whole = false) {
+  for (const p of s.meta.pivots) if (p.extent) for (const g of ranges) if (intersects(p.extent, g) && !(whole && contains(g, p.extent))) throw new EditError("You can't change this part of a PivotTable. Change its fields or its source data instead.");
+  const at = (q: CalcNode, f: Formula) => ({ r1: q.r, c1: q.c, r2: q.r + f.cse!.rows - 1, c2: q.c + f.cse!.cols - 1 });
+  for (const g of ranges) s.each(clipToUsed(s, g), (x) => { const q = x.p ?? x.node, f = q?.cell.f; if (f?.cse && f.cse.rows * f.cse.cols > 1 && !contains(g, at(q!, f)) && !(whole && ranges.some((k) => contains(k, at(q!, f))))) throw new EditError("You can't change part of an array. Select all of it first."); });
+}
+/** A new entry under a list takes the format of the list: at least 3 of the last 5 cells look the same. Call before writing. */
+export function continueFormat(s: Sheet, r: number, c: number) {
+  const x = s.cell(r, c), t = s.meta.tables.find((q) => !q.totals && r === q.ref.r2 + 1 && c >= q.ref.c1 && c <= q.ref.c2); if (!r || (x && (x.v !== null || x.f || x.s)) || s.styleId(r, c) || (!t && s.tableAt(r, c))) return;
+  const above = s.cell(r - 1, c); if (!above || (above.v === null && !above.f)) return; let id = 0;
+  if (t) id = r - 1 >= dataRange(t).r1 ? above.s : 0; else { const n = new Map<number, number>(); for (let k = r - 1; k >= Math.max(0, r - 5); k--) { const y = s.cell(k, c); if (y && (y.v !== null || y.f)) n.set(y.s, (n.get(y.s) ?? 0) + 1); } for (const [k, m] of n) if (m >= 3) id = k; }
+  if (id && s.wb.styles.get(id).nf !== '@') s.wb.putCell(s, r, c, { v: null, s: id });
+}
+/** After an entry under a list: formulas that the last four rows share continue in the new row, and a total right below takes the entry in. Only for cells that were empty before. */
+export function continueList(s: Sheet, r: number, c: number) {
+  if (r < 1 || s.tableAt(r, c)) return; const x = s.cell(r, c), name = s.wb.sheetNameOf, filled = (k: number) => { const y = s.cell(r, k); return !!y && (y.v !== null || !!y.f); };
+  if (!x || x.p || (x.v === null && !x.f)) return;
+  if (!x.f && r >= 4) for (const d of [-1, 1]) for (let k = c + d; k >= 0 && k < MAX_COLS && Math.abs(k - c) < 100; k += d) {
+    const y = s.cell(r - 1, k); if (!y || (y.v === null && !y.f)) break; const f = y.f; if (!f || f.cse || filled(k) || y.node?.spill) continue; const at = { r, c: k, sheetName: name }, t = f.text(at); let same = true; for (let q = 2; q <= 4 && same; q++) same = s.cell(r - q, k)?.f?.text(at) === t; if (!same) continue;
+    const refs = f.ops.flatMap((o) => (o.t === 'ref' ? [o] : [])); if (refs.some((o) => o.sheet !== null)) continue; const row = [...t.matchAll(/(?<![\w$])([A-Z]{1,3})(\d+)(?![\w(])/g)].filter((m) => +m[2] === r + 1); if (!row.length || row.some((m) => !filled(colIndex(m[1])))) continue;
+    s.wb.putCell(s, r, k, { v: null, f, s: y.s });
+  }
+  const b = typeof x.v === 'number' ? s.cell(r + 1, c) : undefined; if (!b?.f || b.f.cse) return; const t = b.f.text({ r: r + 1, c, sheetName: name }), L = colName(c), now = t.replace(new RegExp(`(?<![\\w!$'])(\\$?${L}\\$?(\\d+):\\$?${L}\\$?)${r}(?!\\d)`, 'g'), (m, a, from) => (+from < r ? a + (r + 1) : m)); if (now !== t) { try { s.wb.putCell(s, r + 1, c, { ...b, v: null, f: s.wb.compile(now, r + 1, c) }); } catch { /* keep it */ } }
+}
 /** Enter text as if typed: formulas, numbers, dates, percent... Applies implied formats and table behaviours. */
 export function setInput(s: Sheet, r: number, c: number, text: string, opts: { raw?: boolean } = {}) {
+  if (text.length > 32767) throw new EditError('A cell holds at most 32,767 characters.');
+  refuseParts(s, [cellRange(r, c)]);
   s.wb.transact('Typing', () => {
     const t = s.tableAt(r, c), key = t && c === t.ref.c1 && fieldAt(s, r, c) ? displayText(s, r, c) : null;
     writeInput(s, r, c, text, opts.raw);
@@ -94,6 +122,7 @@ export function setInput(s: Sheet, r: number, c: number, text: string, opts: { r
 }
 /** `+A1*2`, `-5*2` and `@SUM(A1)` are formulas; notes such as "- call back" and phone numbers stay text. */
 function leadingFormula(s: Sheet, text: string, r: number, c: number): Formula | null {
+  if (/^[+-]\d+:\d/.test(text)) return null; // -1:30 is no formula
   if (!(/^@[A-Za-z_][\w.]*\(/.test(text) || (/^[+-]\s*[\d.(+\-$A-Za-z_']/.test(text) && !/^[+-]\s/.test(text))) || parseInput(text, s.wb.locale).v !== text) return null;
   if (/^\+[\d\s().-]+$/.test(text) && text.replace(/\D/g, '').length >= 8 && !/\.\d*\./.test(text) && (text.match(/[-\s]/g)?.length ?? 0) >= 2) return null;
   try { const f = s.wb.compile(text[0] === '@' ? text.slice(1) : text, r, c); return f.ops.some((o) => o.t === 'name' && !s.wb.meta.names.some((n) => n.name.toLowerCase() === o.name.toLowerCase())) ? null : f; } catch { return null; }
@@ -129,7 +158,7 @@ function writeInput(s: Sheet, r: number, c: number, text: string, raw?: boolean)
 }
 /** Ctrl+Enter: put the same entry in every cell of the selection, adjusting relative references. */
 export function fillInput(s: Sheet, ranges: Range[], active: { r: number; c: number }, text: string, opts: { cse?: boolean } = {}) {
-  s.wb.transact('Typing', () => {
+  refuseParts(s, ranges, !!opts.cse); s.wb.transact('Typing', () => {
     if (opts.cse && text[0] === '=') {
       const g = clipToUsed(s, ranges[0]);
       const f = s.wb.compile(text.slice(1), g.r1, g.c1).withCse({ rows: g.r2 - g.r1 + 1, cols: g.c2 - g.c1 + 1 });
@@ -152,7 +181,8 @@ function eachCell(s: Sheet, ranges: Range[], cb: (cell: Cell, r: number, c: numb
 }
 /** Delete key. */
 export function clearContents(s: Sheet, ranges: Range[]) {
-  s.wb.transact('Clear', () => {
+  const pv = s.meta.pivots.filter((p) => p.extent && ranges.some((g) => contains(g, p.extent!))); refuseParts(s, ranges, true); s.wb.transact('Clear', () => {
+    for (const p of pv) removePivot(s.wb, s, p.id);
     const list: [Cell, number, number][] = [], fixed = computedCells(s); let kept: TableColumn | null = null;
     eachCell(s, ranges, (x, r, c) => { const q = fixed?.(r, c); if (q) { kept = q; return; } if (!x.p && (x.v !== null || x.f || x.x?.files || x.x?.rich || x.x?.link)) list.push([x, r, c]); }, true);
     if (kept && !list.length) throw computedError(kept);
@@ -311,10 +341,14 @@ export function expandToMerges(s: Sheet, g: Range): Range {
 }
 
 // ---- rows, columns, cells -----------------------------------------------------------------------------------------
+/** Refuse to insert or delete lines through a part of a PivotTable. */
+function splits(s: Sheet, axis: Axis, spans: [number, number][]) {
+  for (const { extent: e } of s.meta.pivots) if (e) { const [a, b] = axis === 'row' ? [e.r1, e.r2] : [e.c1, e.c2]; for (const [x, y] of spans) if (x <= b && y >= a && !(x <= a && y >= b)) throw new EditError("You can't change this part of a PivotTable. Change its fields or its source data instead."); }
+}
 export function insertAxis(s: Sheet, axis: Axis, at: number, n: number) {
   const last = axis === 'row' ? s.rowCount : s.colCount, max = axis === 'row' ? MAX_ROWS : MAX_COLS;
   if (last + n > max && at < last) throw new EditError("Can't insert: it would push non-empty cells off the end of the worksheet.");
-  s.wb.transact(axis === 'row' ? 'Insert Rows' : 'Insert Columns', () => {
+  splits(s, axis, [[at - 0.5, at - 0.5]]); s.wb.transact(axis === 'row' ? 'Insert Rows' : 'Insert Columns', () => {
     s.wb.spliceAxis(s, axis, at, n);
     // inherit formatting from the row above / column to the left
     if (at > 0) {
@@ -328,7 +362,7 @@ export function insertAxis(s: Sheet, axis: Axis, at: number, n: number) {
   });
 }
 export function deleteAxis(s: Sheet, axis: Axis, spans: [number, number][]) {
-  s.wb.transact(axis === 'row' ? 'Delete Rows' : 'Delete Columns', () => {
+  splits(s, axis, mergeSpans(spans)); s.wb.transact(axis === 'row' ? 'Delete Rows' : 'Delete Columns', () => {
     const sorted = mergeSpans(spans).reverse();
     for (const [a, b] of sorted) s.wb.spliceAxis(s, axis, a, -(b - a + 1));
   });
@@ -381,6 +415,7 @@ export function moveRange(from: Sheet, g: Range, to: Sheet, r0: number, c0: numb
   if (from === to && !dr && !dc) return;
   const dest: Range = { r1: r0, c1: c0, r2: g.r2 + dr, c2: g.c2 + dc };
   if (r0 < 0 || c0 < 0 || dest.r2 >= MAX_ROWS || dest.c2 >= MAX_COLS) throw new EditError('The selection would extend past the edge of the worksheet.');
+  refuseParts(from, [g], true); if (from !== to || !to.meta.pivots.some((p) => p.extent && contains(g, p.extent))) refuseParts(to, [dest], true);
   if (from.meta.merges.some((m) => intersects(m, g) && !contains(g, m)) || to.meta.merges.some((m) => intersects(m, dest) && !contains(dest, m) && !(from === to && contains(g, m)))) throw new EditError("We can't do that to a merged cell.");
   wb.transact('Move', () => {
     const map = (sid: number, q: Range): (Range & { sheet?: number }) | null => {

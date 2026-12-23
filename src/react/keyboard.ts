@@ -1,3 +1,4 @@
+import { dataRange } from '../core/tables.js';
 import { MAX_COLS, MAX_ROWS } from '../core/address.js';
 import * as E from '../core/edit.js';
 import { fieldAt } from '../core/display.js';
@@ -30,7 +31,7 @@ export function gridKey(c: Controller, e: KeyboardEvent): boolean {
     case 'Escape':
       if (c.menu) c.closeMenu(); else if (c.ants) c.clip = null; else if (c.painter) c.painter = null; else if (c.drawing) c.drawing = null; else if (c.traces.length) c.traces = []; else if (c.panel?.type === 'find') c.panel = null; c.extend = 'off'; c.endMode = false; c.notify(); return true;
     case 'Delete': if (ctrl) return false; return go('clear');
-    case 'Backspace': if (c.drawing) return go('clear'); if (ctrl) { c.reveal(c.sel.active); return true; } c.startEdit({ text: '', mode: 'enter' }); return true;
+    case 'Backspace': if (c.drawing) return go('clear'); if (ctrl) { c.reveal(c.sel.active); return true; } if (sh) { c.selectCell(c.sel.active.r, c.sel.active.c); return true; } c.startEdit({ text: '', mode: 'enter' }); return true;
     case 'Home': { const f = s.meta.freeze, r = ctrl ? s.rowGeom.step(f.r - 1, 1) : c.focusCell.r, col = s.colGeom.step(f.c - 1, 1); if (far) c.extendTo(ctrl ? r : c.focusCell.r, col); else c.selectCell(ctrl ? r : c.sel.active.r, col); return true; }
     case 'End': if (ctrl) { const u = s.usedRange(true) ?? { r2: 0, c2: 0 }; if (far) c.extendTo(u.r2, u.c2); else c.selectCell(u.r2, u.c2); return true; } c.endMode = !c.endMode; c.notify(); return true;
     case 'PageDown': case 'PageUp': {
@@ -41,7 +42,7 @@ export function gridKey(c: Controller, e: KeyboardEvent): boolean {
     case 'F2': if (sh) return go(ctrl ? 'comment' : 'note'); if (c.drawing) return go('editChart'); c.startEdit({ mode: 'edit' }); return true;
     case 'F3': return go(sh ? 'insertFunction' : ctrl ? 'names' : 'pasteName'); case 'F4': if (ctrl) return false; return go('repeat'); case 'F5': if (ctrl || sh) return false; return go('goTo'); case 'F6': if (ctrl || alt) return false; leave(c, sh); return true; case 'F7': return true;
     case 'F8': if (alt) return true; c.extend = sh ? (c.extend === 'add' ? 'off' : 'add') : c.extend === 'extend' ? 'off' : 'extend'; c.notify(); return true;
-    case 'F9': if (sh || !ctrl) return go('calcNow'); return go('calcNow'); case 'F10': if (sh) { menuKey(c); return true; } return false; case 'F11': if (sh) return go('addSheet'); if (alt || ctrl) return false; return go('insertChart'); case 'F1': if (ctrl) return go('toggleRibbon'); if (alt) return go('insertChart'); return go('shortcuts'); case 'ContextMenu': menuKey(c); return true;
+    case 'F9': if (sh || !ctrl) return go('calcNow'); return go('calcNow'); case 'F10': if (sh) { menuKey(c); return true; } return false; case 'F11': if (sh) return go('addSheet', 'left'); if (alt || ctrl) return false; return go('insertChart'); case 'F1': if (ctrl) return go('toggleRibbon'); if (alt) return go('insertChart'); return go('shortcuts'); case 'ContextMenu': menuKey(c); return true;
   }
   if (alt && !ctrl) {
     if (code === 'Equal' || k === '=') return go('autoSum'); if (code === 'Semicolon') return go('goToSpecial', 'visible'); if (code === 'Quote') return go('formatCells'); if (IS_MAC) return false; if (sh && code === 'KeyH') return false;
@@ -57,7 +58,7 @@ export function gridKey(c: Controller, e: KeyboardEvent): boolean {
       case 'BracketLeft': return go('selectPrecedents'); case 'BracketRight': return go('selectDependents'); case 'Space': c.selectAll(); return true; case 'Backslash': return go('goToSpecial', 'colDiff');
     }
     switch (code) {
-      case 'Space': { const g = c.range; if (E.isFullRows(g)) c.selectAll(); else c.selectRange({ r1: 0, r2: MAX_ROWS - 1, c1: g.c1, c2: g.c2 }, c.sel.active); return true; }
+      case 'Space': { const g = c.range, t = s.tableAt(c.sel.active.r, c.sel.active.c), d = t && dataRange(t); if (E.isFullRows(g)) c.selectAll(); else if (d && g.r1 >= d.r1 && g.r2 <= d.r2 && !(g.r1 === d.r1 && g.r2 === d.r2)) c.selectRange({ r1: d.r1, r2: d.r2, c1: g.c1, c2: g.c2 }, c.sel.active); else if (t && g.r1 >= t.ref.r1 && g.r2 <= t.ref.r2 && !(g.r1 === t.ref.r1 && g.r2 === t.ref.r2)) c.selectRange({ r1: t.ref.r1, r2: t.ref.r2, c1: g.c1, c2: g.c2 }, c.sel.active); else c.selectRange({ r1: 0, r2: MAX_ROWS - 1, c1: g.c1, c2: g.c2 }, c.sel.active); return true; }
       case 'Numpad1': case 'Digit1': return go('formatCells'); case 'Digit2': return go('bold'); case 'Digit3': return go('italic'); case 'Digit4': return go('underline'); case 'Digit5': return go('strike'); case 'Digit6': return true; case 'Digit8': { c.sheet.meta = c.sheet.meta; return go('outline', [...s.rowInfo.values(), ...s.colInfo.values()].some((d) => d.level && d.hidden)); } case 'Digit9': return go('hide', 'row'); case 'Digit0': return go('hide', 'col');
       case 'Minus': case 'NumpadSubtract': return go('deleteCells'); case 'NumpadAdd': return go('insertCells'); case 'Equal': return go('insertCells'); case 'Semicolon': return go('insertDate'); case 'Quote': return go('copyAbove', false); case 'Backquote': return go('showFormulas'); case 'BracketLeft': return go('selectPrecedents'); case 'BracketRight': return go('selectDependents'); case 'Backslash': return go('goToSpecial', 'rowDiff'); case 'Slash': return go('shortcuts'); case 'Period': { const g = c.range, a = c.sel.active, corners = [{ r: g.r1, c: g.c1 }, { r: g.r1, c: g.c2 }, { r: g.r2, c: g.c2 }, { r: g.r2, c: g.c1 }], i = corners.findIndex((p) => p.r === a.r && p.c === a.c); const n = corners[(i + 1) % 4]; c.sel = { ...c.sel, active: n }; c.reveal(n); c.notify(); return true; }
     }

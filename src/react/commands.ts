@@ -5,7 +5,7 @@ import { cellFormat, fieldAt, valueToEdit } from '../core/display.js';
 import * as E from '../core/edit.js';
 import { ensureOptions, isReadOnlyField, isTextField, linksOf, setLinks, splitMulti } from '../core/fields.js';
 import { fillDir, flashFill } from '../core/fill.js';
-import type { Attachment, ChartSpec, ChartType, CommentEntry, Drawing, Pivot, Table, TableView } from '../core/model.js';
+import type { Attachment, ChartSpec, ChartType, CommentEntry, Drawing, Pivot, SheetMeta, Table, TableView } from '../core/model.js';
 import { adjustDecimals } from '../core/numfmt.js';
 import { recommendChart, recommendCharts } from '../core/chartData.js';
 import { pivotDetails, pivotFields, refreshPivots } from '../core/pivot.js';
@@ -75,7 +75,7 @@ add({
   clear: (c, what: 'contents' | 'formats' | 'comments' | 'links' | 'all' = 'contents') => {
     if (c.drawing) { c.removeDrawing(c.drawing); return; }
     if (!c.guard()) return;
-    c.run(() => { const s = c.sheet, g = c.sel.ranges; if (what === 'contents') E.clearContents(s, g); else if (what === 'formats') E.clearFormats(s, g); else if (what === 'all') E.clearAll(s, g); else s.wb.transact('Clear', () => { for (const q of g) s.each(E.clipToUsed(s, q), (x, r, k) => { if (what === 'links' ? x.x?.link : x.x?.note || x.x?.thread) E.patchExtra(s, r, k, what === 'links' ? { link: undefined } : { note: undefined, thread: undefined }); }); }); }, true);
+    c.run(() => { const s = c.sheet, g = c.sel.ranges; if (what === 'contents') c.onGroup('Clear', (t) => E.clearContents(t, g)); else if (what === 'formats') c.onGroup('Clear Formats', (t) => E.clearFormats(t, g)); else if (what === 'all') c.onGroup('Clear All', (t) => E.clearAll(t, g)); else s.wb.transact('Clear', () => { for (const q of g) s.each(E.clipToUsed(s, q), (x, r, k) => { if (what === 'links' ? x.x?.link : x.x?.note || x.x?.thread) E.patchExtra(s, r, k, what === 'links' ? { link: undefined } : { note: undefined, thread: undefined }); }); }); }, true);
   },
 
   // ---- rows, columns, cells
@@ -301,7 +301,19 @@ add({
   setNote: (c, { r, c: k, text }) => c.run(() => E.patchExtra(c.sheet, r, k, { note: text.trim() || undefined })),
 
   // ---- sheets
-  addSheet: (c) => { if (!structure(c)) return; c.run(() => { const s = c.wb.addSheet(undefined, c.wb.sheets.indexOf(c.sheet) + 1); c.activate(s); }); }, deleteSheet: (c, id?: number) => { if (!structure(c)) return; const s = id === undefined ? c.sheet : c.wb.sheetById(id)!, go = () => c.run(() => c.wb.removeSheet(s)); if (s.usedRange()) c.openDialog('confirm', { title: 'Delete sheet', text: `Delete "${s.name}"? You can bring it back with Undo.`, ok: 'Delete', danger: true, onOk: go }); else go(); },
+  /** Select sheets together: `toggle` adds or removes one, `to` takes all up to one, `all` every visible sheet, `none` ends it. */
+  groupSheets: (c, o: { toggle?: number; to?: number; all?: boolean; none?: boolean }) => {
+    if (c.edit && !c.commit()) return; const v = c.wb.sheets.filter((s) => !s.meta.hidden), g = new Set(c.group.size ? c.group : [c.sheet.id]);
+    if (o.none) g.clear(); else if (o.all) for (const s of v) g.add(s.id); else if (o.to !== undefined) { g.clear(); const a = v.indexOf(c.sheet), b = v.findIndex((s) => s.id === o.to); for (let i = Math.min(a, b); i <= Math.max(a, b); i++) g.add(v[i].id); }
+    else if (o.toggle !== undefined) { if (!g.has(o.toggle)) g.add(o.toggle); else if (g.size > 1) { g.delete(o.toggle); if (o.toggle === c.sheet.id) { const n = v.find((s) => g.has(s.id)); if (n) c.activate(n); } } }
+    c.group = g.size > 1 ? g : new Set(); c.notify();
+  },
+  pageSetup: (c) => { if (need(c, 'formatCells')) c.openDialog('pageSetup'); },
+  setPage: (c, p: Partial<NonNullable<SheetMeta['print']>>) => { if (!need(c, 'formatCells')) return; c.run(() => { const n: any = { ...c.sheet.meta.print, ...p }; for (const k in n) if (n[k] === undefined || n[k] === false || n[k] === '') delete n[k]; c.wb.setMeta(c.sheet, 'print', Object.keys(n).length ? n : undefined); }, true); },
+  printArea: (c, on: boolean) => { c.exec('setPage', { area: on ? E.clipToUsed(c.sheet, c.range) : undefined }); c.toast(on ? 'Print area set.' : 'The whole sheet will be printed.'); },
+  /** Start a new printed page above the selected row, or `clear` every break. */
+  pageBreak: (c, how: 'toggle' | 'clear' = 'toggle') => { const r = c.sel.active.r, b = c.sheet.meta.print?.breaks ?? []; if (how === 'clear') { c.exec('setPage', { breaks: undefined }); return; } if (!r) { c.toast('Select a cell below the first row.'); return; } const n = b.includes(r) ? b.filter((x) => x !== r) : [...b, r].sort((x, y) => x - y); c.exec('setPage', { breaks: n.length ? n : undefined }); c.toast(b.includes(r) ? 'Page break removed.' : `A new page starts at row ${r + 1}.`); },
+  addSheet: (c, side?: 'left') => { if (!structure(c)) return; c.run(() => { const s = c.wb.addSheet(undefined, c.wb.sheets.indexOf(c.sheet) + (side === 'left' ? 0 : 1)); c.activate(s); }); }, deleteSheet: (c, id?: number) => { if (!structure(c)) return; const s = id === undefined ? c.sheet : c.wb.sheetById(id)!, go = () => c.run(() => c.wb.removeSheet(s)); if (s.usedRange()) c.openDialog('confirm', { title: 'Delete sheet', text: `Delete "${s.name}"? You can bring it back with Undo.`, ok: 'Delete', danger: true, onOk: go }); else go(); },
   renameSheet: (c, { id, name: n }: { id: number; name: string }) => { if (structure(c)) c.run(() => c.wb.renameSheet(c.wb.sheetById(id)!, n)); }, duplicateSheet: (c, id?: number) => { if (structure(c)) c.run(() => { const s = duplicateSheet(id === undefined ? c.sheet : c.wb.sheetById(id)!); c.activate(s); }); },
   moveSheet: (c, { id, to }: { id: number; to: number }) => { if (structure(c)) c.run(() => c.wb.moveSheet(c.wb.sheets.findIndex((s) => s.id === id), to)); }, tabColor: (c, { id, color }: { id: number; color?: string }) => c.run(() => c.wb.setMeta(c.wb.sheetById(id)!, 'tabColor', color)),
   hideSheet: (c, id: number) => { if (!structure(c)) return; if (c.wb.sheets.filter((s) => !s.meta.hidden).length < 2) { c.toast('A workbook must contain at least one visible sheet.', 'error'); return; } c.run(() => c.wb.setMeta(c.wb.sheetById(id)!, 'hidden', true)); }, unhideSheet: (c, id?: number) => { if (id === undefined) c.openDialog('unhideSheet'); else c.run(() => { const s = c.wb.sheetById(id)!; c.wb.setMeta(s, 'hidden', undefined); c.activate(s); }); },

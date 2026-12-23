@@ -1,6 +1,6 @@
 import { cellRange, contains, inRange, intersects, MAX_COLS, MAX_ROWS, sameRange, type Axis, type Range } from './address.js';
 import { displayText, editText } from './display.js';
-import { clipToUsed, computedCells, computedError, EditError, isFullCols, isFullRows, moveRange, setInput, setValue } from './edit.js';
+import { clipToUsed, computedCells, computedError, EditError, isFullCols, isFullRows, moveRange, refuseParts, setInput, setValue } from './edit.js';
 import { CellError } from './errors.js';
 import { binScalar } from './formula/evaluate.js';
 import type { BinOp } from './formula/ast.js';
@@ -133,6 +133,7 @@ export function paste(s: Sheet, target: Range, clip: Clip, o: PasteOptions = {})
   const merged = s.meta.merges.some((m) => intersects(m, out)), reshape = mode === 'all' || mode === 'noBorders' || mode === 'formats';
   if (reshape && s.meta.merges.some((m) => m !== into && intersects(m, out) && !(m.r1 >= out.r1 && m.r2 <= out.r2 && m.c1 >= out.c1 && m.c2 <= out.c2))) throw new EditError("We can't do that to a merged cell.");
   if ((mode === 'all' || mode === 'noBorders') && clip.merges.length && s.meta.tables.some((t) => intersects(t.ref, out))) throw new EditError("Merged cells can't be pasted into a table.");
+  if (mode !== 'widths' && mode !== 'validation' && mode !== 'comments' && mode !== 'formats') refuseParts(s, [out], true);
   const src = (i: number, j: number): ClipCell | null => (o.transpose ? clip.cells[j]?.[i] : clip.cells[i]?.[j]) ?? null;
   const origin = (i: number, j: number): [number, number] => (o.transpose ? [clip.rows[j], clip.cols[i]] : [clip.rows[i], clip.cols[j]]);
   wb.transact('Paste', () => {
@@ -247,7 +248,7 @@ function cutOut(a: Range, b: Range): Range[] {
 /** Paste text from outside: a grid of strings, typed as if entered by hand. */
 export function pasteText(s: Sheet, target: Range, rows: string[][], raw = false): PasteResult {
   const { out, H, W, rows: to } = areaFor(s, target, rows.length, rows.reduce((m, r) => Math.max(m, r.length), 1)), h = to ? to.length : out.r2 - out.r1 + 1, w = out.c2 - out.c1 + 1, merged = s.meta.merges.some((m) => intersects(m, out));
-  s.wb.transact('Paste', () => {
+  refuseParts(s, [out], true); s.wb.transact('Paste', () => {
     const join = joinTables(s, out), fixed = computedCells(s, out); let kept: TableColumn | null = null, wrote = false;
     for (let i = 0; i < h; i++) for (let c = out.c1; c <= out.c2; c++) {
       const r = to ? to[i] : out.r1 + i, t = rows[i % H][(c - out.c1) % W] ?? ''; if (merged) { const m = s.mergeAt(r, c); if (m && (m.r1 !== r || m.c1 !== c)) continue; } const q0 = fixed?.(r, c); if (q0) { kept = q0; continue; } wrote = true;

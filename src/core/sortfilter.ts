@@ -9,7 +9,7 @@ import type { AutoFilter, Cell, ColumnFilter, FilterCondition, SortKey, Table, V
 import { textToNumber } from './parseInput.js';
 import type { Sheet } from './sheet.js';
 import { dataRange, getTable, updateTable } from './tables.js';
-import { EditError } from './edit.js';
+import { EditError, refuseParts } from './edit.js';
 
 export const LISTS: string[][] = [
   ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
@@ -29,7 +29,7 @@ export interface SortOptions { header?: boolean; caseSensitive?: boolean; byColu
 export function sortRange(s: Sheet, g0: Range, keys: SortKey[], o: SortOptions = {}) {
   const g = o.header ? { ...g0, r1: g0.r1 + 1 } : { ...g0 };
   if (s.meta.merges.some((m) => m.r1 <= g.r2 && m.r2 >= g.r1 && m.c1 <= g.c2 && m.c2 >= g.c1)) throw new EditError('To do this, all the merged cells need to be the same size.');
-  const wb = s.wb, lines: number[] = [];
+  refuseParts(s, [g]); const wb = s.wb, lines: number[] = [];
   if (o.byColumns) for (let c = g.c1; c <= g.c2; c++) lines.push(c);
   else for (let r = g.r1; r <= Math.min(g.r2, Math.max(s.rowCount - 1, g.r1)); r++) if (!s.isRowHidden(r)) lines.push(r);
   const at = (i: number, k: number) => (o.byColumns ? [k, i] : [i, k]) as [number, number];

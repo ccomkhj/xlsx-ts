@@ -193,14 +193,20 @@ export class GridView {
   }
   /** Numbers and dates typed into a column that never got a width of its own widen it instead of showing ####. */
   widenFor(s: Sheet, r: number, c: number) {
-    const d = s.colInfo.get(c); if (typeof s.value(r, c) !== 'number' || (d?.size !== undefined && d.fixed !== false) || s.mergeAt(r, c) || s.style(r, c).wrap || s.style(r, c).shrink) return;
-    const w = this.neededWidth(s, c, r, r); if (w && w > s.colGeom.size(c)) s.wb.amend(() => s.wb.putDim(s, 'col', c, { size: w, fixed: false }));
+    const d = s.colInfo.get(c); if (typeof s.value(r, c) !== 'number' || (d?.size !== undefined && !d.fit) || s.mergeAt(r, c) || s.style(r, c).wrap || s.style(r, c).shrink) return;
+    const w = this.neededWidth(s, c, r, r); if (w && w > s.colGeom.size(c)) s.wb.amend(() => s.wb.putDim(s, 'col', c, { size: w, fit: true }));
+  }
+  /** The same for a new number format on a selection. */
+  widenRange(s: Sheet, g: { r1: number; c1: number; r2: number; c2: number }) {
+    const todo: [number, number][] = [];
+    for (let c = g.c1; c <= Math.min(g.c2, g.c1 + 200); c++) { const d = s.colInfo.get(c); if (d?.size !== undefined && !d.fit) continue; const w = this.neededWidth(s, c, g.r1, Math.min(g.r2, g.r1 + 5000), true); if (w && w > s.colGeom.size(c)) todo.push([c, w]); }
+    if (todo.length) s.wb.amend(() => { for (const [c, w] of todo) s.wb.putDim(s, 'col', c, { size: w, fit: true }); });
   }
   /** Width needed by a column's visible content. */
-  neededWidth(s: Sheet, c: number, r1 = 0, r2 = s.rowCount - 1): number | undefined {
+  neededWidth(s: Sheet, c: number, r1 = 0, r2 = s.rowCount - 1, numbers = false): number | undefined {
     let w = 0; const cf = this.ctl.cf(s), wide = new Map<string, number>(); let n = 0;
     for (let r = r1; r <= Math.min(r2, s.rowCount - 1); r++) {
-      const x = s.rows[r]?.[c]; if (!x || x.v === null || s.isRowHidden(r)) continue;
+      const x = s.rows[r]?.[c]; if (!x || x.v === null || s.isRowHidden(r) || (numbers && typeof x.v !== 'number')) continue;
       const m = s.mergeAt(r, c); if (m && m.c1 !== m.c2) continue;
       const files = x.x?.files; if (files) { w = Math.max(w, files.length * s.rowGeom.size(r) * 1.1 + 8); continue; }
       const text = display(s, r, c).text; if (!text) continue;

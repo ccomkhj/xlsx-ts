@@ -1,7 +1,7 @@
 import { type Range } from './address.js';
 import { daysInMonth, serialToParts, ymdToSerial } from './dates.js';
 import { cellFormat, displayText } from './display.js';
-import { computedCells, computedError, EditError, setValue } from './edit.js';
+import { computedCells, computedError, EditError, refuseParts, setValue } from './edit.js';
 import type { Scalar } from './formula/values.js';
 import type { Cell, TableColumn } from './model.js';
 import { formatKind, isDateFormat } from './numfmt.js';
@@ -73,6 +73,7 @@ export function autoFill(s: Sheet, src: Range, dst: Range, mode: FillMode = 'aut
   const n = vert ? src.r2 - src.r1 + 1 : src.c2 - src.c1 + 1;
   const total = vert ? (back ? src.r1 - dst.r1 : dst.r2 - src.r2) : back ? src.c1 - dst.c1 : dst.c2 - src.c2;
   if (total <= 0) return;
+  if (mode !== 'formats') refuseParts(s, [vert ? (back ? { ...dst, r2: src.r1 - 1 } : { ...dst, r1: src.r2 + 1 }) : back ? { ...dst, c2: src.c1 - 1 } : { ...dst, c1: src.c2 + 1 }], true);
   const cross = vert ? src.c2 - src.c1 + 1 : src.r2 - src.r1 + 1;
   const pos = (line: number, i: number): [number, number] => (vert ? [src.r1 + i, src.c1 + line] : [src.r1 + line, src.c1 + i]);
   s.wb.transact('AutoFill', () => {

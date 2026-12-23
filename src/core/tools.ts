@@ -81,20 +81,23 @@ export function collect(a: Range, test: (r: number, c: number) => boolean): Rang
   }
   return [...done, ...open];
 }
-export function textToColumns(s: Sheet, g: Range, o: { delimiters?: string[]; merge?: boolean; widths?: number[]; text?: boolean }) {
+export interface SplitOptions { delimiters?: string[]; merge?: boolean; widths?: number[]; text?: boolean; /** Top-left cell of the result; the text itself by default. */ to?: { r: number; c: number } }
+const cutText = (t: string, o: SplitOptions): string[] => {
+  if (o.widths) { const parts = []; let a = 0; for (const w of [...o.widths, t.length]) { parts.push(t.slice(a, Math.max(a, w)).trim()); a = Math.max(a, w); } return parts; }
+  const ds = o.delimiters?.length ? o.delimiters : [','], parts = []; let cur = '', q = false;
+  for (let i = 0; i < t.length; i++) { const ch = t[i]; if (ch === '"' && (q || cur === '')) { if (q && t[i + 1] === '"') { cur += '"'; i++; } else q = !q; } else if (!q && ds.includes(ch)) { if (!(o.merge && cur === '')) parts.push(cur); cur = ''; } else cur += ch; }
+  parts.push(cur); return parts;
+};
+/** Cells with content that Text to Columns would replace, other than the text being split. */
+export function textToColumnsHits(s: Sheet, g: Range, o: SplitOptions): number {
+  const to = o.to ?? { r: g.r1, c: g.c1 }; let n = 0;
+  for (let r = g.r1; r <= Math.min(g.r2, s.rowCount - 1); r++) { const t = displayText(s, r, g.c1); if (t) cutText(t, o).forEach((_, i) => { const x = s.cell(to.r + r - g.r1, to.c + i); if (x && (x.v !== null || x.f) && !(to.c + i === g.c1 && to.r === g.r1)) n++; }); } return n;
+}
+export function textToColumns(s: Sheet, g: Range, o: SplitOptions) {
+  const to = o.to ?? { r: g.r1, c: g.c1 };
   s.wb.transact('Text to Columns', () => {
-    for (let r = g.r1; r <= Math.min(g.r2, s.rowCount - 1); r++) {
-      const t = displayText(s, r, g.c1);
-      if (!t) continue;
-      let parts: string[];
-      if (o.widths) { parts = []; let a = 0; for (const w of [...o.widths, t.length]) { parts.push(t.slice(a, Math.max(a, w)).trim()); a = Math.max(a, w); } }
-      else {
-        const ds = o.delimiters?.length ? o.delimiters : [',']; parts = []; let cur = '', q = false;
-        for (let i = 0; i < t.length; i++) { const ch = t[i]; if (ch === '"' && (q || cur === '')) { if (q && t[i + 1] === '"') { cur += '"'; i++; } else q = !q; } else if (!q && ds.includes(ch)) { if (!(o.merge && cur === '')) parts.push(cur); cur = ''; } else cur += ch; }
-        parts.push(cur);
-      }
-      parts.forEach((p, i) => { if (o.text) setValue(s, r, g.c1 + i, p, '@'); else { const v = parseInput(p.trim(), s.wb.locale); setValue(s, r, g.c1 + i, v.v, v.nf); } });
-    }
+    const texts: string[] = []; for (let r = g.r1; r <= Math.min(g.r2, s.rowCount - 1); r++) texts.push(displayText(s, r, g.c1));
+    texts.forEach((t, k) => { if (t) cutText(t, o).forEach((p, i) => { const r = to.r + k, c = to.c + i; if (o.text) setValue(s, r, c, p, '@'); else { const v = parseInput(p.trim(), s.wb.locale); setValue(s, r, c, v.v, v.nf); } }); });
   });
 }
 export function removeDuplicates(s: Sheet, g: Range, cols: number[], header: boolean): { removed: number; kept: number } {

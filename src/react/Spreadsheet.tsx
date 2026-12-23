@@ -48,6 +48,8 @@ export interface SpreadsheetProps<Row extends object = any> {
   uploadFile?: (file: File) => Promise<{ url: string; thumbnail?: string } | string>; maxFileSize?: number;
   /** Pictures that `IMAGE` formulas load from other sites: `true` loads all, `false` none, a function decides per address. By default the user is asked per site. */
   cellImages?: ControllerOptions['cellImages'];
+  /** New entries under a list take over its format, its formulas and its totals. On by default. */
+  extendLists?: boolean;
   onButton?: ControllerOptions['onButton']; onError?: (message: string) => void;
   /** Name written on comments and created-by fields, and people offered by user fields. */
   user?: string; users?: UserInfo[];
@@ -95,7 +97,7 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
   const fresh = useRef<Workbook | null>(null), broken = useRef(''), told = useRef(false), first = () => { const { wb, error } = startWorkbook(live.current); broken.current = error ?? ''; return wb; }, wbOf = () => live.current.workbook ?? live.current.collab?.workbook ?? own ?? (fresh.current ??= live.current.rows || live.current.columns ? new Workbook() : first());
   useEffect(() => {
     const wb = wbOf(), P = () => live.current, opts: ControllerOptions = {
-      get readOnly() { return P().readOnly; }, get uploadFile() { return P().uploadFile; }, get maxFileSize() { return P().maxFileSize; }, get cellImages() { return P().cellImages; }, get printTitle() { return P().fileName; }, get csv() { return P().csv; },
+      get readOnly() { return P().readOnly; }, get uploadFile() { return P().uploadFile; }, get maxFileSize() { return P().maxFileSize; }, get extendLists() { return P().extendLists; }, get cellImages() { return P().cellImages; }, get printTitle() { return P().fileName; }, get csv() { return P().csv; },
       onButton: (e) => P().onButton?.(e), onError: (m) => P().onError?.(m), get onSave() { return P().onSave ? () => P().onSave!(wb) : undefined; },
       onOpen: (w, name) => { opened.current = name.replace(/\.\w+$/, ''); P().onOpen?.(w, name); if (P().collab) importWorkbook(wb, w); else if (!P().workbook) setOwn(w); },
     };

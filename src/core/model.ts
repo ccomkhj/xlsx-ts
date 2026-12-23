@@ -40,6 +40,7 @@ export interface DimInfo {
   /** Default style for cells in this row/column. */
   s?: number; /** Outline depth 0-7. */ level?: number; collapsed?: boolean;
   /** Row height was set by hand and must not auto-fit. */ fixed?: boolean;
+  /** Column width that came from its content and may still grow with it. */ fit?: boolean;
 }
 
 export type FieldType = 'text' | 'longText' | 'number' | 'currency' | 'percent' | 'date' | 'datetime' | 'duration' | 'checkbox' | 'singleSelect' | 'multiSelect'

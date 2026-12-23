@@ -156,6 +156,11 @@ export function generalNumber(n: number, L: Locale = EN, digits = 11): string {
   }
   return L.decimal === '.' ? s : s.replace('.', L.decimal);
 }
+/** A General number shortened to fit: fewer decimals first, then scientific notation. `fits` measures a text; null when nothing fits. */
+export function fitNumber(n: number, L: Locale, fits: (t: string) => boolean): string | null {
+  let last = ''; for (let d = 11; d > 1; d--) { const t = generalNumber(n, L, d); if (t !== last && fits(t) && (Math.abs(n) < 1 ? /[1-9]/.test(t) : true)) return t; last = t; }
+  for (let d = 5; d >= 0; d--) { const t = sci(n, d), q = L.decimal === '.' ? t : t.replace('.', L.decimal); if (fits(q)) return q; } return Math.abs(n) < 0.5 && fits('0') ? '0' : null;
+}
 function sci(n: number, d: number): string {
   const [m, e] = n.toExponential(d).split('e');
   const x = +e;
