@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "target": "ES2021", "module": "ESNext", "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"], "jsx": "react-jsx", "strict": true,
+    "noUnusedLocals": false, "noFallthroughCasesInSwitch": false, "skipLibCheck": true,
+    "isolatedModules": true, "esModuleInterop": true, "types": ["node"], "noEmit": true
+  },
+  "include": ["src", "tests", "examples/playground"]
+}

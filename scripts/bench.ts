@@ -1,0 +1,11 @@
+import { Workbook } from '../src/core/workbook.js';
+const t = (n: string, f: () => void) => { const a = performance.now(); f(); console.log(n.padEnd(46), (performance.now() - a).toFixed(1) + 'ms'); };
+const wb = new Workbook(), s = wb.sheets[0];
+t('load 1M numbers', () => wb.load(() => { for (let r = 0; r < 100000; r++) for (let c = 0; c < 10; c++) wb.putCell(s, r, c, { v: r * c, s: 0 }); }));
+t('add 100k formulas =A1*2+$B$1', () => wb.transact('f', () => { const f = wb.compile('A1*2+$B$1', 0, 11); for (let r = 0; r < 100000; r++) wb.putCell(s, r, 11, { v: null, f, s: 0 }); }));
+t('10k running totals SUM(A$1:A1)', () => wb.transact('f', () => { const f = wb.compile('SUM(A$1:A1)', 0, 12); for (let r = 0; r < 10000; r++) wb.putCell(s, r, 12, { v: null, f, s: 0 }); }));
+t('edit $B$1 (100k dependents)', () => wb.transact('e', () => wb.putCell(s, 0, 1, { v: 7, s: 0 })));
+t('edit one leaf A50000', () => wb.transact('e', () => wb.putCell(s, 49999, 0, { v: 7, s: 0 })));
+t('insert row at 10', () => wb.transact('i', () => wb.spliceAxis(s, 'row', 10, 1)));
+t('undo', () => wb.undo());
+t('full recalc', () => wb.recalc(true));
