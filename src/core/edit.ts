@@ -468,12 +468,14 @@ export function moveRange(from: Sheet, g: Range, to: Sheet, r0: number, c0: numb
       if (!dc && g.c1 <= q.c1 && g.c2 >= q.c2) { if (dr > 0 && g.r1 > q.r1 && g.r1 <= q.r2 && g.r2 >= q.r2) return { ...q, r2: q.r2 + dr }; if (dr < 0 && g.r2 < q.r2 && g.r2 >= q.r1 && g.r1 <= q.r1) return { ...q, r1: q.r1 + dr }; }
       if (!dr && g.r1 <= q.r1 && g.r2 >= q.r2) { if (dc > 0 && g.c1 > q.c1 && g.c1 <= q.c2 && g.c2 >= q.c2) return { ...q, c2: q.c2 + dc }; if (dc < 0 && g.c2 < q.c2 && g.c2 >= q.c1 && g.c1 <= q.c1) return { ...q, c1: q.c1 + dc }; }
       return q;
-    };
+    }, free = new Map<string, boolean>();
     const map = (sid: number, q: Range): (Range & { sheet?: number }) | null => {
       const own = first && sid === from.id ? first(q) : undefined; if (own !== undefined) return own;
       if (sid === from.id && contains(g, q)) return { r1: q.r1 + dr, c1: q.c1 + dc, r2: q.r2 + dr, c2: q.c2 + dc, sheet: to.id };
       if (sid === to.id && contains(dest, q) && !(from === to && intersects(q, g))) return null;
-      return from === to && sid === from.id ? stretch(q) : q;
+      if (from !== to || sid !== from.id) return q; const n = stretch(q); if (n === q) return q;
+      const gap = n.r2 > q.r2 ? { ...q, r1: q.r2 + 1, r2: dest.r1 - 1 } : n.r1 < q.r1 ? { ...q, r1: dest.r2 + 1, r2: q.r1 - 1 } : n.c2 > q.c2 ? { ...q, c1: q.c2 + 1, c2: dest.c1 - 1 } : { ...q, c1: dest.c2 + 1, c2: q.c1 - 1 }, k = `${gap.r1},${gap.c1},${gap.r2},${gap.c2}`; let ok = free.get(k);
+      if (ok === undefined) { ok = true; if (gap.r1 <= gap.r2 && gap.c1 <= gap.c2) from.each(gap, (x) => { if (x.f || (x.v !== null && !x.p)) ok = false; }); free.set(k, ok); } return ok ? n : q; // not across other entries: a total would count them, or itself
     };
     const moved: [Cell, number, number][] = [];
     from.each(g, (x, r, c) => { moved.push([x.p ? { v: null, s: x.s, x: x.x } : x, r, c]); });
@@ -506,6 +508,7 @@ export function moveRange(from: Sheet, g: Range, to: Sheet, r0: number, c0: numb
       const mine = from.meta.merges.filter((m) => contains(g, m));
       if (mine.length) { wb.setMeta(from, 'merges', from.meta.merges.filter((m) => !contains(g, m))); wb.setMeta(to, 'merges', [...to.meta.merges.filter((m) => !intersects(m, dest)), ...mine.map(mv)]); }
       const tabs = from.meta.tables.filter((t) => contains(g, t.ref));
+      const calc = tabs.map((t) => t.columns.map((q, i) => { const r1 = t.ref.r1 + (t.header ? 1 : 0), c = t.ref.c1 + i; return q.formula ? { ...q, formula: wb.columnFormula(q.formula, from.id, { r1, r2: t.ref.r2 - (t.totals ? 1 : 0), c }, map, { r1: r1 + dr, c: c + dc, sheetId: to.id }, (r) => r + dr) } : q; }));
       if (tabs.length) { wb.setMeta(from, 'tables', from.meta.tables.filter((t) => !contains(g, t.ref))); wb.setMeta(to, 'tables', [...to.meta.tables, ...tabs.map((t) => ({ ...t, ref: mv(t.ref), filter: t.filter && { ...t.filter, ref: mv(t.filter.ref) } }))]); }
       // PivotTables, sparklines, conditional formats and validation go along; references without a sheet name still mean the old sheet
       const named = (t: string) => (/[:$\d]/.test(t) && !t.includes('!') && parseRange(t) ? `${quoteSheet(from.name)}!${t}` : t), hit = (r: number, c: number) => inRange(g, r, c);
@@ -515,7 +518,7 @@ export function moveRange(from: Sheet, g: Range, to: Sheet, r0: number, c0: numb
         const own = from.meta[key] as { ranges: Range[] }[], go = own.flatMap((k) => { const rs = k.ranges.flatMap((q) => { const x = intersect(q, g); return x ? [mv(x)] : []; }); return rs.length ? [placeRule(wb, k, rs)] : []; }), there = to.meta[key] as { ranges: Range[] }[];
         if (go.length) wb.setMeta(from, key, withoutRules(wb, own, [g]) as any); if (there.some((k) => k.ranges.some((q) => intersects(q, dest)))) wb.setMeta(to, key, withoutRules(wb, there, [dest]) as any); return { key, go };
       });
-      wb.rewriteMeta(from, map, true); for (const { key, go } of rules) if (go.length) wb.setMeta(to, key, [...to.meta[key], ...go] as any);
+      wb.rewriteMeta(from, map, true); if (calc.some((l) => l.some((q) => q.formula))) wb.setMeta(to, 'tables', to.meta.tables.map((t) => { const i = tabs.findIndex((x) => x.id === t.id); return i < 0 ? t : { ...t, columns: calc[i] }; })); for (const { key, go } of rules) if (go.length) wb.setMeta(to, key, [...to.meta[key], ...go] as any);
     }
     afterTableEdit(to, dest);
   });
@@ -587,7 +590,7 @@ export function sumText(s: Sheet, args: string, fn = 'SUM'): string {
 }
 export function autoSum(s: Sheet, sel: Range, fn = 'SUM'): Range | null {
   const isNum = (r: number, c: number) => typeof s.value(r, c) === 'number';
-  const put = (r: number, c: number, args: string) => { refuseParts(s, [cellRange(r, c)]); setFormula(s, r, c, sumText(s, args, fn), undefined); }, free = (r: number, c: number) => { const x = s.cell(r, c); return !x || (x.v === null && !x.f && !x.p); };
+  const under = (r: number, c: number) => { const m = s.mergeAt(r, c); return !!m && (m.r1 !== r || m.c1 !== c); }, put = (r: number, c: number, args: string) => { if (under(r, c)) return; refuseParts(s, [cellRange(r, c)]); setFormula(s, r, c, sumText(s, args, fn), undefined); }, free = (r: number, c: number) => { const x = s.cell(r, c); return !under(r, c) && (!x || (x.v === null && !x.f && !x.p)); };
   let out: Range | null = null;
   s.wb.transact('AutoSum', () => {
     const g = clipToUsed(s, sel);

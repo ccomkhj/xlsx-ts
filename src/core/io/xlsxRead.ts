@@ -219,7 +219,7 @@ const isoToSerial = (s: string): number | null => {
 };
 
 interface ArrayArea extends Range { live: boolean }
-interface DateGroups { sheet: Sheet; table?: string; col: number; c: number; r1: number; r2: number; groups: XNode[]; blank: boolean; values: string[] }
+interface DateGroups { sheet: Sheet; table?: string; col: number; c: number; r1: number; r2: number; groups: XNode[]; blank: boolean; values: string[]; /** Keep the texts of the rows that show: the filter is of a kind this library doesn't have. */ shown?: boolean }
 
 class Reader {
   wb = new Workbook({ empty: true });
@@ -403,7 +403,7 @@ class Reader {
       const i = c.num('colId');
       if (i === undefined || i < 0 || i > ref.c2 - ref.c1) continue;
       const v = this.columnFilter(c, (groups, values, blank) => this.later.push({ sheet, table, col: i, c: ref.c1 + i, r1: ref.r1 + 1, r2: ref.r2, groups, values, blank }));
-      if (v) f.cols[i] = v;
+      if (v) f.cols[i] = v; else if (['dynamicFilter', 'iconFilter', 'customFilters', 'colorFilter'].some((k) => c.c(k))) { f.cols[i] = { values: [] }; this.later.push({ sheet, table, col: i, c: ref.c1 + i, r1: ref.r1 + 1, r2: ref.r2, groups: [], values: [], blank: false, shown: true }); }
     }
     if (sort) f.sort = sort;
     return f;
@@ -442,7 +442,7 @@ class Reader {
     for (const d of this.later) {
       const vals = new Set(d.values), keys = ['year', 'month', 'day', 'hour', 'minute', 'second'], s = d.sheet;
       for (let r = d.r1; r <= Math.min(d.r2, s.rowCount - 1); r++) {
-        const v = s.value(r, d.c);
+        const v = s.value(r, d.c); if (d.shown) { if (!s.isRowHidden(r)) vals.add(displayText(s, r, d.c)); continue; }
         if (typeof v !== 'number') continue;
         const p = serialToParts(v), at = [p.y, p.m, p.d, p.hh, p.mm, p.ss];
         if (d.groups.some((g) => { const n = keys.indexOf(g.a('dateTimeGrouping') ?? 'day'); return keys.every((k, i) => i > n || g.num(k) === at[i]); })) vals.add(displayText(s, r, d.c));

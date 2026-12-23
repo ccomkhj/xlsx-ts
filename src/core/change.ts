@@ -198,7 +198,7 @@ function past(a: Splice, list: Splice[]): [Splice[], Splice[]] {
 }
 function many(xs: Splice[], y: Splice): [Splice[], Splice[]] { let ys = [y]; const out: Splice[] = []; for (const x of xs) { const [p, q] = ys.length === 1 ? cross(x, ys[0]) : past(x, ys); out.push(...p); ys = q; } return [out, ys]; }
 
-const REFS = new Set(['source', 'values', 'categories', 'sizes', 'data', 'ref', 'f1', 'f2']);
+const REFS = new Set(['source', 'values', 'categories', 'sizes', 'data', 'ref', 'f1', 'f2', 'formula']);
 /** Move positions inside settings. Returns undefined when the place no longer exists. */
 function shiftJson(v: any, sheet: number, l: Splice[]): any {
   if (Array.isArray(v)) return v.map((x) => shiftJson(x, sheet, l)).filter((x) => x !== undefined);

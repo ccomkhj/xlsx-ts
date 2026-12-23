@@ -4,7 +4,7 @@ import { displayText } from './display.js';
 import { CellError } from './errors.js';
 import { compare, Glob, numEq, wildcard } from './formula/coerce.js';
 import type { Scalar } from './formula/values.js';
-import { splitMulti } from './fields.js';
+import { splitLinks, splitMulti } from './fields.js';
 import type { AutoFilter, Cell, ColumnFilter, FilterCondition, SortKey, Table, ViewFilter, ViewFilterGroup } from './model.js';
 import { textToNumber } from './parseInput.js';
 import type { Sheet } from './sheet.js';
@@ -71,14 +71,14 @@ export function sortRange(s: Sheet, g0: Range, keys: SortKey[], o: SortOptions =
 const day = () => Math.floor(dateToSerial(new Date()));
 const asNum = (v: unknown): number | null => (typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? textToNumber(v) : typeof v === 'boolean' ? +v : null);
 /** Test one condition against a value and its display text. */
-export function testCondition(c: FilterCondition, v: Scalar, text: string): boolean {
+export function testCondition(c: FilterCondition, v: Scalar, text: string, parts = splitMulti(v)): boolean {
   const empty = v === null || v === '' || (v === false && c.op !== 'eq' && c.op !== 'ne');
   if (c.op === 'empty') return empty;
   if (c.op === 'notEmpty') return !empty;
   const q = c.value === null || c.value === undefined ? '' : String(c.value);
   switch (c.op) {
     case 'isAnyOf': case 'isNoneOf': case 'hasAllOf': {
-      const have = new Set([text.toLowerCase(), ...splitMulti(v).map((x) => x.toLowerCase())]), want = (c.values ?? (q ? splitMulti(q) : [])).map((x) => x.toLowerCase());
+      const have = new Set([text.toLowerCase(), ...parts.map((x) => x.toLowerCase())]), want = (c.values ?? (q ? splitMulti(q) : [])).map((x) => x.toLowerCase());
       if (!want.length) return true;
       return c.op === 'isAnyOf' ? want.some((x) => have.has(x)) : c.op === 'isNoneOf' ? !want.some((x) => have.has(x)) : want.every((x) => have.has(x));
     }
@@ -235,11 +235,12 @@ const isGroup = (x: ViewFilter | ViewFilterGroup): x is ViewFilterGroup => 'item
 const isComplete = (x: ViewFilter | ViewFilterGroup): boolean => { if (isGroup(x)) return x.items.some(isComplete); const k = x.cond; return /^(empty|notEmpty|today|this)/.test(k.op) || !!k.values?.length || (k.value !== undefined && k.value !== null && k.value !== ''); };
 export function matchesFilter(s: Sheet, t: Table, r: number, f: ViewFilterGroup | undefined): boolean {
   if (!f?.items.length) return true;
-  const items = f.items.filter(isComplete); if (!items.length) return true;
+  const known = (x: ViewFilter | ViewFilterGroup): boolean => (isGroup(x) ? x.items.some((y) => isComplete(y) && known(y)) : fieldIndex(t, x.column) >= 0); // conditions on deleted fields don't count
+  const items = f.items.filter((x) => isComplete(x) && known(x)); if (!items.length) return true;
   const one = (x: ViewFilter | ViewFilterGroup): boolean => {
     if (isGroup(x)) return matchesFilter(s, t, r, x);
     const i = fieldIndex(t, x.column);
-    return i < 0 || testCondition(x.cond, s.value(r, t.ref.c1 + i), displayText(s, r, t.ref.c1 + i));
+    const v = s.value(r, t.ref.c1 + i); return testCondition(x.cond, v, displayText(s, r, t.ref.c1 + i), t.columns[i].type === 'link' ? splitLinks(s, t.columns[i], v) : undefined);
   };
   return f.join === 'or' ? items.some(one) : items.every(one);
 }

@@ -3,7 +3,7 @@ import { displayText } from './display.js';
 import { EditError, deleteAxis, moveRange, setFormula, setValue, shiftCells } from './edit.js';
 import type { Formula } from './formula/formula.js';
 import type { Scalar } from './formula/values.js';
-import { coerceField, isTextField, linkKey, linkName, linksOf, nowSerial, relationFormula, setLinks, splitMulti, splitLinks } from './fields.js';
+import { coerceField, isReadOnlyField, isTextField, linkKey, linkName, linksOf, nowSerial, relationFormula, setLinks, splitMulti, splitLinks } from './fields.js';
 import type { AutoFilter, FieldOptions, FieldType, Table, TableColumn, TableView } from './model.js';
 import type { Sheet } from './sheet.js';
 import { uid, type Op, type Workbook } from './workbook.js';
@@ -256,13 +256,13 @@ export function setTotalsRow(s: Sheet, id: string, on: boolean) {
       const r = t.ref.r2 + 1;
       let clear = true; for (let c = t.ref.c1; c <= t.ref.c2; c++) if (s.value(r, c) !== null) clear = false;
       if (!clear) shiftCells(s, { r1: r, r2: r, c1: t.ref.c1, c2: t.ref.c2 }, 'down');
-      updateTable(s, id, { totals: true, ref: { ...t.ref, r2: r } });
+      updateTable(s, id, { totals: true, ref: { ...t.ref, r2: r }, filter: t.filter && { ...t.filter, ref: { ...t.ref, r2: r } } });
       t.columns.forEach((c, i) => { if (!c.total && i === 0) setTotal(s, id, c.id, 'none', 'Total'); else if (c.total) setTotal(s, id, c.id, c.total, c.totalLabel); });
       if (!t.columns.some((c) => c.total && c.total !== 'none')) { const last = t.columns.length - 1; if (last > 0) { const d = dataRange(t); let num = false; for (let q = d.r1; q <= d.r2; q++) if (typeof s.value(q, d.c1 + last) === 'number') num = true; setTotal(s, id, t.columns[last].id, num ? 'sum' : 'count'); } }
     } else {
       const g = { r1: t.ref.r2, r2: t.ref.r2, c1: t.ref.c1, c2: t.ref.c2 };
       for (let c = g.c1; c <= g.c2; c++) setValue(s, g.r1, c, null);
-      updateTable(s, id, { totals: false, ref: { ...t.ref, r2: t.ref.r2 - 1 } });
+      const ref = { ...t.ref, r2: t.ref.r2 - 1 }; updateTable(s, id, { totals: false, ref, filter: t.filter && { ...t.filter, ref } });
     }
   });
 }
@@ -336,7 +336,7 @@ export function addRecord(s: Sheet, id: string, values: Record<string, Scalar> =
       }
     }
     t = getTable(s, id)!; const given = new Set<number>();
-    for (const [k, v] of Object.entries(values)) { const i = t.columns.findIndex((c) => c.name === k || c.id === k); if (i >= 0) { setValue(s, at, t.ref.c1 + i, v); given.add(i); } }
+    for (const [k, v] of Object.entries(values)) { const i = t.columns.findIndex((c) => c.name === k || c.id === k); if (i >= 0 && !isReadOnlyField(t.columns[i].type)) { setValue(s, at, t.ref.c1 + i, v); given.add(i); } }
     extendRow(s, t, at, at - 1, given);
   });
   return at;
@@ -401,9 +401,10 @@ export function deleteColumn(s: Sheet, id: string, colId: string) {
     if (t.columns.length === 1) throw new EditError('A table needs at least one column.');
     if (outsideEmpty(s, t, 'col', c)) { deleteAxis(s, 'col', [[c, c]]); return; }
     for (let r = t.ref.r1; r <= t.ref.r2; r++) s.wb.putCell(s, r, c, undefined);
-    const columns = t.columns.filter((x) => x.id !== colId), ref = { ...t.ref, c2: t.ref.c2 - 1 }, cols: AutoFilter['cols'] = {}; for (const k of Object.keys(t.filter?.cols ?? {})) if (+k !== i) cols[+k > i ? +k - 1 : +k] = t.filter!.cols[+k];
+    const d = dataRange(t), shift = (q: Range) => (contains(t.ref, q) ? shiftRange(q, 'col', c, -1) : undefined), columns = t.columns.map((x, k) => (x.formula ? { ...x, formula: s.wb.columnFormula(x.formula, s.id, { r1: d.r1, r2: d.r2, c: d.c1 + k }, (sid, q) => { const n = sid === s.id ? shift(q) : undefined; return n === undefined ? q : n; }, { r1: d.r1, c: d.c1 + k - (k > i ? 1 : 0) }) } : x)).filter((x) => x.id !== colId), ref = { ...t.ref, c2: t.ref.c2 - 1 }, cols: AutoFilter['cols'] = {}; for (const k of Object.keys(t.filter?.cols ?? {})) if (+k !== i) cols[+k > i ? +k - 1 : +k] = t.filter!.cols[+k];
     updateTable(s, id, { ref, columns, filter: t.filter && { ...t.filter, ref, cols } });
-    if (c < t.ref.c2) moveRange(s, { ...t.ref, c1: c + 1 }, s, t.ref.r1, c, (q) => (contains(t.ref, q) ? shiftRange(q, 'col', c, -1) : undefined));
+    if (c < t.ref.c2) moveRange(s, { ...t.ref, c1: c + 1 }, s, t.ref.r1, c, shift);
+    if (columns.some((x) => x.formula)) updateTable(s, id, { columns });
   });
 }
 /** Change a column's field type, converting existing values where possible. */

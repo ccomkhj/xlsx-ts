@@ -706,6 +706,14 @@ export class Workbook {
       return g === f && or === r && oc === c ? text : g.text({ r, c, sheetName: this.sheetNameOf });
     } catch { return text; }
   }
+  /** The formula of a calculated column after cells moved. It is written for the first data row, which may be gone, so any row that is left can stand in for it. `row`: where a row goes. */
+  columnFormula(text: string, sheetId: number, d: { r1: number; r2: number; c: number }, map: (sheet: number, g: Range) => (Range & { sheet?: number }) | null, to: { r1: number; c: number; sheetId?: number }, row: (r: number) => number | null = (r) => r): string {
+    try {
+      const f = this.compile(text, d.r1, d.c), lost = (g: Formula) => g.ops.filter((o) => o.t === 'ref' && o.dead).length; let best: Formula | null = null;
+      for (const r of new Set([d.r2, d.r1, (d.r1 + d.r2) >> 1, d.r2 - 1, d.r1 + 1])) { if (r < d.r1 || r > d.r2) continue; const n = row(r); if (n === null) continue; const g = this.moveRefs(f, sheetId, r, d.c, n, to.c, map, to.sheetId); if (!best || lost(g) < lost(best)) best = g; if (lost(g) <= lost(f)) break; }
+      best ??= f; return best === f && to.r1 === d.r1 && to.c === d.c ? text : best.text({ r: to.r1, c: to.c, sheetName: this.sheetNameOf });
+    } catch { return text; }
+  }
   /** Send all range-like metadata through a mapping after cells moved on sheet `s`. */
   rewriteMeta(s: Sheet, map: (sheet: number, g: Range) => (Range & { sheet?: number }) | null, textOnly = false, texts = map) {
     const own = (g: Range): Range | null => { if (textOnly) return g; const m = map(s.id, g); return m && { r1: m.r1, c1: m.c1, r2: m.r2, c2: m.c2 }; };
@@ -740,12 +748,15 @@ export class Workbook {
         this.setMeta(s, 'filter', { ...m.filter, ref: g, cols: criteria(m.filter.cols, m.filter.ref, g) });
       }
     }
-    if (m.tables.length) {
+    const first = (t: { ref: Range; header: boolean }) => t.ref.r1 + (t.header ? 1 : 0);
+    /** Columns whose formulas follow the cells they use. `old`: the table before, with its columns at `from`. */
+    const calc = (cols: Table['columns'], old: Table, now: { ref: Range; header: boolean }, sid: number, moves: boolean) => { let ch = false; const l = cols.map((q, i) => { const k = q.formula ? old.columns.findIndex((x) => x.id === q.id) : -1; if (k < 0) return q; const c = old.ref.c1 + k, n = this.columnFormula(q.formula!, sid, { r1: first(old), r2: Math.max(first(old), old.ref.r2 - (old.totals ? 1 : 0)), c }, texts, { r1: first(now), c: now.ref.c1 + i }, moves ? (r) => own(cellRange(r, c))?.r1 ?? null : undefined); if (n === q.formula) return q; ch = true; return { ...q, formula: n }; }); return ch ? l : cols; };
+    if (m.tables.length && !textOnly) {
       const tables: Table[] = []; let ch = false;
       for (const t of m.tables) {
         const g = own(t.ref);
         if (!g) { ch = true; continue; }
-        if (g.r1 === t.ref.r1 && g.c1 === t.ref.c1 && g.r2 === t.ref.r2 && g.c2 === t.ref.c2) { tables.push(t); continue; }
+        if (g.r1 === t.ref.r1 && g.c1 === t.ref.c1 && g.r2 === t.ref.r2 && g.c2 === t.ref.c2) { const columns = calc(t.columns, t, t, s.id, true); if (columns !== t.columns) ch = true; tables.push(columns === t.columns ? t : { ...t, columns }); continue; }
         ch = true;
         // columns: keep those that survive, in order; new gaps become new columns
         const cols: Table['columns'] = new Array(g.c2 - g.c1 + 1);
@@ -754,7 +765,7 @@ export class Workbook {
         for (let i = 0; i < cols.length; i++) if (!cols[i]) { let k = 1; while (used.has(`column${k}`)) k++; used.add(`column${k}`); /* same id for everyone applying this insert */ let n = k; while (cols.some((x) => x?.id === `${t.id}-${n}`) || t.columns.some((x) => x.id === `${t.id}-${n}`)) n++; cols[i] = { id: `${t.id}-${n}`, name: `Column${k}` }; }
         const headerLost = t.header && !own({ ...t.ref, r2: t.ref.r1 });
         const totalsLost = t.totals && !own({ ...t.ref, r1: t.ref.r2 });
-        tables.push({ ...t, ref: g, columns: cols, header: t.header && !headerLost, totals: t.totals && !totalsLost, filter: t.filter && headerLost ? null : t.filter ? { ...t.filter, ref: g, cols: criteria(t.filter.cols, t.ref, g) } : t.filter });
+        tables.push({ ...t, ref: g, columns: calc(cols, t, { ref: g, header: t.header && !headerLost }, s.id, true), header: t.header && !headerLost, totals: t.totals && !totalsLost, filter: t.filter && headerLost ? null : t.filter ? { ...t.filter, ref: g, cols: criteria(t.filter.cols, t.ref, g) } : t.filter });
       }
       if (ch) this.setMeta(s, 'tables', tables);
     }
@@ -772,6 +783,7 @@ export class Workbook {
     if (m.drawings.length) this.setMeta(s, 'drawings', m.drawings.map((d) => { const g = pt(d.anchor.r, d.anchor.c); return g && (g.r1 !== d.anchor.r || g.c1 !== d.anchor.c) ? { ...d, anchor: { ...d.anchor, r: g.r1, c: g.c1 } } : d; }));
     // reference texts anywhere in the workbook that may point at `s`
     for (const sh of this.sheets) {
+      if (sh !== s || textOnly) { const l = sh.meta.tables.map((t) => { const columns = calc(t.columns, t, t, sh.id, false); return columns === t.columns ? t : { ...t, columns }; }); if (l.some((t, i) => t !== sh.meta.tables[i])) this.setMeta(sh, 'tables', l); }
       const dr = sh.meta.drawings.map((d) => {
         if (d.kind !== 'chart') return d;
         const tx = (x?: string) => (x === undefined ? undefined : text(x, sh.id));
@@ -856,6 +868,7 @@ export class Workbook {
         if (dr.some((x) => 'ser' in x)) redo.push(() => this.setMeta(sh, 'drawings', dr.map((x) => (x.d.kind === 'chart' && 'ser' in x ? { ...x.d, chart: { ...x.d.chart, source: x.src!(), series: x.ser!.map((y) => ({ ...y.q, name: y.n(), values: y.v()!, categories: y.c(), sizes: y.z() })) } } : x.d))));
         if (sh.meta.sparklines.length) { const l = sh.meta.sparklines.map((k) => ({ k, f: re(k.data, 0) })); redo.push(() => this.setMeta(sh, 'sparklines', l.map(({ k, f }) => ({ ...k, data: f()! })))); }
         if (sh.meta.pivots.length) { const l = sh.meta.pivots.map((k) => ({ k, f: re(k.source, 0) })); redo.push(() => this.setMeta(sh, 'pivots', l.map(({ k, f }) => ({ ...k, source: f()! })))); }
+        if (sh.meta.tables.some((t) => t.columns.some((q) => q.formula?.includes('!')))) { const l = sh.meta.tables.map((t) => ({ t, f: t.columns.map((q, i) => re(q.formula, 0, t.ref.r1 + (t.header ? 1 : 0), t.ref.c1 + i)) })); redo.push(() => this.setMeta(sh, 'tables', l.map(({ t, f }) => ({ ...t, columns: t.columns.map((q, i) => (q.formula ? { ...q, formula: f[i]() } : q)) })))); }
         for (const key of ['cf', 'dv'] as const) {
           if (!sh.meta[key].length) continue;
           const l = (sh.meta[key] as any[]).map((k) => ({ k, f: ['f1', 'f2', 'formula'].filter((p) => typeof k[p] === 'string').map((p) => [p, re(k[p], 0, k.ranges[0].r1, k.ranges[0].c1)] as const) }));

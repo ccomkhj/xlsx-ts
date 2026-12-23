@@ -32,7 +32,7 @@ Where it deliberately differs from Excel:
 - Printing shrinks wide sheets to the width of the page unless you set a percentage. Excel prints the extra columns on further pages.
 - With several sheets selected, typing, pasting, filling, formatting, inserting, deleting and page setup change all of them, or none when one refuses. Printing prints all of them, and Replace all searches all of them. Sorting, filters, tables, charts, PivotTables, moving cells and other single-sheet commands ask you to ungroup first. Going to a sheet outside the group ends it.
 - At most 50,000 rows are printed at once; a print area picks others.
-- Moving the last cells of a range further away makes the range longer, so a total keeps them; moving them closer leaves the range as it was.
+- Moving the last cells of a range further away makes the range longer, so a total keeps them. This happens only when the cells in between are empty; otherwise, and when they move closer, the range stays as it was.
 - When two array results want the same cells, one of them shows `#SPILL!`. An array entered with Ctrl+Shift+Enter always keeps its place.
 - Find looks at both what a cell shows and what was typed.
 

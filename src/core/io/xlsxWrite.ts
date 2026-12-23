@@ -326,7 +326,7 @@ class Writer {
         if (e.files) { keep.files = e.files; if (v === null && e.files.length) { v = e.files.map((f) => f.name).join(', ').slice(0, MAX_TEXT); vis = true; } }
         if (Object.keys(keep).length) (sp.x ??= []).push([r, c, keep, vis ? String(v) : displayText(s, r, c), vis]);
       }
-      if (force !== undefined) return `${ref}${sa} t="s"><v>${this.str(force)}</v></c>`;
+      if (force !== undefined && !(e?.rich?.length && x.v === force && !x.f && force.length <= MAX_TEXT)) return `${ref}${sa} t="s"><v>${this.str(force)}</v></c>`;
       let f = '', cm = '';
       if (x.f) {
         const p = fw.cell(x.f, s, r, c), n = x.node?.spill;

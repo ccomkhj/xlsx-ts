@@ -1,6 +1,6 @@
 import { cellRange, contains, inRange, intersects, MAX_COLS, MAX_ROWS, sameRange, type Axis, type Range } from './address.js';
-import { displayText, editText } from './display.js';
-import { clipToUsed, computedCells, computedError, dropPivots, EditError, isFullCols, isFullRows, moveRange, placeRule, refuseParts, setInput, setValue } from './edit.js';
+import { displayText, editText, fieldAt } from './display.js';
+import { clipToUsed, computedCells, computedError, dropPivots, EditError, isFullCols, isFullRows, moveRange, patchExtra, placeRule, refuseParts, setInput, setValue } from './edit.js';
 import { CellError } from './errors.js';
 import { binScalar } from './formula/evaluate.js';
 import type { BinOp } from './formula/ast.js';
@@ -25,6 +25,24 @@ export interface Clip {
 export type PasteMode = 'all' | 'values' | 'formulas' | 'formats' | 'valuesFormats' | 'formulasFormats' | 'noBorders' | 'widths' | 'comments' | 'validation' | 'link';
 export interface PasteOptions { mode?: PasteMode; op?: 'none' | 'add' | 'subtract' | 'multiply' | 'divide'; skipBlanks?: boolean; transpose?: boolean }
 
+/** Snapshot cells of rows and columns in any order, such as records as a view shows them. */
+export function copyCells(s: Sheet, rows: number[], cols: number[]): Clip {
+  const cells = rows.map((r) => cols.map((c): ClipCell | null => { const x = s.cell(r, c), st = s.styleId(r, c); return !x && !st ? null : { v: x?.v ?? null, s: st ? s.wb.styles.get(st) : undefined, x: x?.x, t: displayText(s, r, c) }; }));
+  return { id: uid(), wb: s.wb, sheet: s, ranges: [cellRange(rows[0], cols[0])], cut: false, rows, cols, cells, merges: [], widths: cols.map((c) => s.colInfo.get(c)?.size), cf: [], dv: [] };
+}
+/** Put a copied cell into a field of a record. Full values are kept, not what the format shows, and links stay with their records. */
+export function pasteField(s: Sheet, r: number, c: number, x: ClipCell | null) {
+  const f = fieldAt(s, r, c), ty = f?.type, v = x?.v ?? null, date = ty === 'date' || ty === 'datetime' || ty === 'duration';
+  if (ty === 'attachment') return; // files are attached by the caller
+  if (v === null || v instanceof CellError) { setValue(s, r, c, ty === 'checkbox' ? false : null); return; }
+  if (ty === 'link') { setInput(s, r, c, String(v)); if (x!.x?.links && s.value(r, c) === v) patchExtra(s, r, c, { links: x!.x.links }); return; }
+  if (typeof v === 'number' && (!ty || date || isNumberField(ty))) { setValue(s, r, c, ty === 'date' ? Math.floor(v) : v, !ty && !s.style(r, c).nf ? x!.s?.nf : undefined); return; }
+  if (typeof v === 'string' && (!ty || isTextField(ty))) { setValue(s, r, c, v); return; }
+  if (typeof v === 'boolean' && (!ty || ty === 'checkbox')) { setValue(s, r, c, v); return; }
+  setInput(s, r, c, x!.t);
+}
+const isTextField = (t: string) => /^(text|longText|email|url|phone|barcode)$/.test(t);
+const isNumberField = (t: string) => /^(number|currency|percent|rating|progress)$/.test(t);
 /** Snapshot ranges for pasting. Multiple areas must share the same rows or the same columns. */
 export function copy(s: Sheet, ranges0: Range[], cut = false): Clip {
   const ranges = ranges0.map((g) => clipToUsed(s, g));

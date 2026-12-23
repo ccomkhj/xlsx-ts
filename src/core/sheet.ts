@@ -124,12 +124,19 @@ export class Sheet {
       }
       return false;
     };
+    // lines beside the block known to be empty, so that a tall or wide block isn't read again for every line it grows
+    const seen = [null, null, null, null] as ({ i: number; a: number; b: number } | null)[];
+    const hit = (k: number, i: number, a: number, b: number) => {
+      const o = seen[k], row = k < 2, at = (p: number, q: number) => (p > q ? false : row ? full(i, p, i, q) : full(p, i, q, i));
+      if (o && o.i === i && a <= o.a && b >= o.b ? at(a, o.a - 1) || at(o.b + 1, b) : at(a, b)) { seen[k] = null; return true; }
+      seen[k] = { i, a, b }; return false;
+    };
     for (let grew = true; grew;) {
       grew = false;
-      if (g.r1 > 0 && full(g.r1 - 1, g.c1 - 1, g.r1 - 1, g.c2 + 1)) { g.r1--; grew = true; }
-      if (g.r2 < MAX_ROWS - 1 && full(g.r2 + 1, g.c1 - 1, g.r2 + 1, g.c2 + 1)) { g.r2++; grew = true; }
-      if (g.c1 > 0 && full(g.r1 - 1, g.c1 - 1, g.r2 + 1, g.c1 - 1)) { g.c1--; grew = true; }
-      if (g.c2 < MAX_COLS - 1 && full(g.r1 - 1, g.c2 + 1, g.r2 + 1, g.c2 + 1)) { g.c2++; grew = true; }
+      if (g.r1 > 0 && hit(0, g.r1 - 1, g.c1 - 1, g.c2 + 1)) { g.r1--; grew = true; }
+      if (g.r2 < MAX_ROWS - 1 && hit(1, g.r2 + 1, g.c1 - 1, g.c2 + 1)) { g.r2++; grew = true; }
+      if (g.c1 > 0 && hit(2, g.c1 - 1, g.r1 - 1, g.r2 + 1)) { g.c1--; grew = true; }
+      if (g.c2 < MAX_COLS - 1 && hit(3, g.c2 + 1, g.r1 - 1, g.r2 + 1)) { g.c2++; grew = true; }
     }
     return g;
   }

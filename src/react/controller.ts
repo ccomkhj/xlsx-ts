@@ -535,6 +535,8 @@ export class Controller {
     if (c) { this.clip = c; this.clipLive = true; this.spent = ''; this.notify(); }
     return c;
   }
+  /** Keep a clip made elsewhere, so it can be pasted with everything that was copied. */
+  keepClip(c: Clip) { this.clip = c; this.clipLive = false; this.spent = ''; this.notify(); }
   writeClipboard(c: Clip, dt?: DataTransfer | null) {
     const text = clipToText(c), html = clipToHtml(c);
     if (dt) { dt.setData('text/plain', text); dt.setData('text/html', html); return; }

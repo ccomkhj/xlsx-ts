@@ -6,7 +6,7 @@ export const CSS = `
 .xts-root *,.xts-root *::before,.xts-root *::after{box-sizing:border-box}
 .xts-root button,.xts-root input,.xts-root select,.xts-root textarea{font:inherit;color:inherit;letter-spacing:inherit;margin:0}
 .xts-root h2,.xts-root h3,.xts-root p{margin:0;font-size:inherit;font-weight:inherit}
-.xts-app{position:relative;display:flex;flex-direction:column;background:var(--xbg);overflow:hidden;width:100%;height:100%;min-height:0;isolation:isolate}
+.xts-app{position:relative;display:flex;flex-direction:column;background:var(--xbg);overflow:hidden;overflow:clip;width:100%;height:100%;min-height:0;isolation:isolate}
 .xts-portal{position:absolute;top:0;left:0;width:0;height:0;z-index:2147483000}
 .xts-main{flex:1 1 340px;display:flex;min-height:0;position:relative}.xts-tiny .xts-ribbon,.xts-tiny .xts-viewbar,.xts-tiny .xts-status{display:none}
 .xts-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -19,7 +19,7 @@ export const CSS = `
 .xts-caret{opacity:.65;margin-left:-2px}.xts-btn-big .xts-caret{margin:-2px 0 0}
 .xts-split{display:inline-flex}.xts-split-arrow{min-width:14px!important;padding:0 1px!important}.xts-split .xts-btn-big+.xts-split-arrow{height:64px}.xts-split:hover>.xts-btn:not(:disabled){background:var(--xhover)}.xts-split:hover>.xts-btn.xts-on{background:var(--xon)}
 .xts-ribbon{flex:none;background:var(--xpanel);border-bottom:1px solid var(--xline)}
-.xts-ribbon-tabs{display:flex;align-items:center;gap:1px;padding:4px 8px 0;height:34px}
+.xts-ribbon-tabs{display:flex;align-items:center;gap:1px;padding:4px 8px 0;height:34px}.xts-ribbon-tabs>*{flex:none}.xts-ribbon-tabs>.xts-spacer{flex:1 1 0}.xts-ribbon-tabs>.xts-tabs{display:flex;gap:1px;flex:0 1 auto;min-width:64px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain}.xts-tabs::-webkit-scrollbar{display:none}.xts-tab{flex:none}
 .xts-tab{border:0;background:none;height:30px;padding:0 11px;border-radius:5px 5px 0 0;position:relative;cursor:default;white-space:nowrap}.xts-tab:hover{background:var(--xhover)}
 .xts-tab.xts-on{font-weight:600}.xts-tab.xts-on::after{content:"";position:absolute;left:10px;right:10px;bottom:1px;height:3px;border-radius:2px;background:var(--xa)}.xts-tab.xts-ctx{color:var(--xfocus);font-weight:600}
 .xts-file.xts-btn{background:var(--xa);color:var(--xa-ink);padding:0 13px;font-weight:600;margin-right:5px}.xts-dark .xts-file.xts-btn,.xts-dark .xts-button.xts-primary{background:color-mix(in srgb,var(--xa) 76%,#000)}.xts-file.xts-btn:hover:not(:disabled),.xts-file.xts-open{background:color-mix(in srgb,var(--xa) 82%,#000)}

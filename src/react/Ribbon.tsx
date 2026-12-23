@@ -29,10 +29,10 @@ export function Ribbon({ left, right }: { left?: ReactNode; right?: ReactNode })
   const x = (n: string, a?: any) => () => c.exec(n, a);
   return (
     <div className="xts-ribbon">
-      <div className="xts-ribbon-tabs" role="tablist" aria-label="Ribbon">
+      <div className="xts-ribbon-tabs">
         {left}
         <DropMenu title="File" label="File" caret={false} className="xts-file" items={() => fileMenu(c)} />
-        {tabs.map((k) => <button key={k} type="button" role="tab" aria-selected={k === tab && c.ribbonOpen} className={cx('xts-tab', k === tab && c.ribbonOpen && 'xts-on', k === 'Table' && 'xts-ctx')} onMouseDown={(e) => e.preventDefault()} onClick={() => { c.ui = { ...c.ui, tab: k }; c.ribbonOpen = true; c.notify(); }} onDoubleClick={x('toggleRibbon')}>{k}</button>)}
+        <div className="xts-tabs" role="tablist" aria-label="Ribbon" data-own-scroll>{tabs.map((k) => <button key={k} type="button" role="tab" aria-selected={k === tab && c.ribbonOpen} className={cx('xts-tab', k === tab && c.ribbonOpen && 'xts-on', k === 'Table' && 'xts-ctx')} onMouseDown={(e) => e.preventDefault()} onClick={() => { c.ui = { ...c.ui, tab: k }; c.ribbonOpen = true; c.notify(); }} onDoubleClick={x('toggleRibbon')}>{k}</button>)}</div>
         <span className="xts-spacer" />
         {!c.readOnly && <><Btn icon="undo-2" title={c.wb.canUndo ? `Undo ${c.wb.undoStack[c.wb.undoStack.length - 1].label}` : 'Undo'} hint="Ctrl+Z" disabled={!c.wb.canUndo} onClick={x('undo')} /><Btn icon="redo-2" title="Redo" hint="Ctrl+Y" disabled={!c.wb.canRedo} onClick={x('redo')} /></>}
         {chart && !c.readOnly && <Btn icon="chart-column" label="Edit chart" title="Edit chart" onClick={x('editChart')} />}
