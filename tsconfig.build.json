@@ -1,0 +1,1 @@
+{ "extends": "./tsconfig.json", "compilerOptions": { "noEmit": false, "declaration": true, "emitDeclarationOnly": true, "stripInternal": true, "outDir": "dist/types", "rootDir": "src" }, "include": ["src"], "exclude": ["**/*.test.ts", "**/*.test.tsx"] }
