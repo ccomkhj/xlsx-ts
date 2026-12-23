@@ -36,13 +36,15 @@ function parseDate(s: string, L: Locale): ParsedInput | null {
   if ((m = /^(\d{1,2})([-/])(\d{1,2})$/.exec(s))) {
     const a = +m[1], b = +m[3];
     const v = L.dateOrder === 'dmy' ? mk(thisYear, b, a) : mk(thisYear, a, b);
-    return ok(v, 'd-mmm');
+    // 1/32 cannot be a day, so it is January 1932
+    return v !== null || m[3].length < 2 || b <= 31 ? ok(v, 'd-mmm') : ok(mk(fullYear(m[3]), a, 1), 'mmm-yy');
   }
+  if ((m = /^(\d{1,2})[-/](\d{4})$/.exec(s))) return ok(mk(+m[2], +m[1], 1), 'mmm-yy');
   if ((m = /^(\d{1,2})(?:[-\s/]|\.\s?)?([\p{L}]{3,}\.?)(?:[-\s/,]+(\d{4}|\d{2}))?$/u.exec(s))) {
     const mo = month(m[2], L);
     if (mo) return m[3] ? ok(mk(fullYear(m[3]), mo, +m[1]), 'd-mmm-yy') : ok(mk(thisYear, mo, +m[1]), 'd-mmm');
   }
-  if ((m = /^([\p{L}]{3,}\.?)[-\s]+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?$/u.exec(s))) {
+  if ((m = /^([\p{L}]{3,}\.?)[-\s]+(\d{1,2})(?:,?\s+(\d{4}))?$/u.exec(s))) {
     const mo = month(m[1], L);
     if (mo) {
       if (m[3]) return ok(mk(+m[3], mo, +m[2]), 'd-mmm-yy');
@@ -60,9 +62,15 @@ function parseTime(s: string): ParsedInput | null {
   const mi = +(m[2] || 0), se = +(m[3] || 0) + +(m[4] || 0), ap = m[5]?.[0].toLowerCase();
   if (mi > 59 || se >= 60) return null;
   if (ap) { if (h > 12 || h < 1) return null; h = (h % 12) + (ap === 'p' ? 12 : 0); }
-  return { v: timeToFraction(h, mi, se), nf: h >= 24 ? '[h]:mm:ss' : ap ? (m[3] ? 'h:mm:ss AM/PM' : 'h:mm AM/PM') : m[3] ? 'h:mm:ss' : 'h:mm' };
+  return { v: timeToFraction(h, mi, se), nf: h >= 24 ? '[h]:mm:ss' : m[4] && !ap ? 'mm:ss.0' : ap ? (m[3] ? 'h:mm:ss AM/PM' : 'h:mm AM/PM') : m[3] ? 'h:mm:ss' : 'h:mm' };
 }
 
+/** Excel keeps 15 significant digits of typed numbers; the rest become zeros. */
+function toNumber(s: string): number {
+  if (s.length <= 15) return +s;
+  let n = 0, lead = true;
+  return +s.replace(/^[^eE]*/, (m) => m.replace(/\d/g, (d) => { if (lead && d === '0') return d; lead = false; return ++n > 15 ? '0' : d; }));
+}
 function parseNumberLike(s: string, L: Locale): ParsedInput | null {
   let t = s, neg = false, pct = false, cur = '', curAfter = false;
   let m = /^\((.+)\)$/.exec(t);
@@ -77,7 +85,7 @@ function parseNumberLike(s: string, L: Locale): ParsedInput | null {
   if (new RegExp(`^\\d{1,3}(?:${g}\\d{3})+(?:${d}\\d*)?$`).test(t)) { grouped = true; body = t.replace(new RegExp(g, 'g'), ''); }
   if (L.decimal !== '.') { if (body.includes('.') ) return null; body = body.replace(L.decimal, '.'); }
   if (/^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(body)) {
-    let v = +body;
+    let v = toNumber(body);
     if (!Number.isFinite(v)) return null;
     if (neg) v = -v;
     const dec = body.includes('.') && !/\.$/.test(body) && !/e/i.test(body);
@@ -124,9 +132,9 @@ function parseNumeric(s: string, L: Locale): ParsedInput | null {
 const fast = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 /** Numeric value of text as VALUE() and implicit coercion see it, or null. */
 export function textToNumber(s: string, L: Locale = EN): number | null {
-  if (fast.test(s)) { const n = +s; return Number.isFinite(n) ? n : null; }
-  const t = s.trim();
-  if (t === '' || t.length > 60) return null;
+  if (fast.test(s)) { const n = toNumber(s); return Number.isFinite(n) ? n : null; }
+  const t = s.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ''); // a no-break space makes it text, as in Excel
+  if (t === '' || t.length > 60 || !/\d/.test(t) || /^\u00a0|\u00a0$/.test(t)) return null;
   return (parseNumeric(t, L)?.v as number | undefined) ?? null;
 }
 /** Text shown in the editor for a date/time number, so that re-entering it round-trips. */

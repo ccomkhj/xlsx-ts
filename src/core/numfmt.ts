@@ -1,6 +1,6 @@
 import { CellError } from './errors.js';
 import { serialToParts } from './dates.js';
-import { EN, type Locale } from './locale.js';
+import { EN, getLocale, type Locale } from './locale.js';
 import type { Scalar } from './formula/values.js';
 
 export interface Formatted {
@@ -18,12 +18,20 @@ interface Section {
   toks: Tok[]; color?: string; cond?: { op: string; v: number };
   kind: 'num' | 'date' | 'text' | 'gen' | 'frac';
   int: string; dec: string; scale: number; group: boolean; pct: number; exp?: string; secDec: number; h12: boolean;
+  /** Fixed denominator, e.g. 8 in `# ?/8`. */ den?: number;
+  /** Language of month and day names from `[$-407]`. */ lang?: string;
 }
 const COLORS: Record<string, string> = { black: '#000000', blue: '#0000ff', cyan: '#00ffff', green: '#00ff00', magenta: '#ff00ff', red: '#ff0000', white: '#ffffff', yellow: '#ffff00' };
 const INDEXED = ['#000000', '#ffffff', '#ff0000', '#00ff00', '#0000ff', '#ffff00', '#ff00ff', '#00ffff', '#800000', '#008000', '#000080', '#808000', '#800080', '#008080', '#c0c0c0', '#808080',
   '#9999ff', '#993366', '#ffffcc', '#ccffff', '#660066', '#ff8080', '#0066cc', '#ccccff', '#000080', '#ff00ff', '#ffff00', '#00ffff', '#800080', '#800000', '#008080', '#0000ff',
   '#00ccff', '#ccffff', '#ccffcc', '#ffff99', '#99ccff', '#ff99cc', '#cc99ff', '#ffcc99', '#3366ff', '#33cccc', '#99cc00', '#ffcc00', '#ff9900', '#ff6600', '#666699', '#969696', '#003366', '#339966', '#003300', '#333300', '#993300', '#993366', '#333399', '#333333'];
 
+/** Windows language ids that occur in `[$-...]` tags. */
+const LCID: Record<number, string> = {
+  0x401: 'ar-SA', 0x402: 'bg-BG', 0x403: 'ca-ES', 0x404: 'zh-TW', 0x405: 'cs-CZ', 0x406: 'da-DK', 0x407: 'de-DE', 0x408: 'el-GR', 0x409: 'en-US', 0x40a: 'es-ES', 0xc0a: 'es-ES', 0x40b: 'fi-FI', 0x40c: 'fr-FR', 0x40d: 'he-IL', 0x40e: 'hu-HU', 0x40f: 'is-IS',
+  0x410: 'it-IT', 0x411: 'ja-JP', 0x412: 'ko-KR', 0x413: 'nl-NL', 0x414: 'nb-NO', 0x415: 'pl-PL', 0x416: 'pt-BR', 0x418: 'ro-RO', 0x419: 'ru-RU', 0x41a: 'hr-HR', 0x41b: 'sk-SK', 0x41d: 'sv-SE', 0x41e: 'th-TH', 0x41f: 'tr-TR', 0x421: 'id-ID', 0x422: 'uk-UA',
+  0x424: 'sl-SI', 0x425: 'et-EE', 0x426: 'lv-LV', 0x427: 'lt-LT', 0x42a: 'vi-VN', 0x439: 'hi-IN', 0x804: 'zh-CN', 0x807: 'de-CH', 0x809: 'en-GB', 0x80a: 'es-MX', 0x80c: 'fr-BE', 0x816: 'pt-PT', 0xc07: 'de-AT', 0xc09: 'en-AU', 0xc0c: 'fr-CA', 0x1009: 'en-CA', 0x4009: 'en-IN',
+};
 function splitSections(code: string): string[] {
   const out: string[] = [];
   let cur = '', q = false, b = false;
@@ -43,7 +51,9 @@ function parseSection(s: string): Section {
   const sec: Section = { toks, kind: 'num', int: '', dec: '', scale: 0, group: false, pct: 0, secDec: 0, h12: false };
   let isDate = false, hasNum = false;
   const lit = (x: string) => { const l = toks[toks.length - 1]; if (l?.t === 'lit') l.s += x; else toks.push({ t: 'lit', s: x }); };
-  for (let i = 0; i < s.length;) {
+  let i = 0;
+  const fractional = () => { const f = /^\.(0+)/.exec(s.slice(i)); if (f) { toks.push({ t: 'frac', n: f[1].length }); sec.secDec = f[1].length; i += f[0].length; } };
+  while (i < s.length) {
     const ch = s[i], rest = s.slice(i);
     let m: RegExpExecArray | null;
     if (ch === '"') { const e = s.indexOf('"', i + 1); lit(s.slice(i + 1, e < 0 ? undefined : e)); i = e < 0 ? s.length : e + 1; continue; }
@@ -58,18 +68,19 @@ function parseSection(s: string): Section {
       if (COLORS[lo]) sec.color = COLORS[lo];
       else if ((m = /^color\s*(\d+)$/i.exec(b))) sec.color = INDEXED[+m[1] - 1];
       else if ((m = /^(<=|>=|<>|<|>|=)\s*(-?[\d.]+)$/.exec(b))) sec.cond = { op: m[1], v: +m[2] };
-      else if (/^(h+|m+|s+)$/i.test(b)) { toks.push({ t: 'elapsed', s: lo }); isDate = true; }
-      else if (b[0] === '$') { const c = b.slice(1).split('-')[0]; if (c) lit(c); }
+      else if (/^(h+|m+|s+)$/i.test(b)) { toks.push({ t: 'elapsed', s: lo }); isDate = true; if (lo[0] === 's') fractional(); }
+      else if (b[0] === '$') { const c = b.slice(1).split('-')[0]; if (c) lit(c); const id = LCID[parseInt(b.split('-').pop()!, 16) & 0xffff]; if (id && b.includes('-')) sec.lang = id; }
       continue;
     }
     if ((m = /^general/i.exec(rest))) { toks.push({ t: 'gen' }); i += 7; continue; }
     if ((m = /^(am\/pm|a\/p)/i.exec(rest))) { toks.push({ t: 'ampm', s: m[0] }); sec.h12 = true; isDate = true; i += m[0].length; continue; }
     if ((m = /^(y+|m+|d+|h+|s+|e+(?![+-])|b{2,4})/i.exec(rest)) && !(/^e/i.test(rest) && hasNum)) {
       toks.push({ t: 'date', s: m[0].toLowerCase().replace(/^e+$/, 'yyyy') }); isDate = true; i += m[0].length;
-      if (/^s/i.test(m[0]) && (m = /^\.(0+)/.exec(s.slice(i)))) { toks.push({ t: 'frac', n: m[1].length }); sec.secDec = m[1].length; i += m[0].length; }
+      if (/^s/i.test(m[0])) fractional();
       continue;
     }
-    if ((m = /^e[+-]0+/i.exec(rest))) { sec.exp = m[0]; toks.push({ t: 'exp', s: m[0] }); i += m[0].length; continue; }
+    if (hasNum && (m = /^e[+-][0#?]+/i.exec(rest))) { sec.exp = m[0]; toks.push({ t: 'exp', s: m[0] }); i += m[0].length; continue; }
+    if (ch === '/' && hasNum && !isDate && (m = /^\/\s*([1-9]\d*)/.exec(rest))) { toks.push({ t: 'slash' }, { t: 'num', s: m[1] }); sec.den = +m[1]; i += m[0].length; continue; }
     if ((m = /^[0#?]+/.exec(rest))) { toks.push({ t: 'num', s: m[0] }); hasNum = true; i += m[0].length; continue; }
     if (ch === '.') { toks.push({ t: 'dot' }); i++; continue; }
     if (ch === ',') { toks.push({ t: 'comma' }); i++; continue; }
@@ -137,8 +148,11 @@ export function generalNumber(n: number, L: Locale = EN, digits = 11): string {
   else if (a >= 1e11 || a < 1e-9) s = sci(n, 5);
   else {
     const intLen = a >= 1 ? Math.floor(Math.log10(a)) + 1 : 1;
-    s = n.toFixed(Math.max(0, Math.min(digits - 1 - intLen, 20))).replace(/\.?0+$/, '');
-    if (a < 1e-4 && +s !== +n.toPrecision(digits - 1)) s = sci(n, 5);
+    s = toFixedDec(a, Math.max(0, Math.min(digits - 1 - intLen, 20)));
+    if (s.includes('.')) s = s.replace(/\.?0+$/, '');
+    if (s.length > 11 && !s.includes('.')) s = sci(a, 5);
+    else if (a < 1e-4 && +s !== +a.toPrecision(digits - 1)) s = sci(a, 5);
+    if (n < 0) s = '-' + s;
   }
   return L.decimal === '.' ? s : s.replace('.', L.decimal);
 }
@@ -147,79 +161,79 @@ function sci(n: number, d: number): string {
   const x = +e;
   return `${m.includes('.') ? m.replace(/\.?0+$/, '') : m}E${x < 0 ? '-' : '+'}${String(Math.abs(x)).padStart(2, '0')}`;
 }
-/** Decimal rounding on the shortest repr, so 1.005 to 2 places gives 1.01 as Excel does. */
-export function toFixedDec(a: number, d: number): string {
-  if (a >= 1e21) return BigInt(Math.round(a)).toString() + (d ? '.' + '0'.repeat(d) : '');
-  const p = +a.toPrecision(15);
-  const s = String(p);
-  if (s.includes('e')) return p.toFixed(Math.min(d, 100));
-  const i = s.indexOf('.');
-  if (i < 0) return d ? s + '.' + '0'.repeat(d) : s;
-  if (s.length - i - 1 <= d) return s + '0'.repeat(d - (s.length - i - 1));
-  let digits = BigInt(s.slice(0, i) + s.slice(i + 1, i + 1 + d));
-  if (s.charCodeAt(i + 1 + d) >= 53) digits += 1n;
-  const t = digits.toString().padStart(d + 1, '0');
-  return d ? t.slice(0, -d) + '.' + t.slice(-d) : t;
+/** The 15 significant decimal digits Excel works with: a = d[0].d[1..] x 10^e. */
+function decimal(a: number): { d: string; e: number } {
+  if (a === 0) return { d: '0', e: 0 };
+  const s = a.toExponential(14);
+  return { d: s[0] + s.slice(2, 16), e: +s.slice(17) };
 }
-function maskInt(digits: string, mask: string, group: boolean, L: Locale): string {
-  // mask right-aligned over the digits
-  let min = 0;
-  const first0 = mask.search(/[0?]/);
-  if (first0 >= 0) min = mask.length - first0;
-  if (digits === '0' && !mask.includes('0')) digits = '';
-  let out = digits;
-  if (digits.length < min) {
-    let pad = '';
-    for (let i = digits.length; i < min; i++) pad = (mask[mask.length - 1 - i] === '0' ? '0' : ' ') + pad;
-    out = pad + digits;
+/** Round (half away from zero) to `dec` places. Returns integer and fraction digits. */
+function place(d: string, e: number, dec: number): [string, string] {
+  const n = e + 1 + dec; // digits kept
+  let t: string;
+  if (n < 0) t = '0';
+  else if (n >= d.length) t = d + '0'.repeat(n - d.length);
+  else {
+    let k = BigInt(d.slice(0, n) || '0');
+    if (d.charCodeAt(n) >= 53) k += 1n;
+    t = k.toString();
   }
-  if (group) out = out.replace(/\d+/, (d) => d.replace(/\B(?=(\d{3})+(?!\d))/g, L.group));
-  return out;
+  t = t.replace(/^0+(?=\d)/, '').padStart(dec + 1, '0');
+  return dec ? [t.slice(0, -dec), t.slice(-dec)] : [t, ''];
 }
-function maskDec(dec: string, mask: string): string {
-  let end = mask.length, tail = '';
-  while (end > 0 && mask[end - 1] !== '0' && (dec[end - 1] ?? '0') === '0') { if (mask[end - 1] === '?') tail += ' '; end--; }
-  return dec.slice(0, end) + tail;
+/** Decimal rounding of a non-negative number on its 15 digits, so 1.005 to 2 places gives 1.01 as Excel does. */
+export function toFixedDec(a: number, d: number): string {
+  const { d: ds, e } = decimal(a), [i, f] = place(ds, e, d);
+  return f ? i + '.' + f : i;
+}
+/** Closest fraction to 0 <= f < 1 with denominator up to `max`. */
+function nearest(f: number, max: number): [number, number] {
+  let n = 0, d = 1, best = Infinity;
+  const tryIt = (p: number, q: number) => { const e = Math.abs(f - p / q); if (e < best - 1e-14) { best = e; n = p; d = q; } };
+  if (max <= 99) { for (let q = 1; q <= max && best > 1e-13; q++) tryIt(Math.round(f * q), q); return [n, d]; }
+  // continued fraction with the last semiconvergent
+  let [p0, q0, p1, q1] = [0, 1, 1, 0], x = f;
+  for (let i = 0; i < 40; i++) {
+    const a = Math.floor(x + 1e-9), q2 = q0 + a * q1;
+    if (q2 > max) { const k = Math.floor((max - q0) / q1); tryIt(p1, q1); tryIt(p0 + k * p1, q0 + k * q1); return [n, d]; }
+    [p0, q0, p1, q1] = [p1, q1, p0 + a * p1, q2];
+    if (Math.abs(f - p1 / q1) < 1e-13 || x - a < 1e-9) break;
+    x = 1 / (x - a);
+  }
+  return [p1, q1];
 }
 function fraction(a: number, sec: Section): string {
   const toks = sec.toks, sl = toks.findIndex((t) => t.t === 'slash');
   const nums = toks.map((t, i) => (t.t === 'num' ? i : -1)).filter((i) => i >= 0);
-  const denI = nums.find((i) => i > sl) ?? -1;
-  const before = nums.filter((i) => i < sl);
-  const hasInt = before.length > 1;
-  const denLit = toks[sl + 1]?.t === 'lit' ? /^\d+/.exec((toks[sl + 1] as { s: string }).s) : null;
-  let ip = hasInt ? Math.floor(a) : 0;
+  const denI = nums.find((i) => i > sl) ?? -1, numI = nums.filter((i) => i < sl).pop() ?? -1;
+  const whole = nums.filter((i) => i < numI), hasInt = whole.length > 0;
+  let ip = hasInt ? Math.floor(a) : 0, n: number, d: number;
   const f = a - ip;
-  let n: number, d: number;
-  if (denLit || (denI < 0)) { d = denLit ? +denLit[0] : 1; n = Math.round(f * d); }
+  if (sec.den) { d = sec.den; n = Math.round(+(f * d).toPrecision(15)); }
   else {
-    const mask = (toks[denI] as { s: string }).s, fixed = /[1-9]/.test(mask) ? +mask : 0;
-    const max = Math.pow(10, mask.length) - 1;
-    if (fixed) { d = fixed; n = Math.round(f * d); } else {
-      // best rational approximation via continued fractions, then exact scan for small denominators
-      let best = Infinity; n = 0; d = 1;
-      for (let q = 1; q <= Math.min(max, 999); q++) { const p = Math.round(f * q), e = Math.abs(f - p / q); if (e < best - 1e-13) { best = e; n = p; d = q; if (e < 1e-13) break; } }
-    }
+    const max = Math.pow(10, Math.min(7, (toks[denI] as { s: string } | undefined)?.s.length ?? 1)) - 1;
+    const w = Math.floor(f); // improper fractions such as ?/?
+    [n, d] = nearest(f - w, max); n += w * d;
   }
   if (hasInt && n === d) { ip++; n = 0; }
-  const w = denI >= 0 ? (toks[denI] as { s: string }).s.length : 1;
+  const blank = hasInt && n === 0;
   let out = '';
   toks.forEach((t, i) => {
-    if (t.t === 'lit') out += denLit && i === sl + 1 ? (n === 0 && hasInt ? ' '.repeat(denLit[0].length) : t.s.slice(0, denLit[0].length)) + t.s.slice(denLit[0].length) : t.s;
-    else if (t.t === 'num') {
-      if (hasInt && i === before[0]) out += ip === 0 && n !== 0 ? '' : String(ip);
-      else if (i < sl) out += n === 0 && hasInt ? ' '.repeat(t.s.length) : String(n).padStart(t.s.includes('?') ? t.s.length : 1);
-      else out += n === 0 && hasInt ? ' '.repeat(w) : t.s.includes('?') ? String(d).padEnd(w) : String(d);
-    } else if (t.t === 'slash') out += n === 0 && hasInt ? ' ' : '/';
+    if (t.t === 'num') {
+      if (whole.includes(i)) { if (i === whole[whole.length - 1]) out += ip === 0 && n !== 0 && !t.s.includes('0') ? (t.s.includes('?') ? ' '.repeat(t.s.length) : '') : String(ip).padStart(t.s.replace(/#/g, '').length, t.s.includes('0') ? '0' : ' '); }
+      else if (i === numI) out += blank ? ' '.repeat(t.s.length) : String(n).padStart(t.s.replace(/#/g, '').length, t.s.includes('0') ? '0' : ' ');
+      else if (i === denI) out += sec.den ? (blank ? ' '.repeat(t.s.length) : String(sec.den)) : blank ? ' '.repeat(t.s.length) : t.s.includes('0') ? String(d).padStart(t.s.length, '0') : t.s.includes('?') ? String(d).padEnd(t.s.length) : String(d);
+    } else if (t.t === 'slash') out += blank ? ' ' : '/';
+    else if (t.t === 'lit') out += t.s;
     else if (t.t === 'pad') out += ' ';
   });
-  return hasInt && ip === 0 && n !== 0 ? out.trimStart() : out;
+  return out;
 }
 function dateText(v: number, sec: Section, L: Locale): Formatted {
+  const N = sec.lang ? getLocale(sec.lang) : L;
   const unit = sec.secDec ? Math.pow(10, sec.secDec) : 1;
-  const showsSec = sec.toks.some((t) => (t.t === 'date' || t.t === 'elapsed') && t.s[0] === 's');
-  // round to the displayed precision of seconds so 59.9996 does not show as 60
-  if (showsSec) v = Math.round(v * 86400 * unit) / (86400 * unit);
+  // times are rounded to a whole second (or the decimals shown) before being split, even when only h:mm is shown
+  if (sec.toks.some((t) => t.t === 'elapsed' || t.t === 'ampm' || (t.t === 'date' && /[hns]/.test(t.s)))) v = Math.round(v * 86400 * unit) / (86400 * unit);
   const p = serialToParts(v), z = (n: number, w = 2) => String(n).padStart(w, '0');
   const total = Math.round(v * 86400 * 1000) / 1000;
   let text = '', fillAt: number | undefined, fill: string | undefined;
@@ -237,8 +251,8 @@ function dateText(v: number, sec: Section, L: Locale): Formatted {
       switch (t.s[0]) {
         case 'y': text += n <= 2 ? z(p.y % 100) : z(p.y, 4); break;
         case 'b': text += n <= 2 ? z((p.y + 543) % 100) : z(p.y + 543, 4); break;
-        case 'm': text += n === 1 ? p.m : n === 2 ? z(p.m) : n === 3 ? L.monthsShort[p.m - 1] : n === 5 ? L.months[p.m - 1][0] : L.months[p.m - 1]; break;
-        case 'd': text += n === 1 ? p.d : n === 2 ? z(p.d) : n === 3 ? L.daysShort[p.dow] : L.days[p.dow]; break;
+        case 'm': text += n === 1 ? p.m : n === 2 ? z(p.m) : n === 3 ? N.monthsShort[p.m - 1] : n === 5 ? N.months[p.m - 1][0] : N.months[p.m - 1]; break;
+        case 'd': text += n === 1 ? p.d : n === 2 ? z(p.d) : n === 3 ? N.daysShort[p.dow] : N.days[p.dow]; break;
         case 'h': { const h = sec.h12 ? p.hh % 12 || 12 : p.hh; text += n === 1 ? h : z(h); break; }
         case 'n': text += n === 1 ? p.mm : z(p.mm); break;
         case 's': text += n === 1 ? p.ss : z(p.ss); break;
@@ -248,53 +262,50 @@ function dateText(v: number, sec: Section, L: Locale): Formatted {
   return { text, color: sec.color, fillAt, fill };
 }
 function numberText(v: number, sec: Section, sign: boolean, L: Locale): Formatted {
-  let a = Math.abs(v);
+  const a = Math.abs(v);
   if (sec.kind === 'frac') return { text: (sign ? '-' : '') + fraction(a, sec), color: sec.color };
-  if (sec.pct) a *= Math.pow(100, sec.pct);
-  if (sec.scale) a /= Math.pow(1000, sec.scale);
-  let ip = '', dp = '', ex = '';
+  let { d, e } = decimal(a), ex = '';
+  if (a !== 0) e += 2 * sec.pct - 3 * sec.scale;
+  const nd = sec.dec.length;
+  let ip: string, dp: string;
   if (sec.exp) {
     const w = Math.max(1, sec.int.length);
-    let e = a === 0 ? 0 : Math.floor(Math.log10(a) + 1e-12);
-    if (w > 1) e = Math.floor(e / w) * w;
-    let s = toFixedDec(a / Math.pow(10, e), sec.dec.length);
-    if (s.split('.')[0].length > w && a !== 0) { e += w; s = toFixedDec(a / Math.pow(10, e), sec.dec.length); }
-    [ip, dp = ''] = s.split('.');
-    const es = sec.exp[1];
-    ex = 'E' + (e < 0 ? '-' : es === '+' ? '+' : '') + String(Math.abs(e)).padStart(sec.exp.length - 2, '0');
-  } else [ip, dp = ''] = toFixedDec(a, sec.dec.length).split('.');
-  if (sign && !/[1-9]/.test(ip + dp)) sign = false; // -0.00 shows as 0.00
-  let intText = maskInt(ip, sec.int, sec.group, L);
-  const decText = maskDec(dp, sec.dec);
-  let text = '', fillAt: number | undefined, fill: string | undefined, intDone = false, decPos = 0, dotSeen = false, expSeen = false;
-  const intSlots = sec.toks.filter((t, i) => t.t === 'num' && !sec.toks.slice(0, i).some((x) => x.t === 'dot' || x.t === 'exp')).length;
-  // literals between integer digits (phone numbers): feed digits slot by slot from the right
-  let slots: string[] | null = null;
-  if (intSlots > 1) {
-    const masks = sec.toks.filter((t, i) => t.t === 'num' && !sec.toks.slice(0, i).some((x) => x.t === 'dot' || x.t === 'exp')).map((t) => (t as { s: string }).s);
-    slots = []; let rest = intText.replace(/^ +/, '');
-    if (sec.group) { slots = [rest, ...masks.slice(1).map(() => '')]; } else
-    for (let i = masks.length - 1; i >= 0; i--) { const n = i === 0 ? rest.length : Math.min(masks[i].length, rest.length); slots.unshift(rest.slice(rest.length - n)); rest = rest.slice(0, rest.length - n); }
-  }
-  let slotI = 0;
+    let x = a === 0 ? 0 : Math.floor(e / w) * w;
+    [ip, dp] = place(d, e - x, nd);
+    if (a !== 0 && ip.length > w) { x += w; [ip, dp] = place(d, e - x, nd); }
+    ex = 'E' + (x < 0 ? '-' : sec.exp[1] === '+' ? '+' : '') + String(Math.abs(x)).padStart(sec.exp.slice(2).replace(/#/g, '').length, '0');
+  } else [ip, dp] = place(d, e, nd);
+  if (ip === '0') ip = ''; // zero shows only through 0 placeholders
+  // decimals: # drops trailing zeros, ? turns them into spaces
+  const decs = [...dp];
+  for (let i = nd - 1; i >= 0 && sec.dec[i] !== '0' && dp[i] === '0'; i--) decs[i] = sec.dec[i] === '?' ? ' ' : '';
+  const nInt = sec.int.length, hasNum = nInt + nd > 0;
+  let text = sign ? '-' : '', fillAt: number | undefined, fill: string | undefined, k = 0, j = 0, dot = false, exp = false, shown = false;
+  const digit = (q: number, mask: string) => { // q = position counted from the units digit
+    const ch = q < ip.length ? ip[ip.length - 1 - q] : mask === '0' ? '0' : mask === '?' ? ' ' : '';
+    text += ch;
+    if (ch && ch !== ' ') shown = true;
+    if (sec.group && q > 0 && q % 3 === 0 && ch) text += shown ? L.group : ' ';
+  };
   for (const t of sec.toks) {
     switch (t.t) {
       case 'lit': text += t.s; break;
       case 'pad': text += ' '; break;
       case 'fill': fillAt = text.length; fill = t.s; break;
       case 'pct': text += '%'; break;
-      case 'exp': text += ex; expSeen = true; break;
-      case 'dot': if (!intDone && !slots) { text += intText; intDone = true; } text += decText !== '' || sec.dec === '' || /0/.test(sec.dec) || true ? L.decimal : ''; dotSeen = true; break;
+      case 'exp': text += ex; exp = true; break;
+      case 'dot': if (hasNum && !dot && !nInt) text += ip; text += hasNum ? L.decimal : '.'; dot = true; break;
       case 'num':
-        if (expSeen) break;
-        if (dotSeen) { const n = t.s.length; text += decText.slice(decPos, decPos + n); decPos += n; }
-        else if (slots) text += slots[slotI++];
-        else if (!intDone) { text += intText; intDone = true; }
+        if (exp) break;
+        for (const m of t.s) {
+          if (dot) { text += decs[j++]; continue; }
+          if (k === 0) for (let q = ip.length - 1; q >= nInt; q--) digit(q, '#');
+          digit(nInt - 1 - k++, m);
+        }
         break;
     }
   }
-  intText = '';
-  return { text: (sign ? '-' : '') + text, color: sec.color, fillAt: fillAt === undefined ? undefined : fillAt + (sign ? 1 : 0), fill };
+  return { text, color: sec.color, fillAt, fill };
 }
 const testCond = (c: { op: string; v: number }, v: number) => c.op === '<' ? v < c.v : c.op === '>' ? v > c.v : c.op === '<=' ? v <= c.v : c.op === '>=' ? v >= c.v : c.op === '=' ? v === c.v : v !== c.v;
 
