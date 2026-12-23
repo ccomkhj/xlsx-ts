@@ -2,7 +2,8 @@ import { cellRange, inRange, intersects, MAX_COLS, MAX_ROWS, rangeName, type Ran
 import { serialToParts } from './dates.js';
 import { CellError, ERR } from './errors.js';
 import { compare } from './formula/coerce.js';
-import { RangeVal, UnionVal, type Scalar } from './formula/values.js';
+import type { Formula } from './formula/formula.js';
+import { isMatrix, isScalar, RangeVal, UnionVal, type Scalar, type Scope } from './formula/values.js';
 import type { Pivot, PivotAgg, PivotField, PivotValue } from './model.js';
 import { formatValue, isDateFormat } from './numfmt.js';
 import type { Sheet } from './sheet.js';
@@ -159,6 +160,15 @@ export function pivotFields(wb: Workbook, source: string, sheet?: Sheet): PivotF
   });
 }
 
+/** Lower-case labels of one field's items that still have records after the other filters. */
+export function pivotItemsInUse(wb: Workbook, p: Pivot, sheet: Sheet | undefined, field: string): Set<string> {
+  const src = pivotSource(wb, p.source, sheet), at = (f: string) => src.headers.findIndex((h) => h.toLowerCase() === f.toLowerCase()), dim = (f: string) => encode(wb, column(src, at(f))), me = dim(field), out = new Set<string>();
+  const cuts = [...(p.slices ?? []), ...p.filters].flatMap((f) => { if (!f.values || at(f.field) < 0 || f.field.toLowerCase() === field.toLowerCase()) return []; const d = dim(f.field), want = new Set(f.values.map((x) => x.toLowerCase())); return [{ ids: d.ids, ok: d.items.map((x) => want.has(x.label.toLowerCase())) }]; });
+  const seen = new Uint8Array(me.items.length);
+  for (let i = 0; i < me.ids.length; i++) if (!seen[me.ids[i]] && cuts.every((c) => c.ok[c.ids[i]])) { seen[me.ids[i]] = 1; out.add(me.items[me.ids[i]].label.toLowerCase()); }
+  return out;
+}
+
 // ---- aggregation ------------------------------------------------------------------------------------------------
 interface TNode { id: number; depth: number; item: Item | null; parent: TNode | null; kids: Map<number, TNode>; sorted: TNode[] }
 const enum Need { Sum = 1, Extremes = 2, Product = 4, Moments = 8, Unique = 16, List = 32 }
@@ -217,8 +227,35 @@ class Acc {
     return null;
   }
 }
+// ---- calculated fields ------------------------------------------------------------------------------------------
+interface Calc { f: Formula; uses: { key: string; field?: string; calc?: Calc }[] }
+/** Compile a calculated field. Throws with a readable message. `fields` are the source headers. */
+function compileCalc(wb: Workbook, name: string, calcs: NonNullable<Pivot['calcs']>, fields: string[], busy: string[] = []): Calc {
+  const low = name.toLowerCase(), me = calcs.find((x) => x.name.toLowerCase() === low)!, uses: Calc['uses'] = [], is = (x: string, y: string) => x.toLowerCase() === y.toLowerCase();
+  if (busy.includes(low)) throw new Error(`The calculated field “${name}” refers to itself.`);
+  const take = (n: string): string | null => {
+    const field = fields.find((h) => is(h, n)), other = field === undefined ? calcs.find((x) => is(x.name, n)) : undefined; if (field === undefined && !other) return null;
+    const key = `_XF${uses.length}`; uses.push(other ? { key, calc: compileCalc(wb, other.name, calcs, fields, [...busy, low]) } : { key, field }); return key;
+  };
+  const text = me.formula.trim().replace(/^=/, '').replace(/"(?:[^"]|"")*"|'((?:[^']|'')+)'(?!!)|[A-Za-z_\u0080-\uffff][\w.\u0080-\uffff]*(?![\w.\u0080-\uffff]*\s*[(!])/g, (m, q: string | undefined) => {
+    if (m[0] === '"') return m;
+    const k = take(q !== undefined ? q.replace(/''/g, "'") : m); if (k) return k;
+    if (q !== undefined) throw new Error(`There is no field called “${q}”.`);
+    return m;
+  });
+  if (!text) throw new Error('Type a formula, such as =Profit/Sales.');
+  let f: Formula; try { f = wb.compile(text, 0, 0); } catch (e) { throw new Error(e instanceof Error ? e.message : 'The formula is not valid.'); }
+  const free = /\b(?:LET|LAMBDA)\(/i.test(text);
+  for (const o of f.ops) if (o.t !== 'name') throw new Error('A calculated field can use the fields of the PivotTable, but not cells.'); else if (!free && !/^_XF\d+$/i.test(o.name)) throw new Error(`There is no field called “${o.name}”.`);
+  return { f, uses };
+}
+/** Problem with a calculated field, or null when it can be used. */
+export function checkCalc(wb: Workbook, p: Pivot, name: string, sheet?: Sheet): string | null {
+  try { compileCalc(wb, name, p.calcs ?? [], pivotSource(wb, p.source, sheet).headers); return null; } catch (e) { return e instanceof Error ? e.message : String(e); }
+}
 interface Built {
-  src: PivotSource; rowRoot: TNode; colRoot: TNode; cell(r: TNode, c: TNode): number | undefined; accs: Acc[]; valueNf: (string | undefined)[];
+  /** Value of `pivot.values[k]` in one cell. */ value(k: number, i: number): Scalar;
+  src: PivotSource; rowRoot: TNode; colRoot: TNode; cell(r: TNode, c: TNode): number | undefined; valueNf: (string | undefined)[];
   filters: { field: string; text: string }[]; records: number; /** Leaf group per source record; null when filtered out. */ leaves: ([TNode, TNode] | null)[] | null;
 }
 function build(wb: Workbook, p: Pivot, sheet: Sheet | undefined, keep: boolean): Built {
@@ -231,20 +268,34 @@ function build(wb: Workbook, p: Pivot, sheet: Sheet | undefined, keep: boolean):
     let d = plain.get(k); if (!d) plain.set(k, (d = encode(wb, col(f), g))); return d;
   };
   let pass: Uint8Array | null = null;
+  const cut = (d: Dim, values: string[]) => {
+    const want = new Set(values.map((x) => x.toLowerCase())), ok = d.items.map((x) => want.has(x.label.toLowerCase()));
+    pass ??= new Uint8Array(n).fill(1);
+    for (let i = 0; i < n; i++) if (!ok[d.ids[i]]) pass[i] = 0;
+    return ok;
+  };
+  for (const x of p.slices ?? []) if (src.headers.some((h) => h.toLowerCase() === x.field.toLowerCase())) cut(dim(x.field), x.values);
   const filters = p.filters.map((f) => {
     const d = dim(f.field);
     if (f.values === null) return { field: f.field, text: '(All)' };
-    const want = new Set(f.values.map((x) => x.toLowerCase())), ok = d.items.map((x) => want.has(x.label.toLowerCase()));
-    pass ??= new Uint8Array(n).fill(1);
-    for (let i = 0; i < n; i++) if (!ok[d.ids[i]]) pass[i] = 0;
-    const hit = d.items.filter((_, i) => ok[i]);
+    const ok = cut(d, f.values), hit = d.items.filter((_, i) => ok[i]);
     return { field: f.field, text: hit.length === d.items.length ? '(All)' : hit.length === 1 ? hit[0].label : hit.length ? '(Multiple Items)' : '(None)' };
   });
   let nr = 0, nc = 0;
   const root = (id: number): TNode => ({ id, depth: 0, item: null, parent: null, kids: new Map(), sorted: [] });
   const rowRoot = root(nr++), colRoot = root(nc++);
   const rd = p.rows.map((f) => dim(f.field, f.group)), cd = p.cols.map((f) => dim(f.field, f.group));
-  const vals = p.values.map((v) => col(v.field)), accs = p.values.map((v) => new Acc(NEED[v.agg]));
+  const calcs = p.calcs ?? [], isCalc = (f: string) => !src.headers.some((h) => h.toLowerCase() === f.toLowerCase()) && calcs.some((x) => x.name.toLowerCase() === f.toLowerCase());
+  const calc = p.values.map((v) => (isCalc(v.field) ? compileCalc(wb, v.field, calcs, src.headers) : null)), none = { v: new Array<Scalar>(n).fill(null) };
+  const vals: { v: Scalar[]; nf?: string }[] = p.values.map((v, k) => (calc[k] ? none : col(v.field))), accs = p.values.map((v, k) => new Acc(calc[k] ? 0 : NEED[v.agg]));
+  // calculated fields work on the sums of the fields they use
+  const sums = new Map<string, Acc>(), sumOf = (f: string) => { let a = sums.get(f); if (!a) { sums.set(f, (a = new Acc(NEED.sum))); accs.push(a); vals.push(col(f)); } return a; };
+  const prepare = (x: Calc | null) => x?.uses.forEach((u) => (u.calc ? prepare(u.calc) : sumOf(u.field!))); calc.forEach(prepare);
+  const run = (x: Calc, i: number): Scalar => {
+    let scope: Scope | null = null; for (const u of x.uses) scope = { name: u.key, value: u.calc ? run(u.calc, i) : sums.get(u.field!)!.get('sum', i), next: scope };
+    let v = wb.evalFormula(x.f, sheet ?? src.sheet, 0, 0, scope ?? undefined); if (isMatrix(v)) v = v[0]?.[0] ?? null; return isScalar(v) ? v : ERR.VALUE;
+  };
+  const value = (k: number, i: number): Scalar => (calc[k] ? run(calc[k]!, i) : accs[k].get(p.values[k].agg, i));
   // cells are addressed by (row node, column node); each leaf pair remembers all its ancestors' cells
   const cellIx = new Map<number, number>(), chains = new Map<number, number[]>(), K = 0x4000000;
   const cellOf = (r: TNode, c: TNode) => { const k = r.id * K + c.id; let i = cellIx.get(k); if (i === undefined) cellIx.set(k, (i = cellIx.size)); return i; };
@@ -269,6 +320,7 @@ function build(wb: Workbook, p: Pivot, sheet: Sheet | undefined, keep: boolean):
   }
   const valueNf = p.values.map((v, k) => {
     if (v.nf) return v.nf;
+    if (calc[k]) return '#,##0.00';
     if (v.agg === 'count' || v.agg === 'countNums' || v.agg === 'countUnique') return '#,##0';
     const nf = vals[k].nf;
     if (nf && nf !== 'General' && !(/^var|^stdDev/.test(v.agg) && isDateFormat(nf))) return nf;
@@ -280,14 +332,14 @@ function build(wb: Workbook, p: Pivot, sheet: Sheet | undefined, keep: boolean):
     kids.sort((a, b) => a.item!.ord - b.item!.ord);
     if (s === 'desc') kids.reverse();
     else if (s && typeof s === 'object' && p.values[s.by]) {
-      const val = new Map(kids.map((k) => { const i = isRow ? cell(k, colRoot) : cell(rowRoot, k); return [k, i === undefined ? null : accs[s.by].get(p.values[s.by].agg, i)] as const; }));
+      const val = new Map(kids.map((k) => { const i = isRow ? cell(k, colRoot) : cell(rowRoot, k); return [k, i === undefined ? null : value(s.by, i)] as const; }));
       kids.sort((a, b) => { const x = val.get(a)!, y = val.get(b)!; const e = +(typeof x !== 'number') - +(typeof y !== 'number'); return e || (typeof x === 'number' ? (s.desc ? -1 : 1) * (x - (y as number)) : 0); });
     }
     t.sorted = kids;
     for (const k of kids) if (k.kids.size) sort(k, fields, isRow);
   };
   sort(rowRoot, p.rows, true); sort(colRoot, p.cols, false);
-  return { src, rowRoot, colRoot, cell, accs, valueNf, filters, records, leaves };
+  return { value, src, rowRoot, colRoot, cell, valueNf, filters, records, leaves };
 }
 
 // ---- layout -----------------------------------------------------------------------------------------------------
@@ -313,7 +365,7 @@ function lines(root: TNode, fields: PivotField[], mode: 'before' | 'after', gran
 }
 /** Value of every body cell, after `showAs`. */
 function evaluator(p: Pivot, b: Built) {
-  const raw = (r: TNode, c: TNode, k: number): Scalar => { const i = b.cell(r, c); return i === undefined ? null : b.accs[k].get(p.values[k].agg, i); };
+  const raw = (r: TNode, c: TNode, k: number): Scalar => { const i = b.cell(r, c); return i === undefined ? null : b.value(k, i); };
   const memo = p.values.map(() => new Map<string, Map<TNode, Scalar>>());
   return (r: TNode, c: TNode, k: number): Scalar => {
     const how = p.values[k].showAs ?? 'normal', v = raw(r, c, k);
@@ -433,7 +485,7 @@ const sameScalar = (a: Scalar, b: Scalar) => a === b || (a instanceof CellError 
  * Write a pivot table to its sheet and return it with the new extent (store that with `setMeta`, or use `savePivot`).
  * Everything is checked before the first write, so a failure leaves the sheet untouched. Unchanged cells are not rewritten.
  */
-export function renderPivot(wb: Workbook, sheet: Sheet, pivot: Pivot, opts: { /** Widen columns to fit; default only on first rendering. */ autofit?: boolean } = {}): Pivot {
+export function renderPivot(wb: Workbook, sheet: Sheet, pivot: Pivot, opts: { /** Widen columns that are too narrow; on by default. */ autofit?: boolean } = {}): Pivot {
   const res = computePivot(wb, pivot, sheet), old = pivot.extent;
   const g: Range = { r1: pivot.r, c1: pivot.c, r2: pivot.r + res.rows - 1, c2: pivot.c + res.cols - 1 };
   if (g.r2 >= MAX_ROWS || g.c2 >= MAX_COLS) throw new Error(`“${pivot.name}” does not fit on the sheet: it needs ${res.rows} rows and ${res.cols} columns.`);
@@ -463,7 +515,7 @@ export function renderPivot(wb: Workbook, sheet: Sheet, pivot: Pivot, opts: { /*
       if (was && !was.f && !was.p && !was.x && was.s === s && sameScalar(was.v, v)) continue;
       wb.putCell(sheet, r, k, { v, s });
     }
-    if (opts.autofit ?? !old) for (let j = 0; j < res.cols; j++) {
+    if (opts.autofit !== false && (pivot.rows.length || pivot.cols.length || pivot.values.length)) for (let j = 0; j < res.cols; j++) {
       let w = 0;
       for (let i = 0; i < Math.min(res.rows, 1000); i++) {
         const c = res.cells[i][j];

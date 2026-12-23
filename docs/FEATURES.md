@@ -16,7 +16,8 @@ What the component does, compared with Excel and Airtable, and where it falls sh
 | Validation | Lists, numbers, dates, text length, formula, input and error messages |
 | Data | Sort by value, colour or custom list on several levels; filters with conditions, colours, top N and search; remove duplicates; text to columns; subtotals; goal seek |
 | Tables | Banded styles, calculated columns, totals row, structured references, automatic growth |
-| PivotTables | Rows, columns, values, filters, date and number grouping, show values as, drill-down |
+| PivotTables | Rows, columns, values, filters, calculated fields, date and number grouping, show values as, drill-down |
+| Slicers | Filter tables, or one or more PivotTables, with buttons on the sheet |
 | Charts | Column, bar, line, area (plain, stacked, 100%), pie, doughnut, scatter, bubble, radar, combo, waterfall, funnel, treemap, histogram, box plot, candlestick, heatmap, gauge; trend lines, secondary axis, data labels, PNG and SVG export |
 | Review | Threaded comments, notes, sheet and workbook protection, change history |
 | Other | Sparklines, pictures, shapes, links, named ranges, trace precedents and dependents, find and replace with wildcards, print with page setup, dark mode, touch |
@@ -38,7 +39,6 @@ Differences from Excel:
 - `FORECAST.ETS` uses the same method, but its fitted parameters, and so the last digits, can differ.
 - Arrays of references are not supported, e.g. `SUBTOTAL(3, OFFSET(A1, ROW(1:9), 0))`.
 - `IMAGE` asks before it loads a picture from another site, because its address can contain cell values. The `cellImages` prop allows or blocks this without asking. The picture is drawn only in the cell whose own formula calls `IMAGE`.
-- PivotTables have no calculated fields.
 - VBA macros and Office Scripts do not run.
 - Work is limited so that one formula cannot freeze the page: an array holds up to 5 million cells, and a formula that calls a `LAMBDA` more than 10 million times returns `#NUM!`.
 - `REGEXTEST`, `REGEXEXTRACT` and `REGEXREPLACE` use JavaScript syntax. Patterns that could take exponential time run on a slower matcher whose time stays in proportion to the text.
@@ -67,6 +67,7 @@ Not included: automations, interface designer, record-level permissions, synced 
 
 - PivotTables from other programs are read as plain cells. Ours are written as cells plus a private part that this package reads back.
 - Attachments, field types and views are stored in that private part. Excel keeps the cell text and ignores the rest, and drops it when it saves the file.
+- Slicers are written as a box that lists what they let through. The filter itself is written.
 - Waterfall, funnel, treemap, histogram, box plot, heatmap and gauge charts are written as the nearest classic chart.
 - Theme colours become plain colours, gradient fills become solid, and grouped shapes are separated.
 - Macros and form controls are not kept.

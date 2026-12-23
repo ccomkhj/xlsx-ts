@@ -12,7 +12,7 @@ export function duplicateSheet(s: Sheet, index = s.wb.sheets.indexOf(s) + 1): Sh
     for (const [i, d] of s.colInfo) wb.putDim(n, 'col', i, d);
     // tables first, so structured references in copied formulas resolve; the copies get new names
     const renamed = new Map<string, string>();
-    const tables = m.tables.map((t) => { const name = uniqueTableName(n, t.name.replace(/\d+$/, '') || 'Table'); renamed.set(t.name.toLowerCase(), name); const k = { ...t, id: uid(), name }; wb.setMeta(n, 'tables', [...n.meta.tables, k]); return k; });
+    const newId = new Map<string, string>(); const tables = m.tables.map((t) => { const name = uniqueTableName(n, t.name.replace(/\d+$/, '') || 'Table'); renamed.set(t.name.toLowerCase(), name); const k = { ...t, id: uid(), name }; newId.set(t.id, k.id); wb.setMeta(n, 'tables', [...n.meta.tables, k]); return k; });
     void tables;
     const prefix = new RegExp(`(^|[^\\w.'!])(${[...renamed.keys()].map((k) => k.replace(/[.\\]/g, '\\$&')).join('|') || '(?!)'})(?=\\[|\\b)`, 'gi'), own = s.name;
     s.each({ r1: 0, c1: 0, r2: s.rowCount - 1, c2: s.colCount - 1 }, (x, r, c) => {
@@ -26,8 +26,9 @@ export function duplicateSheet(s: Sheet, index = s.wb.sheets.indexOf(s) + 1): Sh
     void own;
     for (const k of ['merges', 'freeze', 'cf', 'dv', 'filter', 'sparklines', 'drawings', 'pivots', 'tabColor', 'protection', 'gridlines', 'headings', 'showZeros', 'showFormulas', 'defaultRowHeight', 'defaultColWidth', 'summaryBelow', 'summaryRight', 'print'] as const) {
       const v = m[k] as any; if (v === undefined) continue;
-      wb.setMeta(n, k, Array.isArray(v) && k !== 'merges' ? v.map((q: any) => ({ ...q, id: uid() })) : v);
+      wb.setMeta(n, k, Array.isArray(v) && k !== 'merges' ? v.map((q: any) => { const id = uid(); if (k === 'pivots') newId.set(q.id, id); return { ...q, id }; }) : v);
     }
+    if (n.meta.drawings.some((d) => d.kind === 'slicer')) wb.setMeta(n, 'drawings', n.meta.drawings.map((d) => (d.kind === 'slicer' ? { ...d, slicer: { ...d.slicer, table: d.slicer.table && (newId.get(d.slicer.table) ?? d.slicer.table), pivots: d.slicer.pivots?.map((p) => newId.get(p) ?? p) } } : d)));
     n.meta = { ...n.meta, zoom: m.zoom };
   });
   return out;

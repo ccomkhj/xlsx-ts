@@ -16,6 +16,7 @@ export { def as defineFunction, listFunctions, type FnSpec, type FnCategory } fr
 export * from './edit.js';
 export * from './tables.js';
 export * from './sortfilter.js';
+export { setSlicer, slicerState, type SlicerItem, type SlicerState } from './slicer.js';
 export * from './fill.js';
 export { copy, paste, pasteText, clipToHtml, clipToText, type Clip, type PasteOptions, type PasteMode } from './clipboard.js';
 export { validationAt, checkValidation, listItems, invalidCells } from './validation.js';

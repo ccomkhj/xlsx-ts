@@ -127,7 +127,7 @@ export function applyFilter(s: Sheet, f: AutoFilter, body: Range) {
     if (body.r2 > last) for (const [r, d] of [...s.rowInfo]) if (r > last && r <= body.r2 && d.filtered) s.wb.putDim(s, 'row', r, { filtered: undefined });
   });
 }
-function columnTest(s: Sheet, f: ColumnFilter, c: number, r1: number, r2: number): (r: number) => boolean {
+export function columnTest(s: Sheet, f: ColumnFilter, c: number, r1: number, r2: number): (r: number) => boolean {
   const tests: ((r: number) => boolean)[] = [];
   if (f.values) { const set = new Set(f.values.map((x) => x.toLowerCase())); tests.push((r) => set.has(displayText(s, r, c).toLowerCase())); }
   if (f.conditions?.length) { const cs = f.conditions, or = f.join === 'or'; tests.push((r) => { const v = s.value(r, c), t = displayText(s, r, c); return or ? cs.some((x) => testCondition(x, v, t)) : cs.every((x) => testCondition(x, v, t)); }); }

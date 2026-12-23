@@ -5,6 +5,7 @@ import './formula/functions/index.js';
 import type { Ref, SRef } from './formula/ast.js';
 import { compile, refRange, type Formula } from './formula/formula.js';
 import { EvalContext, TooLong } from './formula/evaluate.js';
+import type { Scope } from './formula/values.js';
 import { isMatrix, LambdaVal, RangeVal, UnionVal, type Matrix, type Scalar, type Value } from './formula/values.js';
 import { CalcState, type CalcNode } from './graph.js';
 import { EN, type Locale } from './locale.js';
@@ -145,9 +146,9 @@ export class Workbook {
     return this.evalFormula(f, sheet, r, c);
   }
   /** @internal LAMBDA calls made by the formula being calculated. */ calls = 0;
-  evalFormula(f: Formula, sheet: Sheet, r: number, c: number): Value {
+  evalFormula(f: Formula, sheet: Sheet, r: number, c: number, scope?: Scope): Value {
     const was = useLocale(this.locale), n = this.calls; this.calls = 0;
-    try { return new EvalContext(this, sheet, r, c, f).eval(f.ast); } catch (e) { if (e instanceof TooLong) return ERR.NUM; throw e; } finally { useLocale(was); this.calls = n; }
+    try { const cx = new EvalContext(this, sheet, r, c, f); cx.scope = scope ?? null; return cx.eval(f.ast); } catch (e) { if (e instanceof TooLong) return ERR.NUM; throw e; } finally { useLocale(was); this.calls = n; }
   }
   /** Per-recalculation memo for expensive indexes (lookup tables etc.). */
   cached<T>(key: string, build: () => T): T {

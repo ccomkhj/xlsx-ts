@@ -2,6 +2,7 @@ import { memo, useMemo, useRef, useState, type PointerEvent as RPE } from 'react
 import { resolveChart } from '../core/chartData.js';
 import type { Drawing } from '../core/model.js';
 import type { Sheet } from '../core/sheet.js';
+import { Slicer } from './Slicer.js';
 import { ChartView } from './charts/ChartView.js';
 import { anchorAt } from './commands.js';
 import { resolveColor } from './grid/colors.js';
@@ -41,7 +42,7 @@ export function Drawings({ pane }: { pane: number }) {
         onMouseDown={(e) => { if (editing !== d.id) e.preventDefault(); }} onPointerDown={(e) => down(e, d, 'move')} onPointerMove={(e) => { const n = next(e); if (n) setLive({ id: d.id, f: n }); }} onPointerUp={up} onPointerCancel={() => { drag.current = null; setLive(null); }}
         onDoubleClick={() => { if (c.readOnly) return; if (d.kind === 'chart') c.exec('editChart', d.id); else if (d.kind === 'shape' && d.shape !== 'line' && d.shape !== 'arrow') setEditing(d.id); }} onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); c.drawing = d.id; c.openMenu({ type: 'drawing', x: e.clientX, y: e.clientY }); }}>
         <div style={{ width: q.w, height: q.h, transform: z === 1 ? undefined : `scale(${z})`, transformOrigin: '0 0', position: 'relative' }}>
-          {d.kind === 'chart' ? <Chart d={d} sheet={s} version={c.wb.version} w={Math.round(q.w)} h={Math.round(q.h)} dark={dark} /> : d.kind === 'image' ? <img src={d.src} alt={d.alt ?? ''} draggable={false} style={{ width: '100%', height: '100%', display: 'block' }} /> : editing === d.id ? <textarea className="xts-shape-edit" autoFocus defaultValue={d.text} onFocus={(e) => e.target.select()} onBlur={(e) => { const t = e.target.value; setEditing(null); if (t !== d.text) c.updateDrawing(d.id, (x) => ({ ...x, text: t }) as Drawing, 'Edit Text'); }} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') { e.currentTarget.blur(); c.focus(); } }} /> : <Shape d={{ ...d, anchor: { ...d.anchor, w: q.w, h: q.h } }} dark={dark} />}
+          {d.kind === 'chart' ? <Chart d={d} sheet={s} version={c.wb.version} w={Math.round(q.w)} h={Math.round(q.h)} dark={dark} /> : d.kind === 'image' ? <img src={d.src} alt={d.alt ?? ''} draggable={false} style={{ width: '100%', height: '100%', display: 'block' }} /> : d.kind === 'slicer' ? <Slicer d={d} /> : editing === d.id ? <textarea className="xts-shape-edit" autoFocus defaultValue={d.text} onFocus={(e) => e.target.select()} onBlur={(e) => { const t = e.target.value; setEditing(null); if (t !== d.text) c.updateDrawing(d.id, (x) => ({ ...x, text: t }) as Drawing, 'Edit Text'); }} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') { e.currentTarget.blur(); c.focus(); } }} /> : <Shape d={{ ...d, anchor: { ...d.anchor, w: q.w, h: q.h } }} dark={dark} />}
         </div>
         {on && !c.readOnly && HANDLES.map((k) => <span key={k} className={`xts-handle xts-h-${k}`} onPointerDown={(e) => down(e, d, k)} onPointerMove={(e) => { const n = next(e); if (n) setLive({ id: d.id, f: n }); }} onPointerUp={(e) => { e.stopPropagation(); up(e); }} />)}
       </div>);

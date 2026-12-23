@@ -8,7 +8,7 @@ import { fillDir, flashFill } from '../core/fill.js';
 import type { Attachment, ChartSpec, ChartType, CommentEntry, Drawing, Pivot, Table, TableView } from '../core/model.js';
 import { adjustDecimals } from '../core/numfmt.js';
 import { recommendChart, recommendCharts } from '../core/chartData.js';
-import { pivotDetails, refreshPivots } from '../core/pivot.js';
+import { pivotDetails, pivotFields, refreshPivots } from '../core/pivot.js';
 import { duplicateSheet } from '../core/sheets.js';
 import type { Sheet } from '../core/sheet.js';
 import { clearAllFilters, filterAt, reapplyFilters, setColumnFilter, sortFiltered, sortRange, toggleSheetFilter } from '../core/sortfilter.js';
@@ -242,6 +242,19 @@ add({
   insertCheckbox: (c) => { if (!c.guard()) return; const s = c.sheet, on = !!s.cell(c.sel.active.r, c.sel.active.c)?.x?.checkbox; c.run(() => s.wb.transact('Checkbox', () => { for (const g of c.sel.ranges.map((x) => E.clipToUsed(s, x))) for (let r = g.r1; r <= g.r2; r++) for (let k = g.c1; k <= g.c2; k++) { const v = s.value(r, k); if (!on && typeof v !== 'boolean' && !s.cell(r, k)?.f) E.setValue(s, r, k, false); E.patchExtra(s, r, k, { checkbox: on ? undefined : true }); } })); },
   insertImage: async (c) => { if (!need(c, 'objects')) return; const f = await c.pickFiles('image/*'); for (const x of f) await placeImage(c, x, c.sel.active); c.focus(); },
   placeImage: (c, { file, r, c: k }) => { void placeImage(c, file, { r, c: k }); },
+  /** Ask which fields of the table or PivotTable at the selection get a slicer. */
+  insertSlicer: (c) => {
+    const { r, c: k } = c.sel.active, t = tableOf(c), p = c.sheet.meta.pivots.find((q) => q.extent && inRange(q.extent, r, k)); if (!need(c, 'objects')) return;
+    if (!t && !p) { c.toast('Select a cell in a table or PivotTable first.', 'error'); return; }
+    let fields: { field: string; name: string }[] = []; try { fields = t ? t.columns.map((x) => ({ field: x.id, name: x.name })) : pivotFields(c.wb, p!.source, c.sheet).map((x) => ({ field: x.name, name: x.name })); } catch (e) { c.toast(e instanceof Error ? e.message : 'The source is not valid.', 'error'); return; }
+    c.openDialog('slicer', { of: t ? { table: t.id } : { pivots: [p!.id] }, fields, beside: t ? t.ref : p!.extent });
+  },
+  addSlicers: (c, { of, fields, beside }: { of: { table?: string; pivots?: string[] }; fields: { field: string; name: string }[]; beside?: Range }) => {
+    if (!need(c, 'objects') || !fields.length) return;
+    const at = spot(c, 180, 220, beside), x = c.sheet.colGeom.offset(at.c) + at.dx, y = c.sheet.rowGeom.offset(at.r) + at.dy, list: Drawing[] = fields.map((f, i) => ({ id: uid(), kind: 'slicer', name: `${f.name} slicer`, slicer: { ...of, field: f.field }, anchor: anchorAt(c.sheet, x + (i % 3) * 196, y + Math.floor(i / 3) * 236, 180, 220) }));
+    c.run(() => c.wb.transact('Insert Slicer', () => c.wb.setMeta(c.sheet, 'drawings', [...c.sheet.meta.drawings, ...list]))); c.drawing = list[list.length - 1].id; c.notify();
+  },
+  slicerOptions: (c, id = c.drawing) => { const d = c.sheet.meta.drawings.find((q) => q.id === id); if (d?.kind === 'slicer') c.openDialog('slicerOptions', { id }); },
   insertShape: (c, shape: Extract<Drawing, { kind: 'shape' }>['shape'] = 'rect') => { if (!need(c, 'objects')) return; const line = shape === 'line' || shape === 'arrow'; c.addDrawing({ id: uid(), kind: 'shape', shape, anchor: spot(c, line ? 160 : 180, line ? 60 : 100), name: name(c, shape === 'text' ? 'Text Box' : 'Shape'), ...(shape === 'text' ? { text: 'Text', fill: '#ffffff', stroke: '#b9c0c6' } : line ? { stroke: '#117a55', strokeWidth: 2 } : { fill: '#cfe8dc', stroke: '#117a55', strokeWidth: 1.5, text: '' }) }); },
   symbol: (c) => c.openDialog('symbol'),
 

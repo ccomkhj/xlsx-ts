@@ -141,7 +141,10 @@ export type Drawing = { id: string; anchor: Anchor; name?: string; z?: number; a
   | { kind: 'chart'; chart: ChartSpec }
   | { kind: 'image'; src: string }
   | { kind: 'shape'; shape: 'rect' | 'roundRect' | 'ellipse' | 'line' | 'arrow' | 'text'; text?: string; fill?: string; stroke?: string; strokeWidth?: number; style?: Style }
+  | { kind: 'slicer'; slicer: SlicerSpec }
 );
+/** Buttons that filter one field of a table, or of PivotTables. */
+export interface SlicerSpec { /** Table id. */ table?: string; /** Ids of the PivotTables it filters. */ pivots?: string[]; /** Column id of a table, or source column header of a PivotTable. */ field: string; title?: string; /** Buttons side by side. */ columns?: number }
 export interface Sparkline { id: string; r: number; c: number; /** Reference text. */ data: string; type: 'line' | 'column' | 'winLoss'; color?: string; negativeColor?: string; markers?: boolean; high?: boolean; low?: boolean; first?: boolean; last?: boolean; negative?: boolean }
 
 export type PivotAgg = 'sum' | 'count' | 'average' | 'max' | 'min' | 'product' | 'countNums' | 'stdDev' | 'stdDevP' | 'var' | 'varP' | 'countUnique' | 'median';
@@ -151,6 +154,10 @@ export interface Pivot {
   id: string; name: string; /** Source reference or table name. */ source: string; r: number; c: number;
   rows: PivotField[]; cols: PivotField[]; values: PivotValue[]; filters: { field: string; values: string[] | null }[];
   layout?: 'compact' | 'tabular'; grandRows?: boolean; grandCols?: boolean; style?: string;
+  /** Filters set by slicers. They are not shown above the table. */
+  slices?: { field: string; values: string[] }[];
+  /** Calculated fields: formulas over the sums of source fields, e.g. `=Profit/Sales` or `='Unit price'*Units`. Use them in `values`. */
+  calcs?: { name: string; formula: string }[];
   /** Extent of the last rendering, cleared on refresh. */
   extent?: Range;
 }

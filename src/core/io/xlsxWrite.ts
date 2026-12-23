@@ -3,6 +3,7 @@ import { cellName, colIndex, colName, inRange, intersects, MAX_COLS, MAX_ROWS, q
 import { fieldFormat, displayText } from '../display.js';
 import { CellError } from '../errors.js';
 import type { Scalar } from '../formula/values.js';
+import { slicerState } from '../slicer.js';
 import type { AutoFilter, Cell, CellExtra, CfPoint, CfRule, ColumnFilter, CommentThread, DimInfo, Drawing, FilterCondition, RichRun, Table } from '../model.js';
 import { BUILTIN_FORMATS } from '../numfmt.js';
 import type { Sheet } from '../sheet.js';
@@ -605,9 +606,10 @@ class Writer {
       parts += `<tablePart r:id="${this.pkg.rel(path, 'table', `../tables/table${id}.xml`)}"/>`;
     }
     if (parts) out.add(`<tableParts count="${native.length}">${parts}</tableParts>`);
+    const sliced = new Set(s.wb.sheets.flatMap((q) => q.meta.drawings.map((d) => (d.kind === 'slicer' ? d.slicer.table : undefined))));
     for (const t of s.meta.tables) {
       const ok = native.includes(t), lossy = !!t.filter && this.lossyFilter(t.filter);
-      if (ok && !t.views && !lossy && t.columns.every((c) => !c.type && !c.options && !c.description)) continue;
+      if (ok && !t.views && !lossy && !sliced.has(t.id) && t.columns.every((c) => !c.type && !c.options && !c.description)) continue;
       (sp.tables ??= []).push({ id: t.id, name: t.name, columns: t.columns.map(({ id, name, type, options, description }) => ({ id, name, type, options, description })), views: t.views, filter: lossy ? t.filter : undefined, native: ok, table: ok ? undefined : t });
     }
   }
@@ -674,7 +676,7 @@ class Writer {
       const name = (dflt: string) => `<xdr:cNvPr id="${++id}" name="${esc(d.name || `${dflt} ${id - 1}`)}"${d.alt ? ` descr="${esc(d.alt)}"` : ''}/>`;
       const xfrm = `<a:xfrm><a:off x="${emu(x0)}" y="${emu(y0)}"/><a:ext cx="${emu(x1 - x0)}" cy="${emu(y1 - y0)}"/></a:xfrm>`;
       let lost = false;
-      const obj = d.kind === 'chart' ? this.chart(d, s, own, name) : d.kind === 'image' ? this.picture(d, own, name, xfrm, () => { lost = true; (sp.drawings ??= []).push([i, d]); }) : this.shape(d, name, xfrm);
+      const obj = d.kind === 'chart' ? this.chart(d, s, own, name) : d.kind === 'image' ? this.picture(d, own, name, xfrm, () => { lost = true; (sp.drawings ??= []).push([i, d]); }) : this.shape(d.kind === 'slicer' ? slicerBox(s.wb, d) : d, name, xfrm);
       if (d.kind !== 'image') (sp.drawings ??= []).push([i, d]); else if (d.z !== undefined && !lost) (sp.drawings ??= []).push([i, { ...d, src: '' }]);
       body += `<xdr:twoCellAnchor editAs="oneCell">${pt('from', from)}${pt('to', to)}${obj}<xdr:clientData/></xdr:twoCellAnchor>`;
     }
@@ -757,6 +759,11 @@ class Out {
     return out;
   }
 }
+/** Other programs show a slicer as a box that lists what it lets through. */
+const slicerBox = (wb: Workbook, d: Extract<Drawing, { kind: 'slicer' }>): Extract<Drawing, { kind: 'shape' }> => {
+  const st = slicerState(wb, d.slicer), on = st?.items.filter((x) => x.on).map((x) => x.label || '(blank)') ?? [];
+  return { id: d.id, anchor: d.anchor, name: d.name, z: d.z, alt: d.alt, kind: 'shape', shape: 'rect', fill: '#ffffff', stroke: '#b9c0c6', text: `${d.slicer.title || st?.name || d.slicer.field}\n${st?.filtered ? on.slice(0, 50).join('\n') : 'All'}` };
+};
 const encoder = new TextEncoder();
 const encodeChunks = (l: string[]) => { const o = new Out(); for (const s of l) o.add(s); return o.bytes(); };
 
