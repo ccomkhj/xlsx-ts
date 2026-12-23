@@ -19,11 +19,11 @@ export class Pointer {
   touch = false;
   hover: { r: number; c: number; x: number; y: number } | null = null;
   onHover: ((h: { r: number; c: number } | null) => void) | null = null;
-  private drag: Drag | null = null; private last = { t: 0, x: 0, y: 0, n: 0 }; private auto = 0; private at = { x: 0, y: 0 }; private hold = 0; private inertia = 0; private off: (() => void)[] = [];
+  private drag: Drag | null = null; private last = { t: 0, x: 0, y: 0, n: 0, v: 0 }; private auto = 0; private at = { x: 0, y: 0 }; private hold = 0; private inertia = 0; private off: (() => void)[] = [];
   private el: HTMLElement;
 
   constructor(private v: GridView) {
-    const el = (this.el = v.dom.over);
+    const el = (this.el = v.dom.base); // the overlay lets events through
     const on = (t: EventTarget, n: string, f: (e: any) => void, o?: AddEventListenerOptions) => { t.addEventListener(n, f, o); this.off.push(() => t.removeEventListener(n, f, o)); };
     on(el, 'pointerdown', (e: PointerEvent) => this.down(e)); on(el, 'pointermove', (e: PointerEvent) => this.move(e)); on(el, 'pointerup', (e: PointerEvent) => this.up(e)); on(el, 'pointercancel', (e: PointerEvent) => this.up(e, true));
     on(el, 'pointerleave', () => { if (!this.drag) this.setHover(null); }); on(el, 'contextmenu', (e: MouseEvent) => this.context(e)); on(v.dom.root, 'wheel', (e: WheelEvent) => this.wheel(e), { passive: false });
@@ -101,7 +101,7 @@ export class Pointer {
     if (e.button === 1) { e.preventDefault(); return; }
     if (e.button === 2) return;
     ctl.closeMenu();
-    const now = performance.now(), near = Math.hypot(x - this.last.x, y - this.last.y) < (this.touch ? 20 : 5); this.last = { t: now, x, y, n: near && now - this.last.t < 450 ? this.last.n + 1 : 1 };
+    const now = performance.now(), near = Math.hypot(x - this.last.x, y - this.last.y) < (this.touch ? 20 : 5); this.last = { t: now, x, y, n: near && now - this.last.t < 450 && this.last.v === this.v.ctl.wb.version ? this.last.n + 1 : 1, v: this.v.ctl.wb.version };
     const h = this.hitTest(x, y, this.touch), add = mod(e), start = v.cellAt(x, y);
     this.at = { x, y }; try { this.el.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
     if (this.touch && h.t !== 'touch' && h.t !== 'resizeCol' && h.t !== 'resizeRow') { this.drag = { t: 'pan', start, x, y, sx: v.scrollX, sy: v.scrollY, vx: 0, vy: 0, lt: now }; clearTimeout(this.hold); this.hold = window.setTimeout(() => { const d = this.drag; if (d?.t === 'pan' && !d.moved) { this.drag = null; this.menuAt(x, y, e.clientX, e.clientY); } }, 550); return; }
@@ -151,7 +151,7 @@ export class Pointer {
       case 'cell': {
         const hit = h.hit;
         if (hit && !e.shiftKey && this.clickHit(hit, h, add, dbl)) return;
-        if (dbl && !e.shiftKey && !add) { if (!ctl.painter) ctl.exec('openCell', { x: x, y }); return; }
+        if (dbl && !e.shiftKey && !add && inRange(s.mergeAt(h.r, h.c) ?? cellRange(h.r, h.c), ctl.sel.active.r, ctl.sel.active.c)) { if (!ctl.painter) ctl.exec('openCell', { x: x, y }); return; }
         const link = s.cell(h.r, h.c)?.x?.link; if (link && add) { ctl.selectCell(h.r, h.c, false); ctl.exec('followLink', { url: link.url }); return; }
         if (e.shiftKey) ctl.extendTo(h.r, h.c, false);
         else if (add || ctl.extend === 'add') {

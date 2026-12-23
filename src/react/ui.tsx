@@ -26,6 +26,9 @@ export const Btn = ({ icon, label, title, hint, on, disabled, onClick, onDoubleC
   </button>
 );
 
+const stop = (e: { stopPropagation(): void }) => e.stopPropagation();
+/** React events cross portals; keep them from the component that opened the surface. */
+const contain = { onPointerDown: stop, onMouseDown: stop, onClick: stop, onDoubleClick: stop, onKeyDown: stop, onDragOver: stop, onDrop: stop, onCopy: stop, onCut: stop, onPaste: stop };
 /** Fixed-position surface that stays on screen, closes on outside press or Escape. */
 export function Popover({ x, y, onClose, children, className, right, anchor, focus, width, role = 'dialog', label }: { x?: number; y?: number; anchor?: HTMLElement | null; onClose: () => void; children: ReactNode; className?: string; right?: boolean; focus?: boolean; width?: number; role?: string; label?: string }) {
   const { portal } = useUi(), ref = useRef<HTMLDivElement>(null), [pos, setPos] = useState<{ left: number; top: number; maxHeight: number } | null>(null), close = useRef(onClose); close.current = onClose;
@@ -43,7 +46,7 @@ export function Popover({ x, y, onClose, children, className, right, anchor, foc
     document.addEventListener('pointerdown', down, true); document.addEventListener('keydown', key, true); return () => { document.removeEventListener('pointerdown', down, true); document.removeEventListener('keydown', key, true); };
   }, [anchor]);
   useEffect(() => { if (focus) (ref.current?.querySelector('[data-autofocus],input,button,[tabindex]') as HTMLElement | null)?.focus({ preventScroll: true }); }, []);
-  const el = <div ref={ref} role={role} aria-label={label} className={cx('xts-pop', className)} style={{ ...(pos ?? { left: x ?? 0, top: y ?? 0, visibility: 'hidden' }), width }} onContextMenu={keep}><div>{children}</div></div>;
+  const el = <div ref={ref} role={role} aria-label={label} className={cx('xts-pop', className)} style={{ ...(pos ?? { left: x ?? 0, top: y ?? 0, opacity: 0 }), width }} onContextMenu={keep} {...contain}><div>{children}</div></div>;
   return portal ? createPortal(el, portal) : el;
 }
 /** Button that opens a popover. */
@@ -92,17 +95,20 @@ export const Field = ({ label, children, row, hint }: { label: ReactNode; childr
 export const Check = ({ on, onChange, children, disabled }: { on: boolean; onChange: (v: boolean) => void; children: ReactNode; disabled?: boolean }) => (<label className={cx('xts-check', disabled && 'xts-disabled')}><input type="checkbox" checked={on} disabled={disabled} onChange={(e) => onChange(e.target.checked)} /><span>{children}</span></label>);
 export const Radio = ({ on, onChange, children, name }: { on: boolean; onChange: () => void; children: ReactNode; name: string }) => (<label className="xts-check"><input type="radio" name={name} checked={on} onChange={onChange} /><span>{children}</span></label>);
 export const Pick = <T extends string | number>({ value, onChange, options, title, width, disabled }: { value: T; onChange: (v: T) => void; options: readonly (readonly [T, string])[]; title: string; width?: number; disabled?: boolean }) => (
-  <select className="xts-input xts-select" style={{ width }} aria-label={title} title={title} value={String(value)} disabled={disabled} onChange={(e) => { const o = options.find((x) => String(x[0]) === e.target.value); if (o) onChange(o[0]); }} onKeyDown={(e) => e.stopPropagation()}>{options.map(([v, l]) => <option key={String(v)} value={String(v)}>{l}</option>)}</select>
+  <select className="xts-input xts-select" style={{ width }} aria-label={title} title={title} value={String(value)} disabled={disabled} onChange={(e) => { const o = options.find((x) => String(x[0]) === e.target.value); if (o) onChange(o[0]); }} onKeyDown={(e) => { if (e.key !== 'Escape' && e.key !== 'Tab') e.stopPropagation(); }}>{options.map(([v, l]) => <option key={String(v)} value={String(v)}>{l}</option>)}</select>
 );
 export const Text = ({ value, onChange, title, placeholder, auto, width, type = 'text', onEnter, area, invalid }: { value: string; onChange: (v: string) => void; title: string; placeholder?: string; auto?: boolean; width?: number | string; type?: string; onEnter?: () => void; area?: number; invalid?: boolean }) =>
-  area ? <textarea className="xts-input xts-area" rows={area} aria-label={title} placeholder={placeholder} value={value} data-autofocus={auto || undefined} onChange={(e) => onChange(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+  area ? <textarea className="xts-input xts-area" rows={area} aria-label={title} placeholder={placeholder} value={value} data-autofocus={auto || undefined} onChange={(e) => onChange(e.target.value)} onKeyDown={(e) => { if (e.key !== 'Escape' && e.key !== 'Tab') e.stopPropagation(); }} />
     : <input className={cx('xts-input', invalid && 'xts-invalid')} style={{ width }} type={type} aria-label={title} aria-invalid={invalid || undefined} placeholder={placeholder} value={value} data-autofocus={auto || undefined} onChange={(e) => onChange(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && onEnter) { e.preventDefault(); e.stopPropagation(); onEnter(); } }} />;
 export const Seg = <T extends string>({ value, onChange, options, label }: { value: T; onChange: (v: T) => void; options: readonly (readonly [T, ReactNode])[]; label: string }) => (<div className="xts-seg" role="radiogroup" aria-label={label}>{options.map(([v, l]) => <button key={v} type="button" role="radio" aria-checked={v === value} className={cx(v === value && 'xts-on')} onClick={() => onChange(v)}>{l}</button>)}</div>);
 
 /** Modal dialog. Children scroll; the footer stays. */
 export function Dialog({ title, onClose, children, footer, width = 420, onOk, ok = 'OK', okDisabled, danger, cancel = 'Cancel', extra, passive }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; width?: number; onOk?: () => void; ok?: string; okDisabled?: boolean; danger?: boolean; cancel?: string | null; extra?: ReactNode; /** Leaves the grid usable, for picking ranges. */ passive?: boolean }) {
   const { portal } = useUi(), ref = useRef<HTMLDivElement>(null), [off, setOff] = useState({ x: 0, y: 0 });
-  useEffect(() => { const el = ref.current?.querySelector('[data-autofocus]') as HTMLInputElement | null ?? ref.current?.querySelector('.xts-dialog-body input:not([type=radio]),.xts-dialog-body select,.xts-dialog-body textarea,.xts-primary') as HTMLElement | null; el?.focus({ preventScroll: true }); if (el && 'select' in el && el.tagName === 'INPUT') (el as HTMLInputElement).select(); }, []);
+  useEffect(() => { const el = ref.current?.querySelector('[data-autofocus]') as HTMLInputElement | null ?? ref.current?.querySelector('.xts-dialog-body input:not([type=radio]),.xts-dialog-body select,.xts-dialog-body textarea,.xts-primary:not(:disabled)') as HTMLElement | null ?? ref.current; el?.focus({ preventScroll: true }); if (el && 'select' in el && el.tagName === 'INPUT') (el as HTMLInputElement).select(); }, []);
+  // Escape also works after focus was lost, e.g. when the focused control became disabled
+  const shut = useRef(onClose); shut.current = onClose;
+  useEffect(() => { const f = (e: KeyboardEvent) => { if (e.key !== 'Escape' || e.defaultPrevented || document.activeElement !== document.body) return; const all = document.querySelectorAll('.xts-dialog,.xts-viewer'); if (all[all.length - 1] === ref.current) { e.preventDefault(); shut.current(); } }; document.addEventListener('keydown', f); return () => document.removeEventListener('keydown', f); }, []);
   const key = (e: RKey) => {
     e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); onClose(); } else if (e.key === 'Enter' && onOk && !okDisabled && !/^(TEXTAREA|BUTTON)$/.test((e.target as HTMLElement).tagName)) { e.preventDefault(); onOk(); }
     else if (e.key === 'Tab') { const f = [...ref.current!.querySelectorAll<HTMLElement>('button,input,select,textarea,[tabindex="0"]')].filter((x) => !(x as HTMLInputElement).disabled && x.offsetParent); const a = f[0], z = f[f.length - 1]; if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z?.focus(); } else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a?.focus(); } }
@@ -110,7 +116,7 @@ export function Dialog({ title, onClose, children, footer, width = 420, onOk, ok
   const drag = (e: React.PointerEvent) => { if ((e.target as HTMLElement).closest('button')) return; const s = { x: e.clientX - off.x, y: e.clientY - off.y }, el = e.currentTarget as HTMLElement; el.setPointerCapture(e.pointerId); const mv = (q: PointerEvent) => setOff({ x: q.clientX - s.x, y: Math.max(-window.innerHeight / 3, q.clientY - s.y) }), up = () => { el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', up); }; el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up); };
   const el = (
     <div className={cx('xts-modal', passive && 'xts-passive')} onMouseDown={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}>
-      <div ref={ref} className="xts-dialog" role="dialog" aria-modal={!passive} aria-label={title} style={{ width, transform: `translate(${off.x}px,${off.y}px)` }} onKeyDown={key}>
+      <div ref={ref} className="xts-dialog" role="dialog" tabIndex={-1} aria-modal={!passive} aria-label={title} style={{ width, transform: `translate(${off.x}px,${off.y}px)` }} onKeyDown={key}>
         <div className="xts-dialog-head" onPointerDown={drag}><h2>{title}</h2><button type="button" className="xts-btn" aria-label="Close" title="Close" onClick={onClose}><Icon name="x" /></button></div>
         <div className="xts-dialog-body">{children}</div>
         {(footer || onOk) && <div className="xts-dialog-foot">{extra}<span style={{ flex: 1 }} />{footer}{onOk && <>{cancel && <button type="button" className="xts-button" onClick={onClose}>{cancel}</button>}<button type="button" className={cx('xts-button xts-primary', danger && 'xts-danger')} disabled={okDisabled} onClick={onOk}>{ok}</button></>}</div>}

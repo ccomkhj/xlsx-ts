@@ -95,6 +95,7 @@ export class Controller {
 
   constructor(readonly wb: Workbook, public options: ControllerOptions = {}) {
     this.sheet = wb.sheets.find((s) => !s.meta.hidden) ?? wb.sheets[0];
+    { const m = this.sheet.mergeAt(0, 0); if (m) this.sel = { ...this.sel, ranges: [m] }; }
     wb.captureState = () => ({ sheet: this.sheet.id, sel: this.sel });
     wb.restoreState = (s) => {
       const st = s as { sheet: number; sel: Selection } | undefined, sh = st && wb.sheetById(st.sheet);

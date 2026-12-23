@@ -610,8 +610,11 @@ export class Workbook {
     }
     if (old !== now) this.push({ t: 'dims', sheet: s.id, axis, ch: [[i, old, now]] });
   }
-  setMeta<K extends keyof SheetMeta>(s: Sheet, k: K, v: SheetMeta[K]) { if (s.meta[k] !== v) this.push({ t: 'meta', sheet: s.id, k, a: s.meta[k], b: v }); }
-  setWb<K extends keyof WorkbookMeta>(k: K, v: WorkbookMeta[K]) { if (this.meta[k] !== v) this.push({ t: 'wb', k, a: this.meta[k], b: v }); }
+  /** Change one sheet setting. Outside a transaction it becomes its own undo step. */
+  setMeta<K extends keyof SheetMeta>(s: Sheet, k: K, v: SheetMeta[K]) { if (s.meta[k] !== v) this.step(META_LABEL[k], { t: 'meta', sheet: s.id, k, a: s.meta[k], b: v }); }
+  /** Change one workbook setting. Outside a transaction it becomes its own undo step. */
+  setWb<K extends keyof WorkbookMeta>(k: K, v: WorkbookMeta[K]) { if (this.meta[k] !== v) this.step(META_LABEL[k], { t: 'wb', k, a: this.meta[k], b: v }); }
+  private step(label = 'Change Setting', op: Op) { if (this.txn) this.push(op); else this.transact(label, () => this.push(op)); }
 
   /** Insert (n>0) or delete (n<0) rows/columns, rewriting every affected reference, range and object. */
   spliceAxis(s: Sheet, axis: Axis, at: number, n: number) {
@@ -809,6 +812,8 @@ export class Workbook {
   /** @internal Create a sheet with a given id while loading. */
   loadSheet(name: string, id = this.nextSheetId): Sheet { this.reserveSheetId(id); const s = new Sheet(this, id, name); this.sheets.push(s); return s; }
 }
+
+const META_LABEL: Record<string, string | undefined> = { names: 'Change Names', gridlines: 'Gridlines', headings: 'Headings', showFormulas: 'Show Formulas', showZeros: 'Show Zeros', tabColor: 'Tab Color', hidden: 'Hide Sheet', protection: 'Protect Sheet', protected: 'Protect Workbook', calc: 'Calculation Options', print: 'Page Setup', freeze: 'Freeze Panes', drawings: 'Edit Object', pivots: 'Edit PivotTable', sparklines: 'Sparklines', cf: 'Conditional Formatting', dv: 'Data Validation' };
 
 /** Columns a node covered when it was marked, so the per-column counts stay balanced if its spill changes. */
 function dirty(n: CalcNode) {

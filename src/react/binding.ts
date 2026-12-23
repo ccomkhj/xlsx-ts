@@ -33,7 +33,7 @@ const fromCell = (v: Scalar, files: Attachment[] | undefined, old: unknown, t?: 
 
 /** Keep a table and an array of records in step. The table is the editing surface; the array is the source on the way in. */
 export function bindRows(wb: Workbook, props: () => Props): RowBinding {
-  const sheet: Sheet = wb.sheets[0]; let id = '', order: any[] = [], emitted: readonly any[] | null = null, busy = false, cols: readonly Column[] = [], sig = '';
+  const sheet: Sheet = wb.sheets[0]; let id = sheet.meta.tables.find((t) => t.ref.r1 === 0 && t.ref.c1 === 0)?.id ?? '', order: any[] = [], emitted: readonly any[] | null = null, busy = false, cols: readonly Column[] = [], sig = '';
   const table = (): (Table & { sheet: Sheet }) | null => { for (const s of wb.sheets) { const t = s.meta.tables.find((x) => x.id === id); if (t) return { ...t, sheet: s }; } return null; };
   const readRow = (t: Table & { sheet: Sheet }, r: number, base: any): any => { const o: any = { ...base }; cols.forEach((c) => { const i = t.columns.findIndex((x) => x.id === key.get(c.field)); if (i < 0) return; const cell = t.sheet.cell(r, t.ref.c1 + i), v = cell?.v ?? null, old = base?.[c.field]; if (base && c.type !== 'attachment' && toCell(old, c.type) === v) return; if (base && c.type === 'attachment' && (cell?.x?.files ?? []) === (old ?? [])) return; const n = fromCell(v, cell?.x?.files, old, c.type); if (base && n === null && old === undefined) return; o[c.field] = n; }); return o; };
   const key = new Map<string, string>(); let track: any[] = []; // record behind each data row
