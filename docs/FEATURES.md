@@ -65,7 +65,7 @@ Not included: automations, interface designer, record-level permissions, synced 
 
 `.xlsx` files are read and written with values, formulas, styles, merges, sizes, frozen panes, tables, filters, conditional formats, validation, names, comments, pictures, charts, sparklines, protection and page setup. These do not survive a trip through `.xlsx` unchanged:
 
-- PivotTables from other programs are read as plain cells. Ours are written as cells plus a private part that this package reads back.
+- PivotTables from Excel and LibreOffice open live when their source is in the same file. Those that use label or value filters, items grouped by hand, calculated items or an external source stay plain cells. PivotTables are written as cells plus a private part that this package reads back, so in Excel they are plain cells.
 - Attachments, field types and views are stored in that private part. Excel keeps the cell text and ignores the rest, and drops it when it saves the file.
 - Slicers are written as a box that lists what they let through. The filter itself is written.
 - Waterfall, funnel, treemap, histogram, box plot, heatmap and gauge charts are written as the nearest classic chart.

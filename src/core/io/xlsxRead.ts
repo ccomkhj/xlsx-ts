@@ -6,6 +6,7 @@ import { walkAst, type Formula } from '../formula/formula.js';
 import { getFunction } from '../formula/registry.js';
 import type { Scalar } from '../formula/values.js';
 import type { Attachment, AutoFilter, Cell, CellExtra, CfOp, CfPoint, CfRule, CfRuleBody, ColumnFilter, CommentThread, DefinedName, Drawing, FilterCondition, Protection, RichRun, SheetMeta, SortKey, Sparkline, Table, TableColumn, Validation } from '../model.js';
+import { readPivot } from './pivotRead.js';
 import { BUILTIN_FORMATS, formatKind, isDateFormat } from '../numfmt.js';
 import { serialToParts, ymdToSerial } from '../dates.js';
 import type { Sheet } from '../sheet.js';
@@ -175,10 +176,10 @@ function readAlign(n: XNode | undefined): Style {
   return s;
 }
 interface XfInfo { s: number; date: boolean; checkbox: boolean }
-interface StyleSheet { xfs: XfInfo[]; dxfs: { patch: StylePatch; fill: string | null; font: string | null }[]; pal: Palette }
+interface StyleSheet { xfs: XfInfo[]; dxfs: { patch: StylePatch; fill: string | null; font: string | null }[]; pal: Palette; format: (id: number) => string | undefined }
 function readStyles(root: XNode | undefined, theme: readonly string[], wb: Workbook, checkboxes: boolean): StyleSheet {
   const pal: Palette = { theme, indexed: INDEXED };
-  if (!root) return { xfs: [], dxfs: [], pal };
+  if (!root) return { xfs: [], dxfs: [], pal, format: (id) => BUILTIN_FORMATS[id] };
   const ix = root.at('colors', 'indexedColors')?.all('rgbColor');
   if (ix?.length) pal.indexed = INDEXED.map((c, i) => hexColor(ix[i]?.a('rgb')) ?? c);
   const nf = new Map<number, string>();
@@ -197,7 +198,7 @@ function readStyles(root: XNode | undefined, theme: readonly string[], wb: Workb
     return { s: wb.styles.intern(s), date: isDateFormat(code) && formatKind(code) !== 'time', checkbox: checkboxes && !!x.c('extLst')?.find('xfComplement') };
   });
   const dxfs = (root.c('dxfs')?.all('dxf') ?? []).map((d) => dxfOf(d, pal, format));
-  return { xfs, dxfs, pal };
+  return { xfs, dxfs, pal, format };
 }
 function dxfOf(d: XNode, pal: Palette, format?: (id: number) => string | undefined): StyleSheet['dxfs'][number] {
   const fn = d.c('font'), font = readFont(fn, pal), fill = readFill(d.c('fill'), pal, true), n = d.c('numFmt'), patch: StylePatch = { ...font, ...fill, ...readBorder(d.c('border'), pal) };
@@ -225,6 +226,7 @@ class Reader {
   private styles!: StyleSheet; private sst: (string | Text)[] = []; private dyn: (n: number) => boolean = () => true; private books: string[] = [];
   private persons = new Map<string, string>(); private epoch = 0; private trusted = false; private recalc = false; private payload: Payload | undefined;
   private images = new Map<string, string>(); private richImages: string[] = []; private later: DateGroups[] = [];
+  private pivotParts: [Sheet, string][] = [];
   constructor(private zip: Zip) {}
 
   run(): Workbook {
@@ -239,7 +241,7 @@ class Reader {
     const rl = rels(zip, main), one = (t: string) => byType(rl, t)[0]?.target, part = (t: string, d: string) => zip.xml(one(t) ?? d);
     const theme = attempt(() => readTheme(part('theme', 'xl/theme/theme1.xml')));
     this.trusted = zip.xml('docProps/app.xml')?.c('Application')?.text === APP_NAME;
-    this.styles = attempt(() => readStyles(part('styles', 'xl/styles.xml'), theme ?? DEFAULT_THEME, wb, !!one('FeaturePropertyBag'))) ?? { xfs: [], dxfs: [], pal: { theme: theme ?? DEFAULT_THEME, indexed: INDEXED } };
+    this.styles = attempt(() => readStyles(part('styles', 'xl/styles.xml'), theme ?? DEFAULT_THEME, wb, !!one('FeaturePropertyBag'))) ?? { xfs: [], dxfs: [], pal: { theme: theme ?? DEFAULT_THEME, indexed: INDEXED }, format: () => undefined };
     this.sst = attempt(() => sharedStrings(zip.get(one('sharedStrings') ?? 'xl/sharedStrings.xml'), this.styles.pal)) ?? [];
     attempt(() => this.metadata(part('sheetMetadata', 'xl/metadata.xml'), rl));
     for (const r of byType(rl, 'person')) for (const p of zip.xml(r.target)?.all('person') ?? []) this.persons.set(p.a('id') ?? '', p.a('displayName') ?? '');
@@ -272,10 +274,15 @@ class Reader {
       const tab = root.at('bookViews', 'workbookView')?.num('activeTab') ?? 0, active = wb.sheets[tab]?.meta.hidden ? undefined : wb.sheets[tab];
       if (active && tab > 0) wb.setWb('active' as never, active.id as never);
       // tables first: formulas anywhere may refer to them
-      const parts = list.map(({ s, path }) => { const r = path ? rels(zip, path) : new Map<string, Rel>(); attempt(() => this.tables(s, r)); return r; });
+      const parts = list.map(({ s, path }) => { const r = path ? rels(zip, path) : new Map<string, Rel>(); attempt(() => this.tables(s, r)); for (const q of byType(r, 'pivotTable')) this.pivotParts.push([s, q.target]); return r; });
       list.forEach(({ s, path }, i) => { if (path) attempt(() => new SheetReader(this, s, path, parts[i], this.payload?.sheets.find((p) => p.name === s.name)).run()); });
       attempt(() => { const p = this.payload; if (!p) return; if (p.users) wb.setWb('users', p.users); if (this.trusted) { if (p.protected) wb.setWb('protected', p.protected); if (p.names) wb.setWb('names', [...wb.meta.names, ...p.names.map((n) => (n.scope === undefined ? n : { ...n, scope: wb.sheets[n.scope]?.id }))]); } });
     }, true);
+    // PivotTables last: they need the values of their source
+    wb.load(() => { for (const [s, path] of this.pivotParts) attempt(() => {
+      const def = zip.xml(path), target = byType(rels(zip, path), 'pivotCacheDefinition')[0]?.target, cache = target && zip.xml(target); if (!def || !cache || s.meta.pivots.length && this.payload) return;
+      const p = readPivot(def, cache, s, this.styles.format); if (p) wb.setMeta(s, 'pivots', [...s.meta.pivots, p]);
+    }); }, true);
     if (this.later.length) attempt(() => wb.load(() => this.dateGroups(), true));
     return wb;
   }
