@@ -277,12 +277,12 @@ class Reader {
       const parts = list.map(({ s, path }) => { const r = path ? rels(zip, path) : new Map<string, Rel>(); attempt(() => this.tables(s, r)); for (const q of byType(r, 'pivotTable')) this.pivotParts.push([s, q.target]); return r; });
       list.forEach(({ s, path }, i) => { if (path) attempt(() => new SheetReader(this, s, path, parts[i], this.payload?.sheets.find((p) => p.name === s.name)).run()); });
       attempt(() => { const p = this.payload; if (!p) return; if (p.users) wb.setWb('users', p.users); if (this.trusted) { if (p.protected) wb.setWb('protected', p.protected); if (p.names) wb.setWb('names', [...wb.meta.names, ...p.names.map((n) => (n.scope === undefined ? n : { ...n, scope: wb.sheets[n.scope]?.id }))]); } });
+      // PivotTables last: they need the (cached) values of their source
+      for (const [s, path] of this.pivotParts) attempt(() => {
+        const def = zip.xml(path), target = byType(rels(zip, path), 'pivotCacheDefinition')[0]?.target, cache = target && zip.xml(target); if (!def || !cache || (s.meta.pivots.length && this.payload)) return;
+        const p = readPivot(def, cache, s, this.styles.format); if (p) wb.setMeta(s, 'pivots', [...s.meta.pivots, p]);
+      });
     }, true);
-    // PivotTables last: they need the values of their source
-    wb.load(() => { for (const [s, path] of this.pivotParts) attempt(() => {
-      const def = zip.xml(path), target = byType(rels(zip, path), 'pivotCacheDefinition')[0]?.target, cache = target && zip.xml(target); if (!def || !cache || s.meta.pivots.length && this.payload) return;
-      const p = readPivot(def, cache, s, this.styles.format); if (p) wb.setMeta(s, 'pivots', [...s.meta.pivots, p]);
-    }); }, true);
     if (this.later.length) attempt(() => wb.load(() => this.dateGroups(), true));
     return wb;
   }
