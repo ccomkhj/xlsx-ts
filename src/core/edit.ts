@@ -1,0 +1,485 @@
+import { cellRange, contains, inRange, intersect, intersects, MAX_COLS, MAX_ROWS, normRange, shiftRange, type Axis, type Range } from './address.js';
+import { cellFormat, displayText, fieldAt } from './display.js';
+import type { Formula } from './formula/formula.js';
+import type { Scalar } from './formula/values.js';
+import type { Cell, CellExtra } from './model.js';
+import { formatKind } from './numfmt.js';
+import { parseInput } from './parseInput.js';
+import type { Sheet } from './sheet.js';
+import type { Border, Style, StylePatch } from './style.js';
+import { afterTableEdit, renameRecordKey } from './tables.js';
+import { coerceField } from './fields.js';
+import type { Workbook } from './workbook.js';
+
+export const isFullCols = (g: Range) => g.r1 === 0 && g.r2 === MAX_ROWS - 1;
+export const isFullRows = (g: Range) => g.c1 === 0 && g.c2 === MAX_COLS - 1;
+/** Trim full rows/columns to the populated extent. */
+export function clipToUsed(s: Sheet, g: Range): Range {
+  return { r1: g.r1, c1: g.c1, r2: isFullCols(g) ? Math.max(g.r1, Math.min(g.r2, s.rowCount - 1)) : g.r2, c2: isFullRows(g) ? Math.max(g.c1, Math.min(g.c2, s.colCount - 1)) : g.c2 };
+}
+export class EditError extends Error { constructor(m: string) { super(m); this.name = 'EditError'; } }
+
+const mk = (s: Sheet, r: number, c: number, v: Scalar, f: Formula | undefined, st?: number, x?: CellExtra): Cell | undefined => {
+  st = st ?? s.styleId(r, c);
+  const base = s.rowInfo.get(r)?.s ?? s.colInfo.get(c)?.s ?? 0;
+  if (v === null && !f && !x && st === base && !base) return undefined;
+  return x ? { v, f, s: st, x } : f ? { v, f, s: st } : { v, s: st };
+};
+const keepExtra = (x: CellExtra | undefined): CellExtra | undefined => {
+  if (!x) return undefined;
+  const { files, rich, ...rest } = x; void files; void rich;
+  return Object.keys(rest).length ? rest : undefined;
+};
+/** Store a value, preserving formatting and comments. */
+export function setValue(s: Sheet, r: number, c: number, v: Scalar, nf?: string) {
+  s.wb.transact('Edit', () => {
+    let st = s.styleId(r, c);
+    if (nf !== undefined) st = s.wb.styles.patch(st, { nf: nf || null });
+    s.wb.putCell(s, r, c, mk(s, r, c, v, undefined, st, keepExtra(s.cell(r, c)?.x)));
+  });
+}
+/** Store a compiled or textual formula (leading `=` optional). Throws FormulaSyntaxError. */
+export function setFormula(s: Sheet, r: number, c: number, f: string | Formula, nf?: string) {
+  s.wb.transact('Edit', () => {
+    const fx = typeof f === 'string' ? s.wb.compile(f.replace(/^=/, ''), r, c) : f;
+    let st = s.styleId(r, c);
+    if (nf) st = s.wb.styles.patch(st, { nf });
+    s.wb.putCell(s, r, c, mk(s, r, c, null, fx, st, keepExtra(s.cell(r, c)?.x)));
+  });
+}
+export function patchExtra(s: Sheet, r: number, c: number, p: Partial<CellExtra>) {
+  s.wb.transact('Edit', () => {
+    const o = s.cell(r, c), x: any = { ...o?.x, ...p };
+    for (const k in x) if (x[k] === undefined) delete x[k];
+    s.wb.putCell(s, r, c, mk(s, r, c, o?.p ? null : o?.v ?? null, o?.f, undefined, Object.keys(x).length ? x : undefined));
+  });
+}
+const DATE_FN = /^(TODAY|DATE|EDATE|EOMONTH|WORKDAY|WORKDAY\.INTL|DATEVALUE)$/, TIME_FN = /^(TIME|TIMEVALUE)$/;
+/** Number format a formula inherits when typed into a General cell. */
+function inferFormat(s: Sheet, f: Formula, r: number, c: number): string | undefined {
+  const a = f.ast;
+  if (a.t === 'call') { if (DATE_FN.test(a.name)) return 'm/d/yyyy'; if (a.name === 'NOW') return 'm/d/yyyy h:mm'; if (TIME_FN.test(a.name)) return 'h:mm AM/PM'; }
+  const simple = (n: any): boolean => n.t === 'op' || n.t === 'lit' || ((n.t === 'bin' && (n.op === '+' || n.op === '-')) && simple(n.a) && simple(n.b)) || (n.t === 'call' && /^(SUM|MAX|MIN|AVERAGE|MEDIAN|SUBTOTAL|INDEX|VLOOKUP|XLOOKUP)$/.test(n.name)) || (n.t === 'neg' && simple(n.a));
+  const mult = a.t === 'bin' && (a.op === '*' || a.op === '/');
+  if (!simple(a) && !mult) return undefined;
+  const fmts: string[] = [];
+  for (const o of f.ops) if (o.t === 'ref' && !o.dead && o.sheet !== -1) {
+    const sh = o.sheet === null ? s : s.wb.sheetById(o.sheet);
+    const rr = o.ar1 ? o.r1 : o.r1 + r, cc = o.ac1 ? o.c1 : o.c1 + c;
+    const nf = sh && rr >= 0 && cc >= 0 ? cellFormat(sh, rr, cc) : undefined;
+    if (nf && nf !== '@') fmts.push(nf);
+  }
+  if (!fmts.length) return undefined;
+  const kinds = fmts.map(formatKind);
+  if (a.t === 'bin' && a.op === '-' && kinds.filter((k) => k === 'date' || k === 'datetime').length === 2) return undefined;
+  if (mult) { const cur = kinds.indexOf('currency'); return cur >= 0 && !(a.t === 'bin' && a.op === '/' && kinds.filter((k) => k === 'currency').length > 1) ? fmts[cur] : undefined; }
+  return fmts[0];
+}
+export interface InputResult { r: number; c: number }
+/** Enter text as if typed: formulas, numbers, dates, percent... Applies implied formats and table behaviours. */
+export function setInput(s: Sheet, r: number, c: number, text: string, opts: { raw?: boolean } = {}) {
+  s.wb.transact('Typing', () => {
+    const t = s.tableAt(r, c), key = t && c === t.ref.c1 && fieldAt(s, r, c) ? displayText(s, r, c) : null;
+    writeInput(s, r, c, text, opts.raw);
+    if (key !== null) renameRecordKey(s, t!, key, displayText(s, r, c));
+    afterTableEdit(s, cellRange(r, c), true);
+  });
+}
+function writeInput(s: Sheet, r: number, c: number, text: string, raw?: boolean) {
+  const nf = cellFormat(s, r, c), wb = s.wb;
+  const field = fieldAt(s, r, c);
+  if (text.length > 1 && (text[0] === '=' || (/^[+-]/.test(text) && /[A-Za-z(]/.test(text) && parseInput(text, wb.locale).v === text)) && nf !== '@' && !raw) {
+    const src = text[0] === '=' ? text.slice(1) : text;
+    const f = wb.compile(src, r, c);
+    setFormula(s, r, c, f, nf ? undefined : inferFormat(s, f, r, c));
+    return;
+  }
+  if (nf === '@' || raw) { setValue(s, r, c, text === '' ? null : text[0] === "'" ? text.slice(1) : text); return; }
+  if (field?.type) { const v = coerceField(s, field, text); if (v !== undefined) { setValue(s, r, c, v); return; } }
+  const p = parseInput(text, wb.locale);
+  let v = p.v, fmt = p.nf;
+  if (nf) {
+    const k = formatKind(nf);
+    if (k === 'percent' && typeof v === 'number' && !p.nf) v = +(v / 100).toPrecision(15);
+    // a new date typed over a date keeps the existing format; a percent typed into currency switches, as in Excel
+    const pk = formatKind(fmt);
+    fmt = fmt && k === 'general' ? fmt : undefined;
+    void pk;
+  }
+  setValue(s, r, c, v, fmt);
+  if (typeof v === 'string' && /^(https?:\/\/|www\.|mailto:)\S+$/i.test(v)) {
+    patchExtra(s, r, c, { link: { url: /^www\./i.test(v) ? 'https://' + v : v } });
+    if (!field) setStyle(s, [cellRange(r, c)], { color: '#0563c1', underline: true });
+  }
+  if (typeof v === 'string' && v.includes('\n') && !s.style(r, c).wrap) setStyle(s, [cellRange(r, c)], { wrap: true });
+}
+/** Ctrl+Enter: put the same entry in every cell of the selection, adjusting relative references. */
+export function fillInput(s: Sheet, ranges: Range[], active: { r: number; c: number }, text: string, opts: { cse?: boolean } = {}) {
+  s.wb.transact('Typing', () => {
+    if (opts.cse && text[0] === '=') {
+      const g = clipToUsed(s, ranges[0]);
+      const f = s.wb.compile(text.slice(1), g.r1, g.c1).withCse({ rows: g.r2 - g.r1 + 1, cols: g.c2 - g.c1 + 1 });
+      for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) setValue(s, r, c, null);
+      setFormula(s, g.r1, g.c1, f);
+      return;
+    }
+    let f: Formula | null = null;
+    if (text.length > 1 && text[0] === '=') f = s.wb.compile(text.slice(1), active.r, active.c);
+    for (const g0 of ranges) {
+      const g = clipToUsed(s, g0);
+      for (let r = g.r1; r <= g.r2; r++) { if (s.isRowHidden(r) && g.r1 !== g.r2) continue; for (let c = g.c1; c <= g.c2; c++) if (f) setFormula(s, r, c, f, cellFormat(s, r, c) ? undefined : inferFormat(s, f, r, c)); else writeInput(s, r, c, text); }
+      afterTableEdit(s, g);
+    }
+  });
+}
+/** Visit stored cells of ranges; `visible` skips filtered rows. */
+function eachCell(s: Sheet, ranges: Range[], cb: (cell: Cell, r: number, c: number) => void, visible = false) {
+  for (const g of ranges) s.each(g, (x, r, c) => { if (!visible || !s.rowInfo.get(r)?.filtered) cb(x, r, c); });
+}
+/** Delete key. */
+export function clearContents(s: Sheet, ranges: Range[]) {
+  s.wb.transact('Clear', () => {
+    const list: [Cell, number, number][] = [];
+    eachCell(s, ranges, (x, r, c) => { if (!x.p && (x.v !== null || x.f || x.x?.files || x.x?.rich || x.x?.link)) list.push([x, r, c]); }, true);
+    for (const [x, r, c] of list) {
+      const { link, ...rest } = keepExtra(x.x) ?? {}; void link;
+      const checkbox = rest.checkbox;
+      s.wb.putCell(s, r, c, mk(s, r, c, checkbox ? false : null, undefined, x.s, Object.keys(rest).length ? rest : undefined));
+    }
+    for (const g of ranges) afterTableEdit(s, clipToUsed(s, g));
+  });
+}
+export function clearFormats(s: Sheet, ranges: Range[]) {
+  s.wb.transact('Clear Formats', () => {
+    for (const g of ranges) {
+      if (isFullCols(g)) for (let c = g.c1; c <= g.c2; c++) if (s.colInfo.get(c)?.s) s.wb.putDim(s, 'col', c, { s: undefined });
+      if (isFullRows(g)) for (let r = g.r1; r <= g.r2; r++) if (s.rowInfo.get(r)?.s) s.wb.putDim(s, 'row', r, { s: undefined });
+    }
+    const list: [Cell, number, number][] = [];
+    eachCell(s, ranges, (x, r, c) => { if (x.s || x.x?.rich) list.push([x, r, c]); });
+    for (const [x, r, c] of list) { const { rich, ...xx } = x.x ?? {}; void rich; s.wb.putCell(s, r, c, x.v === null && !x.f && !Object.keys(xx).length && !x.p ? undefined : { v: x.p ? null : x.v, f: x.f, s: 0, x: Object.keys(xx).length ? xx : undefined }); }
+    const cf = s.meta.cf.flatMap((k) => { let rs = k.ranges; for (const g of ranges) rs = rs.flatMap((q) => subtract(q, g)); return rs.length ? [rs === k.ranges ? k : { ...k, ranges: rs }] : []; });
+    s.wb.setMeta(s, 'cf', cf);
+  });
+}
+export function subtract(a: Range, b: Range): Range[] {
+  const x = intersect(a, b);
+  if (!x) return [a];
+  const o: Range[] = [];
+  if (x.r1 > a.r1) o.push({ ...a, r2: x.r1 - 1 });
+  if (x.r2 < a.r2) o.push({ ...a, r1: x.r2 + 1 });
+  if (x.c1 > a.c1) o.push({ r1: x.r1, r2: x.r2, c1: a.c1, c2: x.c1 - 1 });
+  if (x.c2 < a.c2) o.push({ r1: x.r1, r2: x.r2, c1: x.c2 + 1, c2: a.c2 });
+  return o;
+}
+export function clearAll(s: Sheet, ranges: Range[]) {
+  s.wb.transact('Clear All', () => {
+    clearFormats(s, ranges);
+    const list: [number, number][] = [];
+    eachCell(s, ranges, (x, r, c) => { if (!x.p) list.push([r, c]); });
+    for (const [r, c] of list) s.wb.putCell(s, r, c, undefined);
+    const dv = s.meta.dv.flatMap((k) => { let rs = k.ranges; for (const g of ranges) rs = rs.flatMap((q) => subtract(q, g)); return rs.length ? [{ ...k, ranges: rs }] : []; });
+    if (s.meta.dv.length) s.wb.setMeta(s, 'dv', dv);
+    if (s.meta.merges.length) s.wb.setMeta(s, 'merges', s.meta.merges.filter((m) => !ranges.some((g) => contains(g, m))));
+    for (const g of ranges) afterTableEdit(s, clipToUsed(s, g));
+  });
+}
+
+// ---- formatting --------------------------------------------------------------------------------------------------
+/** Apply a style function to every cell of the ranges (whole rows/columns are stored compactly). */
+export function mapStyle(s: Sheet, ranges: Range[], fn: (id: number, r: number, c: number) => number, label = 'Format Cells') {
+  const { wb } = s;
+  wb.transact(label, () => {
+    for (const g of ranges) {
+      if (isFullCols(g)) {
+        const touched = new Set<number>();
+        s.each(g, (_x, r, c) => { touched.add(r * MAX_COLS + c); });
+        const rows = [...s.rowInfo].filter(([, d]) => d.s).map(([r]) => r);
+        for (const r of rows) for (let c = g.c1; c <= Math.min(g.c2, Math.max(s.colCount, 30)); c++) touched.add(r * MAX_COLS + c);
+        for (const k of touched) restyle(s, Math.floor(k / MAX_COLS), k % MAX_COLS, fn);
+        for (let c = g.c1; c <= g.c2; c++) { const o = s.colInfo.get(c)?.s ?? 0, n = fn(o, 0, c); if (n !== o) wb.putDim(s, 'col', c, { s: n }); }
+      } else if (isFullRows(g)) {
+        for (let r = g.r1; r <= g.r2; r++) {
+          const cs = new Set<number>();
+          s.rows[r]?.forEach((x, c) => { if (x) cs.add(c); });
+          if (!s.rowInfo.get(r)?.s) for (const [c, d] of s.colInfo) if (d.s) cs.add(c);
+          for (const c of cs) restyle(s, r, c, fn);
+          const o = s.rowInfo.get(r)?.s ?? 0, n = fn(o, r, 0);
+          if (n !== o) wb.putDim(s, 'row', r, { s: n });
+        }
+      } else for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) restyle(s, r, c, fn);
+    }
+  });
+}
+function restyle(s: Sheet, r: number, c: number, fn: (id: number, r: number, c: number) => number) {
+  const o = s.styleId(r, c), n = fn(o, r, c);
+  if (n === o) return;
+  const x = s.cell(r, c);
+  s.wb.putCell(s, r, c, { v: x?.p ? null : x?.v ?? null, f: x?.f, s: n, x: x?.x });
+}
+export function setStyle(s: Sheet, ranges: Range[], patch: StylePatch, label?: string) {
+  const key = JSON.stringify(patch);
+  mapStyle(s, ranges, (id) => s.wb.styles.patch(id, patch, key), label);
+}
+export type BorderKind = 'none' | 'all' | 'outer' | 'inside' | 'top' | 'bottom' | 'left' | 'right' | 'insideH' | 'insideV' | 'topBottom' | 'thickOuter' | 'doubleBottom' | 'thickBottom';
+export function setBorders(s: Sheet, ranges: Range[], kind: BorderKind, b: Border = { style: 'thin' }) {
+  const { wb } = s;
+  wb.transact('Borders', () => {
+    for (const g0 of ranges) {
+      const g = clipToUsed(s, g0);
+      const B: Border = kind === 'thickOuter' || kind === 'thickBottom' ? { ...b, style: 'medium' } : kind === 'doubleBottom' ? { ...b, style: 'double' } : b;
+      mapStyle(s, [g0], (id, r, c) => {
+        if (kind === 'none') return wb.styles.patch(id, { bt: null, bb: null, bl: null, br: null, dd: null, du: null });
+        const p: StylePatch = {};
+        const T = r === g.r1, Bt = r === g.r2, L = c === g.c1, R = c === g.c2;
+        const out = kind === 'outer' || kind === 'thickOuter' || kind === 'all', ins = kind === 'inside' || kind === 'all';
+        if ((T && (out || kind === 'top' || kind === 'topBottom')) || (!T && (ins || kind === 'insideH'))) p.bt = B;
+        if ((Bt && (out || kind === 'bottom' || kind === 'topBottom' || kind === 'doubleBottom' || kind === 'thickBottom')) || (!Bt && (ins || kind === 'insideH'))) p.bb = B;
+        if ((L && (out || kind === 'left')) || (!L && (ins || kind === 'insideV'))) p.bl = B;
+        if ((R && (out || kind === 'right')) || (!R && (ins || kind === 'insideV'))) p.br = B;
+        return Object.keys(p).length ? wb.styles.patch(id, p) : id;
+      });
+      // neighbours share edges: clear the opposite side so the new border wins
+      const edge = (cond: boolean, r1: number, c1: number, r2: number, c2: number, k: keyof Style) => {
+        if (!cond || r1 < 0 || c1 < 0 || r2 >= MAX_ROWS || c2 >= MAX_COLS) return;
+        for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) if (s.cell(r, c) && s.style(r, c)[k]) restyle(s, r, c, (id) => wb.styles.patch(id, { [k]: null }));
+      };
+      const out = /^(outer|thickOuter|all|none)$/.test(kind);
+      edge(out || kind === 'top' || kind === 'topBottom', g.r1 - 1, g.c1, g.r1 - 1, g.c2, 'bb');
+      edge(out || /ottom/.test(kind), g.r2 + 1, g.c1, g.r2 + 1, g.c2, 'bt');
+      edge(out || kind === 'left', g.r1, g.c1 - 1, g.r2, g.c1 - 1, 'br');
+      edge(out || kind === 'right', g.r1, g.c2 + 1, g.r2, g.c2 + 1, 'bl');
+    }
+  });
+}
+
+// ---- merging -----------------------------------------------------------------------------------------------------
+export function mergeCells(s: Sheet, ranges: Range[], mode: 'all' | 'center' | 'across' = 'all') {
+  s.wb.transact('Merge Cells', () => {
+    const add: Range[] = [];
+    for (const g0 of ranges) {
+      const g = clipToUsed(s, g0);
+      if (s.meta.tables.some((t) => intersects(t.ref, g))) throw new EditError("Cells inside a table can't be merged.");
+      if (mode === 'across') { for (let r = g.r1; r <= g.r2; r++) if (g.c1 < g.c2) add.push({ ...g, r1: r, r2: r }); } else if (g.r1 !== g.r2 || g.c1 !== g.c2) add.push(g);
+    }
+    if (!add.length) return;
+    for (const g of add) {
+      // keep the first non-empty value (reading order) in the top-left cell
+      let first: [Cell, number, number] | null = null;
+      const rest: [number, number][] = [];
+      s.each(g, (x, r, c) => { if (x.v !== null || x.f) { if (!first) first = [x, r, c]; if (r !== g.r1 || c !== g.c1) rest.push([r, c]); } });
+      if (first && ((first as [Cell, number, number])[1] !== g.r1 || (first as [Cell, number, number])[2] !== g.c1)) { const [x] = first as [Cell, number, number]; s.wb.putCell(s, g.r1, g.c1, { v: x.v, f: x.f, s: x.s, x: x.x }); }
+      for (const [r, c] of rest) setValue(s, r, c, null);
+    }
+    s.wb.setMeta(s, 'merges', [...s.meta.merges.filter((m) => !add.some((g) => intersects(g, m))), ...add]);
+    if (mode === 'center') setStyle(s, add.map((g) => cellRange(g.r1, g.c1)), { align: 'center' });
+  });
+}
+export function unmergeCells(s: Sheet, ranges: Range[]) {
+  const next = s.meta.merges.filter((m) => !ranges.some((g) => intersects(g, m)));
+  if (next.length !== s.meta.merges.length) s.wb.transact('Unmerge Cells', () => s.wb.setMeta(s, 'merges', next));
+}
+/** Grow a range until it fully contains every merge it touches. */
+export function expandToMerges(s: Sheet, g: Range): Range {
+  if (!s.meta.merges.length) return g;
+  for (let again = true; again;) {
+    again = false;
+    for (const m of s.meta.merges) if (intersects(m, g) && !contains(g, m)) { g = normRange(Math.min(g.r1, m.r1), Math.min(g.c1, m.c1), Math.max(g.r2, m.r2), Math.max(g.c2, m.c2)); again = true; }
+  }
+  return g;
+}
+
+// ---- rows, columns, cells -----------------------------------------------------------------------------------------
+export function insertAxis(s: Sheet, axis: Axis, at: number, n: number) {
+  const last = axis === 'row' ? s.rowCount : s.colCount, max = axis === 'row' ? MAX_ROWS : MAX_COLS;
+  if (last + n > max && at < last) throw new EditError("Can't insert: it would push non-empty cells off the end of the worksheet.");
+  s.wb.transact(axis === 'row' ? 'Insert Rows' : 'Insert Columns', () => {
+    s.wb.spliceAxis(s, axis, at, n);
+    // inherit formatting from the row above / column to the left
+    if (at > 0) {
+      const src = (axis === 'row' ? s.rowInfo : s.colInfo).get(at - 1);
+      for (let i = 0; i < n; i++) if (src && (src.s || src.size !== undefined || src.level)) s.wb.putDim(s, axis, at + i, { s: src.s, size: axis === 'col' || src.fixed ? src.size : undefined, fixed: src.fixed, level: src.level });
+      if (axis === 'row') { const row = s.rows[at - 1]; if (row) row.forEach((x, c) => { if (x?.s) for (let i = 0; i < n; i++) s.wb.putCell(s, at + i, c, { v: null, s: x.s }); }); }
+      else for (let r = 0; r < s.rows.length; r++) { const x = s.rows[r]?.[at - 1]; if (x?.s) for (let i = 0; i < n; i++) s.wb.putCell(s, r, at + i, { v: null, s: x.s }); }
+    }
+    if (axis === 'row') for (const t of s.meta.tables) if (at > t.ref.r1 && at <= t.ref.r2) afterTableEdit(s, { r1: at, r2: at + n - 1, c1: t.ref.c1, c2: t.ref.c2 }, false, true);
+    if (axis === 'col') for (const t of s.meta.tables) if (at > t.ref.c1 && at <= t.ref.c2 && t.header) for (let i = 0; i < n; i++) setValue(s, t.ref.r1, at + i, t.columns[at + i - t.ref.c1].name);
+  });
+}
+export function deleteAxis(s: Sheet, axis: Axis, spans: [number, number][]) {
+  s.wb.transact(axis === 'row' ? 'Delete Rows' : 'Delete Columns', () => {
+    const sorted = mergeSpans(spans).reverse();
+    for (const [a, b] of sorted) s.wb.spliceAxis(s, axis, a, -(b - a + 1));
+  });
+}
+export function mergeSpans(spans: [number, number][]): [number, number][] {
+  const o: [number, number][] = [];
+  for (const [a, b] of spans.slice().sort((x, y) => x[0] - y[0])) { const l = o[o.length - 1]; if (l && a <= l[1] + 1) l[1] = Math.max(l[1], b); else o.push([a, b]); }
+  return o;
+}
+/** Rows/columns touched by ranges, as merged spans. */
+export const spansOf = (ranges: Range[], axis: Axis): [number, number][] => mergeSpans(ranges.map((g) => (axis === 'row' ? [g.r1, g.r2] : [g.c1, g.c2])));
+
+/** Insert (`dir` down/right) or delete (up/left) a block of cells, shifting its neighbours. */
+export function shiftCells(s: Sheet, g: Range, dir: 'down' | 'right' | 'up' | 'left') {
+  const vert = dir === 'down' || dir === 'up', ins = dir === 'down' || dir === 'right';
+  const size = vert ? g.r2 - g.r1 + 1 : g.c2 - g.c1 + 1, axis: Axis = vert ? 'row' : 'col';
+  const zone: Range = vert ? { ...g, r2: MAX_ROWS - 1 } : { ...g, c2: MAX_COLS - 1 };
+  const at = vert ? g.r1 : g.c1, n = ins ? size : -size;
+  const cut = (m: Range) => intersects(zone, m) && !contains(zone, m) && !(vert ? m.c1 >= zone.c1 && m.c2 <= zone.c2 : m.r1 >= zone.r1 && m.r2 <= zone.r2);
+  if (s.meta.merges.some(cut)) throw new EditError("This won't work because it would shift part of a merged cell.");
+  if (s.meta.tables.some((t) => cut(t.ref) || (intersects(t.ref, zone) && !contains(zone, t.ref) && !(vert && t.ref.c1 === g.c1 && t.ref.c2 === g.c2)))) throw new EditError("This won't work because it would move cells in a table on your worksheet.");
+  s.wb.transact(ins ? 'Insert Cells' : 'Delete Cells', () => {
+    const moved: [Cell, number, number][] = [];
+    s.each(zone, (x, r, c) => { moved.push([x.p ? { v: null, s: x.s, x: x.x } : x, r, c]); });
+    for (const [, r, c] of moved) s.wb.putCell(s, r, c, undefined);
+    const map = (sid: number, q: Range): Range | null => {
+      if (sid !== s.id || !(vert ? q.c1 >= g.c1 && q.c2 <= g.c2 : q.r1 >= g.r1 && q.r2 <= g.r2)) return q;
+      return shiftRange(q, axis, at, n);
+    };
+    for (const [x, r, c] of moved) {
+      if (!ins && inRange(g, r, c)) continue;
+      const nr = vert ? r + n : r, nc = vert ? c : c + n;
+      const f = x.f && s.wb.moveRefs(x.f, s.id, r, c, nr, nc, map);
+      s.wb.putCell(s, nr, nc, { v: x.v, f, s: x.s, x: x.x });
+    }
+    const movedTo = new Set(moved.filter(([, r, c]) => ins || !inRange(g, r, c)).map(([, r, c]) => (vert ? r + n : r) * MAX_COLS + (vert ? c : c + n)));
+    s.wb.rewriteFormulas((sh, r, c, f) => (sh === s && movedTo.has(r * MAX_COLS + c) ? f : s.wb.moveRefs(f, sh.id, r, c, r, c, map)));
+    s.wb.rewriteMeta(s, map);
+  });
+}
+/** Cut/paste or drag-move: references follow the moved cells everywhere. */
+export function moveRange(from: Sheet, g: Range, to: Sheet, r0: number, c0: number) {
+  const dr = r0 - g.r1, dc = c0 - g.c1, wb = from.wb;
+  if (from === to && !dr && !dc) return;
+  const dest: Range = { r1: r0, c1: c0, r2: g.r2 + dr, c2: g.c2 + dc };
+  if (r0 < 0 || c0 < 0 || dest.r2 >= MAX_ROWS || dest.c2 >= MAX_COLS) throw new EditError('The selection would extend past the edge of the worksheet.');
+  if (from.meta.merges.some((m) => intersects(m, g) && !contains(g, m)) || to.meta.merges.some((m) => intersects(m, dest) && !contains(dest, m) && !(from === to && contains(g, m)))) throw new EditError("We can't do that to a merged cell.");
+  wb.transact('Move', () => {
+    const map = (sid: number, q: Range): (Range & { sheet?: number }) | null => {
+      if (sid === from.id && contains(g, q)) return { r1: q.r1 + dr, c1: q.c1 + dc, r2: q.r2 + dr, c2: q.c2 + dc, sheet: to.id };
+      if (sid === to.id && contains(dest, q) && !(from === to && intersects(q, g))) return null;
+      return q;
+    };
+    const moved: [Cell, number, number][] = [];
+    from.each(g, (x, r, c) => { moved.push([x.p ? { v: null, s: x.s, x: x.x } : x, r, c]); });
+    for (const [, r, c] of moved) wb.putCell(from, r, c, undefined);
+    const over: [number, number][] = [];
+    to.each(dest, (_x, r, c) => { over.push([r, c]); });
+    for (const [r, c] of over) wb.putCell(to, r, c, undefined);
+    const placed = new Set<number>();
+    for (const [x, r, c] of moved) {
+      const f = x.f && wb.moveRefs(x.f, from.id, r, c, r + dr, c + dc, map, to.id);
+      wb.putCell(to, r + dr, c + dc, { v: x.v, f, s: x.s, x: x.x });
+      placed.add((r + dr) * MAX_COLS + c + dc);
+    }
+    wb.rewriteFormulas((sh, r, c, f) => (sh === to && placed.has(r * MAX_COLS + c) ? f : wb.moveRefs(f, sh.id, r, c, r, c, map)));
+    if (from === to) {
+      if (to.meta.merges.some((m) => contains(dest, m) && !contains(g, m))) wb.setMeta(to, 'merges', to.meta.merges.filter((m) => !contains(dest, m) || contains(g, m)));
+      // overwritten CF/validation areas are dropped rather than becoming #REF!
+      const own = (sid: number, q: Range) => (sid === from.id && contains(g, q) ? map(sid, q) : q);
+      wb.rewriteMeta(from, own);
+    } else {
+      const mv = (m: Range) => ({ r1: m.r1 + dr, c1: m.c1 + dc, r2: m.r2 + dr, c2: m.c2 + dc });
+      const mine = from.meta.merges.filter((m) => contains(g, m));
+      if (mine.length) { wb.setMeta(from, 'merges', from.meta.merges.filter((m) => !contains(g, m))); wb.setMeta(to, 'merges', [...to.meta.merges.filter((m) => !intersects(m, dest)), ...mine.map(mv)]); }
+      const tabs = from.meta.tables.filter((t) => contains(g, t.ref));
+      if (tabs.length) { wb.setMeta(from, 'tables', from.meta.tables.filter((t) => !contains(g, t.ref))); wb.setMeta(to, 'tables', [...to.meta.tables, ...tabs.map((t) => ({ ...t, ref: mv(t.ref), filter: t.filter && { ...t.filter, ref: mv(t.filter.ref) } }))]); }
+      wb.rewriteMeta(from, map, true);
+    }
+    afterTableEdit(to, dest);
+  });
+}
+export function setSize(s: Sheet, axis: Axis, spans: [number, number][], size: number | undefined) {
+  s.wb.transact(axis === 'row' ? 'Row Height' : 'Column Width', () => {
+    for (const [a, b] of spans) for (let i = a; i <= b; i++) s.wb.putDim(s, axis, i, { size, fixed: axis === 'row' && size !== undefined ? true : undefined, hidden: size === 0 ? true : undefined });
+  });
+}
+export function setHidden(s: Sheet, axis: Axis, spans: [number, number][], hidden: boolean) {
+  s.wb.transact(hidden ? 'Hide' : 'Unhide', () => {
+    const m = axis === 'row' ? s.rowInfo : s.colInfo;
+    for (const [a, b] of spans) {
+      if (!hidden && b - a > 5000) { for (const [i, d] of [...m]) if (i >= a && i <= b && d.hidden) s.wb.putDim(s, axis, i, { hidden: undefined }); continue; }
+      for (let i = a; i <= b; i++) if (!!m.get(i)?.hidden !== hidden) s.wb.putDim(s, axis, i, { hidden: hidden || undefined, size: !hidden && m.get(i)?.size === 0 ? undefined : m.get(i)?.size });
+    }
+  });
+}
+/** Outline grouping (Alt+Shift+Right / Left). */
+export function groupAxis(s: Sheet, axis: Axis, spans: [number, number][], delta: 1 | -1) {
+  s.wb.transact(delta > 0 ? 'Group' : 'Ungroup', () => {
+    const m = axis === 'row' ? s.rowInfo : s.colInfo;
+    for (const [a, b] of spans) for (let i = a; i <= b; i++) { const l = Math.max(0, Math.min(7, (m.get(i)?.level ?? 0) + delta)); s.wb.putDim(s, axis, i, { level: l, ...(l === 0 && m.get(i)?.hidden ? { hidden: undefined } : {}) }); }
+  });
+}
+/** Expand/collapse the outline group whose summary line is at `i`, or everything deeper than `level`. */
+export function toggleGroup(s: Sheet, axis: Axis, i: number, collapse: boolean) {
+  const m = axis === 'row' ? s.rowInfo : s.colInfo, below = axis === 'row' ? s.meta.summaryBelow !== false : s.meta.summaryRight !== false;
+  const d = below ? -1 : 1, base = m.get(i)?.level ?? 0;
+  s.wb.transact(collapse ? 'Collapse' : 'Expand', () => {
+    for (let j = i + d; j >= 0 && (m.get(j)?.level ?? 0) > base; j += d) {
+      const nested = !collapse && (m.get(j)?.level ?? 0) > base + 1 && isCollapsedWithin(m, j, d, base);
+      s.wb.putDim(s, axis, j, { hidden: collapse || nested || undefined });
+    }
+    s.wb.putDim(s, axis, i, { collapsed: collapse || undefined });
+  });
+}
+function isCollapsedWithin(m: Map<number, any>, j: number, d: number, base: number) {
+  // is row j inside a deeper group whose own summary line is collapsed?
+  const lv = m.get(j)?.level ?? 0;
+  for (let k = j - d; (m.get(k)?.level ?? 0) > base; k -= d) if ((m.get(k)?.level ?? 0) < lv && m.get(k)?.collapsed) return true;
+  return false;
+}
+export function showOutlineLevel(s: Sheet, axis: Axis, level: number) {
+  const m = axis === 'row' ? s.rowInfo : s.colInfo;
+  s.wb.transact('Outline', () => {
+    for (const [i, d] of [...m]) if (d.level) s.wb.putDim(s, axis, i, { hidden: d.level >= level || undefined, collapsed: undefined });
+    for (const [i, d] of [...m]) if (d.level && d.level >= level) { let k = i; while ((m.get(k)?.level ?? 0) >= level) k++; if (!m.get(k)?.collapsed) s.wb.putDim(s, axis, k, { collapsed: true }); }
+  });
+}
+export function setFreeze(s: Sheet, r: number, c: number) { s.wb.transact('Freeze Panes', () => s.wb.setMeta(s, 'freeze', { r, c })); }
+
+/** Alt+=: insert SUMs below/right of the data adjoining the selection. */
+export function autoSum(s: Sheet, sel: Range, fn = 'SUM'): Range | null {
+  const isNum = (r: number, c: number) => typeof s.value(r, c) === 'number';
+  const put = (r: number, c: number, text: string) => setFormula(s, r, c, text, cellFormat(s, r, c) ? undefined : undefined);
+  let out: Range | null = null;
+  s.wb.transact('AutoSum', () => {
+    const g = clipToUsed(s, sel);
+    if (g.r1 === g.r2 && g.c1 === g.c2) {
+      const { r1: r, c1: c } = g;
+      let a = r - 1; while (a >= 0 && !isNum(a, c) && s.value(a, c) === null && r - a < 3) a--;
+      let top = a; while (top >= 0 && isNum(top, c)) top--;
+      if (a >= 0 && top < a) { put(r, c, `${fn}(${addr(top + 1, c)}:${addr(r - 1, c)})`); out = cellRange(r, c); return; }
+      let b = c - 1; while (b >= 0 && isNum(r, b)) b--;
+      if (b < c - 1) { put(r, c, `${fn}(${addr(r, b + 1)}:${addr(r, c - 1)})`); out = cellRange(r, c); return; }
+      return;
+    }
+    const lastRowEmpty = every(g.c1, g.c2, (c) => s.value(g.r2, c) === null), lastColEmpty = every(g.r1, g.r2, (r) => s.value(r, g.c2) === null);
+    const across = g.r1 === g.r2 && !lastRowEmpty;
+    if (!across || lastColEmpty) {
+      const row = lastRowEmpty && g.r2 > g.r1 ? g.r2 : g.r2 + 1;
+      if (!(across && lastColEmpty)) for (let c = g.c1; c <= (lastColEmpty && g.c2 > g.c1 ? g.c2 - 1 : g.c2); c++) put(row, c, `${fn}(${addr(g.r1, c)}:${addr(row - 1, c)})`);
+      out = { r1: g.r1, c1: g.c1, r2: across ? g.r2 : row, c2: g.c2 };
+      if (lastColEmpty && g.c2 > g.c1) for (let r = g.r1; r <= (across ? g.r2 : row); r++) put(r, g.c2, `${fn}(${addr(r, g.c1)}:${addr(r, g.c2 - 1)})`);
+    } else { put(g.r1, g.c2 + 1, `${fn}(${addr(g.r1, g.c1)}:${addr(g.r1, g.c2)})`); out = { ...g, c2: g.c2 + 1 }; }
+  });
+  return out;
+}
+const every = (a: number, b: number, f: (i: number) => boolean) => { for (let i = a; i <= b; i++) if (!f(i)) return false; return true; };
+const addr = (r: number, c: number) => { let n = c + 1, t = ''; while (n > 0) { t = String.fromCharCode(65 + ((n - 1) % 26)) + t; n = Math.floor((n - 1) / 26); } return t + (r + 1); };
+
+/** Whether an edit to these ranges is blocked by sheet protection. */
+export function isLocked(s: Sheet, ranges: Range[]): boolean {
+  if (!s.meta.protection) return false;
+  for (const g of ranges) {
+    const q = clipToUsed(s, g);
+    if ((q.r2 - q.r1 + 1) * (q.c2 - q.c1 + 1) > 200000) return true;
+    for (let r = q.r1; r <= q.r2; r++) for (let c = q.c1; c <= q.c2; c++) if (s.style(r, c).locked !== false) return true;
+  }
+  return false;
+}
+export async function hashPassword(pw: string, salt: string): Promise<string> {
+  const d = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + pw));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+export type { Workbook };

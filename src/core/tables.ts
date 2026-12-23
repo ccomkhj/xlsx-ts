@@ -1,0 +1,401 @@
+import { inRange, intersects, MAX_COLS, MAX_ROWS, type Range } from './address.js';
+import { displayText } from './display.js';
+import { EditError, deleteAxis, moveRange, setFormula, setValue, shiftCells } from './edit.js';
+import type { Formula } from './formula/formula.js';
+import type { Scalar } from './formula/values.js';
+import { nowSerial, relationFormula, splitMulti } from './fields.js';
+import type { FieldOptions, FieldType, Table, TableColumn, TableView } from './model.js';
+import type { Sheet } from './sheet.js';
+import { uid } from './workbook.js';
+
+export const dataRange = (t: Table): Range => ({ r1: t.ref.r1 + (t.header ? 1 : 0), r2: t.ref.r2 - (t.totals ? 1 : 0), c1: t.ref.c1, c2: t.ref.c2 });
+export const getTable = (s: Sheet, id: string) => s.meta.tables.find((t) => t.id === id);
+export function updateTable(s: Sheet, id: string, patch: Partial<Table>) {
+  s.wb.transact('Table', () => s.wb.setMeta(s, 'tables', s.meta.tables.map((t) => (t.id === id ? { ...t, ...patch } : t))));
+}
+export function updateColumn(s: Sheet, id: string, colId: string, patch: Partial<TableColumn>) {
+  const t = getTable(s, id);
+  if (t) updateTable(s, id, { columns: t.columns.map((c) => (c.id === colId ? { ...c, ...patch } : c)) });
+}
+export function uniqueTableName(s: Sheet, base = 'Table'): string {
+  for (let i = 1; ; i++) { const n = base + i; if (!s.wb.tableByName(n) && !s.wb.meta.names.some((x) => x.name.toLowerCase() === n.toLowerCase())) return n; }
+}
+export const validName = (n: string) => /^[A-Za-z_\\\u0080-\uffff][\w.\\\u0080-\uffff]{0,254}$/.test(n) && !/^[A-Za-z]{1,3}\d+$/.test(n) && !/^[rc]$/i.test(n) && !/^r\d*c\d*$/i.test(n);
+const uniqueCol = (name: string, used: Set<string>) => { let n = name, i = 2; while (used.has(n.toLowerCase())) n = name + i++; used.add(n.toLowerCase()); return n; };
+
+export interface CreateTableOptions { header?: boolean; name?: string; style?: string; fields?: Record<string, { type: FieldType; options?: FieldOptions }> }
+/** Turn a range into a table (Ctrl+T). Without `header`, a header row is inserted above the data. */
+export function createTable(s: Sheet, ref: Range, o: CreateTableOptions = {}): Table {
+  if (s.meta.tables.some((t) => intersects(t.ref, ref))) throw new EditError("A table can't overlap another table.");
+  if (o.name && (!validName(o.name) || s.wb.tableByName(o.name))) throw new EditError(`"${o.name}" is not a valid, unused table name.`);
+  let out!: Table;
+  s.wb.transact('Create Table', () => {
+    if (s.meta.merges.some((m) => intersects(m, ref))) s.wb.setMeta(s, 'merges', s.meta.merges.filter((m) => !intersects(m, ref)));
+    if (o.header === false) { shiftCells(s, { ...ref, r2: ref.r1 }, 'down'); ref = { ...ref, r2: ref.r2 + 1 }; }
+    if (ref.r2 === ref.r1) ref = { ...ref, r2: ref.r1 + 1 };
+    const used = new Set<string>(), columns: TableColumn[] = [];
+    for (let c = ref.c1; c <= ref.c2; c++) {
+      const txt = displayText(s, ref.r1, c).trim();
+      const name = uniqueCol(txt || `Column${c - ref.c1 + 1}`, used);
+      if (s.value(ref.r1, c) !== name) setValue(s, ref.r1, c, name);
+      const f = o.fields?.[name];
+      columns.push({ id: uid(), name, ...(f ?? {}) });
+    }
+    out = { id: uid(), name: o.name ?? uniqueTableName(s), ref, header: true, totals: false, columns, style: o.style ?? 'TableStyleMedium2', banded: true, filter: { ref, cols: {} } };
+    if (s.meta.filter && intersects(s.meta.filter.ref, ref)) s.wb.setMeta(s, 'filter', null);
+    s.wb.setMeta(s, 'tables', [...s.meta.tables, out]);
+  });
+  return out;
+}
+export function removeTable(s: Sheet, id: string) {
+  const t = getTable(s, id);
+  if (!t) return;
+  s.wb.transact('Convert to Range', () => {
+    // structured references become plain ones
+    s.wb.rewriteFormulas((sh, r, c, f) => {
+      if (!f.ops.some((x) => x.t === 'sref' && (x.table.toLowerCase() === t.name.toLowerCase() || (x.table === '' && sh === s && inRange(t.ref, r, c))))) return f;
+      return f.mapOps((x) => {
+        if (x.t !== 'sref' || !(x.table.toLowerCase() === t.name.toLowerCase() || x.table === '')) return x;
+        const g = s.wb.resolveStructured(x, sh, r, c);
+        if (!('sheet' in g)) return x;
+        const one = g.r1 === g.r2 && g.c1 === g.c2, row = x.items[0] === 'ThisRow';
+        return { t: 'ref', kind: one ? 'cell' : 'area', sheet: g.sheet === sh ? null : g.sheet.id, ar1: !row, ar2: !row, ac1: true, ac2: true, r1: row ? g.r1 - r : g.r1, r2: row ? g.r2 - r : g.r2, c1: g.c1, c2: g.c2 };
+      });
+    });
+    s.wb.setMeta(s, 'tables', s.meta.tables.filter((x) => x.id !== id));
+  });
+}
+export function renameTable(s: Sheet, id: string, name: string) {
+  const t = getTable(s, id);
+  if (!t || t.name === name) return;
+  if (!validName(name)) throw new EditError('Table names must start with a letter or underscore and contain no spaces.');
+  const other = s.wb.tableByName(name);
+  if (other && other.id !== id) throw new EditError('That name is already in use.');
+  s.wb.transact('Rename Table', () => {
+    renameSrefs(s, t, (x) => (x.table.toLowerCase() === t.name.toLowerCase() ? { ...x, table: name } : x));
+    for (const sh of s.wb.sheets) if (sh.meta.tables.some((q) => q.columns.some((c) => c.options?.table === t.name))) s.wb.setMeta(sh, 'tables', sh.meta.tables.map((q) => ({ ...q, columns: q.columns.map((c) => (c.options?.table === t.name ? { ...c, options: { ...c.options, table: name } } : c)) })));
+    updateTable(s, id, { name });
+  });
+}
+function renameSrefs(s: Sheet, t: Table, fn: (x: Extract<Formula['ops'][number], { t: 'sref' }>) => Extract<Formula['ops'][number], { t: 'sref' }>) {
+  const nm = t.name.toLowerCase();
+  const map = (f: Formula, sh: Sheet, r: number, c: number) => f.mapOps((x) => (x.t === 'sref' && (x.table.toLowerCase() === nm || (x.table === '' && sh === s && inRange(t.ref, r, c))) ? fn(x) : x));
+  s.wb.rewriteFormulas((sh, r, c, f) => map(f, sh, r, c));
+  const names = s.wb.meta.names.map((n) => { try { const f = s.wb.compile(n.ref, 0, 0), g = map(f, s, -1, -1); return g === f ? n : { ...n, ref: g.text({ r: 0, c: 0, sheetName: s.wb.sheetNameOf }) }; } catch { return n; } });
+  if (names.some((n, i) => n !== s.wb.meta.names[i])) s.wb.setWb('names', names);
+  const cur = getTable(s, t.id)!, d = dataRange(cur);
+  const columns = cur.columns.map((col, i) => { if (!col.formula) return col; try { const f = s.wb.compile(col.formula, d.r1, d.c1 + i), g = map(f, s, d.r1, d.c1 + i); return g === f ? col : { ...col, formula: g.text({ r: d.r1, c: d.c1 + i, sheetName: s.wb.sheetNameOf }) }; } catch { return col; } });
+  if (columns.some((c, i) => c !== cur.columns[i])) updateTable(s, t.id, { columns });
+}
+/** Rename a column, its header cell, and every structured reference to it. */
+export function renameColumn(s: Sheet, id: string, colId: string, name: string) {
+  const t = getTable(s, id), i = t ? t.columns.findIndex((c) => c.id === colId) : -1;
+  if (!t || i < 0) return;
+  const old = t.columns[i].name;
+  name = uniqueCol(name.trim() || old, new Set(t.columns.filter((_, k) => k !== i).map((c) => c.name.toLowerCase())));
+  s.wb.transact('Rename Column', () => {
+    if (name !== old) {
+      const lo = old.toLowerCase();
+      renameSrefs(s, t, (x) => { const a = x.c1?.toLowerCase() === lo, b = x.c2?.toLowerCase() === lo; return a || b ? { ...x, c1: a ? name : x.c1, c2: b ? name : x.c2 } : x; });
+      const ren = (n: string | undefined) => (n === old ? name : n);
+      const cur = getTable(s, id)!;
+      updateTable(s, id, {
+        columns: cur.columns.map((c, k) => (k === i ? { ...c, name } : c.options?.linkColumn === old ? { ...c, options: { ...c.options, linkColumn: name } } : c)),
+        views: cur.views?.map((v) => ({ ...v, stackBy: ren(v.stackBy), dateColumn: ren(v.dateColumn), endColumn: ren(v.endColumn), cover: ren(v.cover), colorBy: ren(v.colorBy), sorts: v.sorts?.map((q) => ({ ...q, column: ren(q.column)! })), groupBy: v.groupBy?.map((q) => ({ ...q, column: ren(q.column)! })), hidden: v.hidden?.map((q) => ren(q)!), order: v.order?.map((q) => ren(q)!) })),
+      });
+      for (const sh of s.wb.sheets) if (sh.meta.tables.some((q) => q.columns.some((c) => c.options?.targetColumn === old && targetOf(q, c) === t.name))) s.wb.setMeta(sh, 'tables', sh.meta.tables.map((q) => ({ ...q, columns: q.columns.map((c) => (c.options?.targetColumn === old && targetOf(q, c) === t.name ? { ...c, options: { ...c.options, targetColumn: name } } : c)) })));
+    }
+    if (t.header && s.value(t.ref.r1, t.ref.c1 + i) !== name) setValue(s, t.ref.r1, t.ref.c1 + i, name);
+  });
+}
+const targetOf = (t: Table, c: TableColumn) => t.columns.find((x) => x.name === c.options?.linkColumn)?.options?.table;
+
+/** Keep tables consistent after cells changed: header names, auto-expansion, calculated columns, system fields. */
+export function afterTableEdit(s: Sheet, g: Range, typed = false, inserted = false) {
+  if (!s.meta.tables.length) return;
+  for (const t0 of [...s.meta.tables]) {
+    let t = getTable(s, t0.id);
+    if (!t) continue;
+    if (t.header && g.r1 <= t.ref.r1 && g.r2 >= t.ref.r1 && g.c1 <= t.ref.c2 && g.c2 >= t.ref.c1) {
+      for (let c = Math.max(g.c1, t.ref.c1); c <= Math.min(g.c2, t.ref.c2); c++) {
+        const col = getTable(s, t.id)!.columns[c - t.ref.c1], txt = displayText(s, t.ref.r1, c).trim();
+        if (txt !== col.name || s.cell(t.ref.r1, c)?.f || s.value(t.ref.r1, c) !== col.name) {
+          if (txt === '') setValue(s, t.ref.r1, c, col.name); else renameColumn(s, t.id, col.id, txt);
+        }
+      }
+      t = getTable(s, t0.id)!;
+    }
+    const single = g.r1 === g.r2 && g.c1 === g.c2;
+    if (typed && single && s.cell(g.r1, g.c1) && (s.value(g.r1, g.c1) !== null || s.cell(g.r1, g.c1)!.f)) {
+      if (!t.totals && g.r1 === t.ref.r2 + 1 && g.c1 >= t.ref.c1 && g.c1 <= t.ref.c2 && g.r1 < MAX_ROWS && rowEmpty(s, t, g.r1, g.c1) && !s.meta.tables.some((q) => q !== t && inRange(q.ref, g.r1, g.c1))) {
+        const old = t.ref;
+        updateTable(s, t.id, { ref: { ...t.ref, r2: g.r1 }, filter: t.filter && { ...t.filter, ref: { ...t.ref, r2: g.r1 } } });
+        t = getTable(s, t.id)!;
+        extendRow(s, t, g.r1, old.r2);
+      } else if (g.c1 === t.ref.c2 + 1 && t.header && g.r1 >= t.ref.r1 && g.r1 <= t.ref.r2 && g.c1 < MAX_COLS && colEmpty(s, t, g.c1, g.r1) && !s.meta.tables.some((q) => q !== t && inRange(q.ref, g.r1, g.c1))) {
+        const hdr = g.r1 === t.ref.r1 ? displayText(s, g.r1, g.c1) : `Column${t.columns.length + 1}`;
+        const name = uniqueCol(hdr, new Set(t.columns.map((c) => c.name.toLowerCase())));
+        const ref = { ...t.ref, c2: g.c1 };
+        updateTable(s, t.id, { ref, columns: [...t.columns, { id: uid(), name }], filter: t.filter && { ...t.filter, ref } });
+        if (s.value(t.ref.r1, g.c1) !== name) setValue(s, t.ref.r1, g.c1, name);
+        t = getTable(s, t.id)!;
+      }
+    }
+    const d = dataRange(t);
+    if (!intersects(d, g)) continue;
+    const r1 = Math.max(g.r1, d.r1), r2 = Math.min(g.r2, d.r2);
+    if (typed && single) {
+      const x = s.cell(g.r1, g.c1);
+      if (x?.f && !x.f.cse && d.r2 > d.r1) {
+        const col = t.columns[g.c1 - d.c1];
+        let fill = true;
+        const old = col.formula;
+        for (let r = d.r1; r <= d.r2 && fill; r++) if (r !== g.r1) { const y = s.cell(r, g.c1); if (y && (y.v !== null || y.f) && !(y.f && old && y.f.text({ r, c: g.c1, sheetName: s.wb.sheetNameOf }) === colFormulaText(s, t, col, r))) fill = false; }
+        if (fill) {
+          for (let r = d.r1; r <= d.r2; r++) if (r !== g.r1) setFormula(s, r, g.c1, x.f, s.style(g.r1, g.c1).nf);
+          updateColumn(s, t.id, col.id, { formula: x.f.text({ r: d.r1, c: g.c1, sheetName: s.wb.sheetNameOf }) });
+        }
+      }
+    }
+    if (inserted) for (let r = r1; r <= r2; r++) extendRow(s, t, r);
+    stampRows(s, t, r1, r2);
+  }
+}
+function colFormulaText(s: Sheet, t: Table, col: TableColumn, r: number): string | null {
+  if (!col.formula) return null;
+  const d = dataRange(t), c = d.c1 + t.columns.indexOf(col);
+  try { return s.wb.compile(col.formula, d.r1, c).text({ r, c, sheetName: s.wb.sheetNameOf }); } catch { return null; }
+}
+const rowEmpty = (s: Sheet, t: Table, r: number, except: number) => { for (let c = t.ref.c1; c <= t.ref.c2; c++) if (c !== except && s.value(r, c) !== null) return false; return true; };
+const colEmpty = (s: Sheet, t: Table, c: number, except: number) => { for (let r = t.ref.r1; r <= t.ref.r2; r++) if (r !== except && s.value(r, c) !== null) return false; return true; };
+/** Fill calculated columns, defaults and formats of a newly added row. */
+export function extendRow(s: Sheet, t: Table, r: number, from = r - 1) {
+  const d = dataRange(t), src = from >= d.r1 && from <= d.r2 && from !== r ? from : r === d.r1 && d.r2 > r ? r + 1 : -1;
+  t.columns.forEach((col, i) => {
+    const c = d.c1 + i, x = s.cell(r, c);
+    if (src >= 0 && !x?.s) { const st = s.styleId(src, c); if (st) s.wb.putCell(s, r, c, { v: x?.v ?? null, f: x?.f, s: st, x: x?.x }); }
+    const y = s.cell(r, c);
+    if (y && (y.v !== null || y.f)) return;
+    if (col.formula) { try { setFormula(s, r, c, s.wb.compile(col.formula, d.r1, c)); } catch { /* keep blank */ } }
+    else if (col.type === 'checkbox') setValue(s, r, c, false);
+    else if (col.options?.defaultValue !== undefined) setValue(s, r, c, col.options.defaultValue);
+  });
+  stampRows(s, t, r, r);
+}
+/** Maintain autonumber, created and modified columns for changed rows. */
+function stampRows(s: Sheet, t: Table, r1: number, r2: number) {
+  if (!t.columns.some((c) => c.type && /^(autoNumber|created|modified)/.test(c.type))) return;
+  const d = dataRange(t), now = nowSerial();
+  t.columns.forEach((col, i) => {
+    const c = d.c1 + i;
+    if (col.type === 'autoNumber') {
+      let max = 0;
+      for (let r = d.r1; r <= d.r2; r++) { const v = s.value(r, c); if (typeof v === 'number' && v > max) max = v; }
+      for (let r = r1; r <= r2; r++) if (s.value(r, c) === null) setValue(s, r, c, ++max);
+    } else if (col.type === 'createdTime' || col.type === 'createdBy') { for (let r = r1; r <= r2; r++) if (s.value(r, c) === null) setValue(s, r, c, col.type === 'createdTime' ? now : s.wb.user); }
+    else if (col.type === 'modifiedTime' || col.type === 'modifiedBy') { for (let r = r1; r <= r2; r++) setValue(s, r, c, col.type === 'modifiedTime' ? now : s.wb.user); }
+  });
+}
+/** Links store the target's primary value, so renaming a record rewrites the links that point at it. */
+export function renameRecordKey(s: Sheet, t: Table, old: string, now: string) {
+  if (!old || !now || old === now) return;
+  for (const sh of s.wb.sheets) for (const q of sh.meta.tables) q.columns.forEach((col, i) => {
+    if (col.type !== 'link' || col.options?.table !== t.name) return;
+    const d = dataRange(q);
+    for (let r = d.r1; r <= d.r2; r++) { const v = sh.value(r, d.c1 + i), parts = splitMulti(v); if (parts.some((p) => p === old)) setValue(sh, r, d.c1 + i, parts.map((p) => (p === old ? now : p)).join(', ')); }
+  });
+}
+
+const TOTAL_FN: Record<string, number> = { average: 101, countNums: 102, count: 103, max: 104, min: 105, stdDev: 107, sum: 109, var: 110 };
+export function setTotalsRow(s: Sheet, id: string, on: boolean) {
+  const t = getTable(s, id);
+  if (!t || t.totals === on) return;
+  s.wb.transact('Total Row', () => {
+    if (on) {
+      const r = t.ref.r2 + 1;
+      let clear = true; for (let c = t.ref.c1; c <= t.ref.c2; c++) if (s.value(r, c) !== null) clear = false;
+      if (!clear) shiftCells(s, { r1: r, r2: r, c1: t.ref.c1, c2: t.ref.c2 }, 'down');
+      updateTable(s, id, { totals: true, ref: { ...t.ref, r2: r } });
+      t.columns.forEach((c, i) => { if (!c.total && i === 0) setTotal(s, id, c.id, 'none', 'Total'); else if (c.total) setTotal(s, id, c.id, c.total, c.totalLabel); });
+      if (!t.columns.some((c) => c.total && c.total !== 'none')) { const last = t.columns.length - 1; if (last > 0) { const d = dataRange(t); let num = false; for (let q = d.r1; q <= d.r2; q++) if (typeof s.value(q, d.c1 + last) === 'number') num = true; setTotal(s, id, t.columns[last].id, num ? 'sum' : 'count'); } }
+    } else {
+      const g = { r1: t.ref.r2, r2: t.ref.r2, c1: t.ref.c1, c2: t.ref.c2 };
+      for (let c = g.c1; c <= g.c2; c++) setValue(s, g.r1, c, null);
+      updateTable(s, id, { totals: false, ref: { ...t.ref, r2: t.ref.r2 - 1 } });
+    }
+  });
+}
+export function setTotal(s: Sheet, id: string, colId: string, fn: NonNullable<TableColumn['total']>, label?: string) {
+  s.wb.transact('Total', () => {
+    updateColumn(s, id, colId, { total: fn, totalLabel: label });
+    const t = getTable(s, id)!, i = t.columns.findIndex((c) => c.id === colId);
+    if (!t.totals) return;
+    const r = t.ref.r2, c = t.ref.c1 + i;
+    if (fn === 'none') setValue(s, r, c, label ?? null);
+    else if (fn !== 'custom') setFormula(s, r, c, `SUBTOTAL(${TOTAL_FN[fn]},${t.name}[${t.columns[i].name.replace(/[[\]#'@]/g, "'$&")}])`, s.style(dataRange(t).r1, c).nf);
+  });
+}
+export function resizeTable(s: Sheet, id: string, ref: Range) {
+  const t = getTable(s, id);
+  if (!t) return;
+  if (ref.r1 !== t.ref.r1) throw new EditError('The header row must stay in the same row.');
+  if (ref.r2 < ref.r1 + 1) throw new EditError('A table needs at least one data row.');
+  if (s.meta.tables.some((q) => q.id !== id && intersects(q.ref, ref))) throw new EditError("A table can't overlap another table.");
+  s.wb.transact('Resize Table', () => {
+    const used = new Set<string>(), columns: TableColumn[] = [];
+    for (let c = ref.c1; c <= ref.c2; c++) {
+      const o = c >= t.ref.c1 && c <= t.ref.c2 ? t.columns[c - t.ref.c1] : undefined;
+      if (o) used.add(o.name.toLowerCase());
+    }
+    for (let c = ref.c1; c <= ref.c2; c++) {
+      const o = c >= t.ref.c1 && c <= t.ref.c2 ? t.columns[c - t.ref.c1] : undefined;
+      if (o) { columns.push(o); continue; }
+      const name = uniqueCol(displayText(s, ref.r1, c).trim() || `Column${c - ref.c1 + 1}`, used);
+      setValue(s, ref.r1, c, name);
+      columns.push({ id: uid(), name });
+    }
+    updateTable(s, id, { ref, columns, filter: t.filter && { ...t.filter, ref } });
+    const n = getTable(s, id)!;
+    for (let r = t.ref.r2 + 1; r <= dataRange(n).r2; r++) extendRow(s, n, r);
+  });
+}
+
+// ---- records and fields (Airtable-style operations) ---------------------------------------------------------------
+const outsideEmpty = (s: Sheet, t: Table, axis: 'row' | 'col', i: number) => {
+  if (axis === 'row') { const row = s.rows[i]; return !row || !row.some((x, c) => x && (x.v !== null || x.f) && (c < t.ref.c1 || c > t.ref.c2)); }
+  return !s.rows.some((row, r) => { const x = row?.[i]; return x && (x.v !== null || x.f) && (r < t.ref.r1 || r > t.ref.r2); });
+};
+/** Append (or insert at `row`) a record; returns its sheet row. */
+export function addRecord(s: Sheet, id: string, values: Record<string, Scalar> = {}, row?: number): number {
+  let at = 0;
+  s.wb.transact('Add Record', () => {
+    let t = getTable(s, id)!;
+    const d = dataRange(t);
+    // reuse the single blank starter row
+    const blank = d.r1 === d.r2 && row === undefined && t.columns.every((c, i) => c.formula || s.value(d.r1, d.c1 + i) === null || s.value(d.r1, d.c1 + i) === false);
+    if (blank) at = d.r1;
+    else {
+      at = row ?? d.r2 + 1;
+      const strip: Range = { r1: at, r2: at, c1: t.ref.c1, c2: t.ref.c2 };
+      if (at > d.r1 && at <= t.ref.r2) shiftCells(s, strip, 'down');
+      else {
+        if (at === d.r1) shiftCells(s, strip, 'down');
+        else if (!rowEmpty(s, t, at, -1) || s.meta.tables.some((q) => q.id !== id && intersects(q.ref, strip))) shiftCells(s, strip, 'down');
+        t = getTable(s, id)!;
+        const want = dataRange(t).r2 < d.r2 + 1;
+        if (want) { const ref = { ...t.ref, r2: t.ref.r2 + 1, r1: Math.min(t.ref.r1, d.r1 - (t.header ? 1 : 0)) }; updateTable(s, id, { ref, filter: t.filter && { ...t.filter, ref } }); }
+      }
+    }
+    t = getTable(s, id)!;
+    for (const [k, v] of Object.entries(values)) { const i = t.columns.findIndex((c) => c.name === k || c.id === k); if (i >= 0) setValue(s, at, t.ref.c1 + i, v); }
+    extendRow(s, t, at);
+  });
+  return at;
+}
+export function deleteRecords(s: Sheet, id: string, rows: number[]) {
+  const t0 = getTable(s, id);
+  if (!t0) return;
+  s.wb.transact('Delete Records', () => {
+    for (const r of [...new Set(rows)].sort((a, b) => b - a)) {
+      const t = getTable(s, id)!, d = dataRange(t);
+      if (r < d.r1 || r > d.r2) continue;
+      if (d.r1 === d.r2) { for (let c = d.c1; c <= d.c2; c++) s.wb.putCell(s, r, c, undefined); continue; }
+      if (outsideEmpty(s, t, 'row', r)) deleteAxis(s, 'row', [[r, r]]); else shiftCells(s, { r1: r, r2: r, c1: t.ref.c1, c2: t.ref.c2 }, 'up');
+    }
+  });
+}
+/** Add a typed column at the end, or before column index `at`. */
+export function addColumn(s: Sheet, id: string, col: { name?: string; type?: FieldType; options?: FieldOptions; formula?: string }, at?: number): string {
+  const cid = uid();
+  s.wb.transact('Add Column', () => {
+    let t = getTable(s, id)!;
+    const i = at === undefined ? t.columns.length : at, c = t.ref.c1 + i;
+    const name = uniqueCol(col.name?.trim() || `Column${t.columns.length + 1}`, new Set(t.columns.map((x) => x.name.toLowerCase())));
+    if (i < t.columns.length) {
+      s.wb.spliceAxis(s, 'col', c, 1);
+      t = getTable(s, id)!;
+      if (i === 0) { const ref = { ...t.ref, c1: t.ref.c1 - 1 }; updateTable(s, id, { ref, columns: [{ id: uid(), name: '' }, ...t.columns], filter: t.filter && { ...t.filter, ref } }); }
+      t = getTable(s, id)!;
+      updateTable(s, id, { columns: t.columns.map((x, k) => (k === i ? { id: cid, name } : x)) });
+    } else {
+      let free = !s.meta.tables.some((q) => q.id !== id && q.ref.c1 <= c && q.ref.c2 >= c && intersects(q.ref, { ...t.ref, c1: c, c2: c }));
+      for (let r = t.ref.r1; r <= t.ref.r2 && free; r++) if (s.value(r, c) !== null) free = false;
+      if (!free) { s.wb.spliceAxis(s, 'col', c, 1); t = getTable(s, id)!; }
+      const ref = { ...t.ref, c2: c };
+      updateTable(s, id, { ref, columns: [...t.columns, { id: cid, name }], filter: t.filter && { ...t.filter, ref } });
+    }
+    t = getTable(s, id)!;
+    setValue(s, t.ref.r1, c, name);
+    if (!s.colInfo.get(c)?.size) s.wb.putDim(s, 'col', c, { size: col.type === 'longText' || col.type === 'multiSelect' || col.type === 'attachment' ? 180 : 120 });
+    if (col.type || col.formula) setColumnType(s, id, cid, col.type, col.options, col.formula);
+  });
+  return cid;
+}
+export function deleteColumn(s: Sheet, id: string, colId: string) {
+  s.wb.transact('Delete Column', () => {
+    const t = getTable(s, id)!, i = t.columns.findIndex((c) => c.id === colId), c = t.ref.c1 + i;
+    if (i < 0) return;
+    if (t.columns.length === 1) throw new EditError('A table needs at least one column.');
+    if (outsideEmpty(s, t, 'col', c)) { deleteAxis(s, 'col', [[c, c]]); return; }
+    for (let r = t.ref.r1; r <= t.ref.r2; r++) s.wb.putCell(s, r, c, undefined);
+    const columns = t.columns.filter((x) => x.id !== colId);
+    if (c < t.ref.c2) moveRange(s, { ...t.ref, c1: c + 1 }, s, t.ref.r1, c);
+    updateTable(s, id, { ref: { ...t.ref, c2: t.ref.c2 - 1 }, columns });
+  });
+}
+/** Change a column's field type, converting existing values where possible. */
+export function setColumnType(s: Sheet, id: string, colId: string, type: FieldType | undefined, options: FieldOptions = {}, formula?: string) {
+  s.wb.transact('Field Type', () => {
+    const t = getTable(s, id)!, i = t.columns.findIndex((c) => c.id === colId), d = dataRange(t), c = d.c1 + i, was = t.columns[i];
+    if (i < 0) return;
+    const rel = type === 'lookup' || type === 'rollup' || type === 'count' ? relationFormula(t, type, options) : null;
+    const fx = formula ?? rel ?? (type === 'formula' ? was.formula : undefined);
+    const names = new Set((options.options ?? []).map((o) => o.name.toLowerCase()));
+    if ((type === 'singleSelect' || type === 'multiSelect') && !options.options?.length) {
+      const seen: string[] = [];
+      for (let r = d.r1; r <= d.r2; r++) for (const p of type === 'multiSelect' ? splitMulti(s.value(r, c)) : [displayText(s, r, c)]) if (p && !names.has(p.toLowerCase())) { names.add(p.toLowerCase()); seen.push(p); }
+      if (seen.length <= 200) options = { ...options, options: seen.map((n, k) => ({ id: uid(), name: n, color: PAL[k % PAL.length] })) };
+    }
+    updateColumn(s, id, colId, { type, options, formula: fx });
+    for (let r = d.r1; r <= d.r2; r++) {
+      if (fx) { try { setFormula(s, r, c, s.wb.compile(fx, d.r1, c)); } catch { setValue(s, r, c, null); } continue; }
+      const x = s.cell(r, c), v = x?.v ?? null;
+      if (x?.f && type !== 'formula') setValue(s, r, c, v);
+      const txt = displayText(s, r, c);
+      if (type === 'checkbox') setValue(s, r, c, v === true || (typeof v === 'number' && v !== 0) || /^(true|yes|y|x|1|checked|✓|✔)$/i.test(txt));
+      else if (/^(text|longText|singleSelect|multiSelect|user|url|email|phone|link)$/.test(type ?? '') && typeof v !== 'string' && v !== null) setValue(s, r, c, txt);
+      else if (/^(autoNumber|createdTime|modifiedTime|createdBy|modifiedBy)$/.test(type ?? '')) setValue(s, r, c, null);
+      else if (/^(number|currency|percent|progress|rating|date|datetime|duration)$/.test(type ?? '') && typeof v === 'string') { const n = Number(v.replace(/[^\d.eE+-]/g, '')); if (v.trim() && Number.isFinite(n) && /^[\s$€£¥\d.,%+-]+$/.test(v)) setValue(s, r, c, v.includes('%') ? n / 100 : n); }
+    }
+    stampRows(s, getTable(s, id)!, d.r1, d.r2);
+  });
+}
+const PAL = ['#cfe2ff', '#d1f0d9', '#ffe5b4', '#ffd6d6', '#e6d9fb', '#c9f0ef', '#ffd9ec', '#ece6d6', '#dfe3e8', '#fff3b0'];
+export function setViews(s: Sheet, id: string, views: TableView[]) { updateTable(s, id, { views }); }
+
+// ---- styling -----------------------------------------------------------------------------------------------------
+export interface TableColors { headerBg?: string; headerFg?: string; band1?: string; band2?: string; fg?: string; border?: string; inner?: string; totalBorder?: string; totalBg?: string; headerLine?: string }
+export const THEME = ['#ffffff', '#000000', '#e7e6e6', '#44546a', '#4472c4', '#ed7d31', '#a5a5a5', '#ffc000', '#5b9bd5', '#70ad47', '#0563c1', '#954f72'];
+export function tint(hex: string, t: number): string {
+  const n = parseInt(hex.slice(1), 16), f = (x: number) => Math.round(t >= 0 ? x + (255 - x) * t : x * (1 + t));
+  return '#' + [n >> 16, (n >> 8) & 255, n & 255].map((x) => f(x).toString(16).padStart(2, '0')).join('');
+}
+export function tableColors(style: string | undefined, theme: string[] = THEME): TableColors {
+  const m = /^TableStyle(Light|Medium|Dark)(\d+)$/.exec(style ?? '');
+  if (!m) return {};
+  const n = +m[2] - 1, k = n % 7, acc = k === 0 ? '#000000' : theme[3 + k], fam = Math.floor(n / 7);
+  const soft = k === 0 ? '#d9d9d9' : tint(acc, 0.8), mid = k === 0 ? '#a6a6a6' : tint(acc, 0.6);
+  if (m[1] === 'Light') {
+    if (fam === 0) return { headerFg: k ? tint(acc, -0.25) : '#000000', fg: k ? tint(acc, -0.25) : undefined, band1: soft, border: acc, headerLine: acc, totalBorder: acc };
+    if (fam === 1) return { headerBg: acc, headerFg: '#ffffff', border: acc, inner: undefined, band1: undefined, totalBorder: acc, headerLine: acc };
+    return { headerFg: k ? undefined : '#000000', border: k ? mid : '#000000', inner: k ? mid : '#000000', band1: soft, headerLine: acc, totalBorder: acc };
+  }
+  if (m[1] === 'Medium') {
+    if (fam === 0) return { headerBg: acc, headerFg: '#ffffff', band1: soft, border: mid, inner: mid, totalBorder: acc };
+    if (fam === 1) return { headerBg: acc, headerFg: '#ffffff', band1: mid, band2: soft, border: '#ffffff', inner: '#ffffff', totalBg: acc, totalBorder: '#ffffff' };
+    if (fam === 2) return { headerBg: acc, headerFg: '#ffffff', band1: '#d9d9d9', border: '#000000', headerLine: '#000000', totalBorder: '#000000' };
+    return { headerBg: soft, headerFg: '#000000', band1: mid, band2: soft, border: acc, inner: acc, totalBorder: acc };
+  }
+  const dk = k === 0 ? '#404040' : tint(acc, -0.25);
+  return { headerBg: '#000000', headerFg: '#ffffff', band1: k === 0 ? '#737373' : acc, band2: dk, fg: '#ffffff', totalBg: k === 0 ? '#262626' : tint(acc, -0.5), totalBorder: '#ffffff' };
+}

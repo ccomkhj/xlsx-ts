@@ -1,9 +1,12 @@
-import { inRange, MAX_COLS, MAX_ROWS, type Range } from './address.js';
+import { inRange, MAX_COLS, MAX_ROWS, parseRange, type Range } from './address.js';
+import { dateToSerial } from './dates.js';
+import { displayText } from './display.js';
+import { clipToUsed, setFormula, setStyle, setValue } from './edit.js';
 import { CalcState, DepIndex, type CalcNode } from './graph.js';
 import type { Cell, DimInfo, SheetMeta } from './model.js';
 import type { Scalar } from './formula/values.js';
 import type { Workbook } from './workbook.js';
-import type { Style } from './style.js';
+import type { Style, StylePatch } from './style.js';
 
 export const defaultMeta = (name: string): SheetMeta => ({
   name, merges: [], freeze: { r: 0, c: 0 }, cf: [], dv: [], tables: [], filter: null, drawings: [], sparklines: [], pivots: [],
@@ -147,6 +150,29 @@ export class Sheet {
     if (l) for (const m of l) if (inRange(m, r, c)) return m;
     return null;
   }
+
+  // ---- convenience API (A1 notation) ---------------------------------------------------------------------------
+  private at(a: string): Range { const g = parseRange(a); if (!g) throw new Error(`Invalid reference "${a}"`); return g; }
+  /** Value of a cell: number, string, boolean, null, or CellError. */
+  get(a1: string): Scalar { const g = this.at(a1); return this.value(g.r1, g.c1); }
+  /** Formatted text of a cell. */
+  text(a1: string): string { const g = this.at(a1); return displayText(this, g.r1, g.c1); }
+  /** Formula including `=`, or null. */
+  formula(a1: string): string | null { const g = this.at(a1); return this.wb.formulaText(this, g.r1, g.c1); }
+  /** Values of a range as rows of columns. */
+  getValues(a1: string): Scalar[][] { const g = clipToUsed(this, this.at(a1)); return Array.from({ length: g.r2 - g.r1 + 1 }, (_, i) => Array.from({ length: g.c2 - g.c1 + 1 }, (_, j) => this.value(g.r1 + i, g.c1 + j))); }
+  /** Set one cell (or fill a range). Strings starting with `=` are formulas; other values are stored as given. */
+  set(a1: string, v: Scalar | Date): this { const g = this.at(a1); this.wb.transact('Edit', () => { for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) this.put(r, c, v); }); return this; }
+  /** Write a block of values with its top-left at `a1`. */
+  setValues(a1: string, rows: (Scalar | Date | undefined)[][]): this { const g = this.at(a1); this.wb.transact('Edit', () => rows.forEach((row, i) => row.forEach((v, j) => { if (v !== undefined) this.put(g.r1 + i, g.c1 + j, v); }))); return this; }
+  private put(r: number, c: number, v: Scalar | Date) {
+    if (typeof v === 'string' && v.length > 1 && v[0] === '=') setFormula(this, r, c, v);
+    else if (v instanceof Date) setValue(this, r, c, dateToSerial(v), this.style(r, c).nf ?? (v.getHours() || v.getMinutes() ? 'm/d/yyyy h:mm' : 'm/d/yyyy'));
+    else setValue(this, r, c, v);
+  }
+  /** Apply formatting to a range; null clears a property. */
+  format(a1: string, patch: StylePatch): this { setStyle(this, [this.at(a1)], patch); return this; }
+
   tableAt(r: number, c: number) { for (const t of this.meta.tables) if (inRange(t.ref, r, c)) return t; return null; }
   /** Iterate stored cells inside a range. */
   each(g: Range, cb: (cell: Cell, r: number, c: number) => void) {

@@ -226,9 +226,10 @@ export class Workbook {
     if (sheet.blocked.size) for (const n of [...sheet.blocked]) if (n.blocked && inRange(n.blocked, r, c)) this.markNode(n);
   }
   /** Calculate everything dirty. `all` forces every formula. */
-  recalc(all = false) {
+  recalc(all = false, volatile = all) {
     if (all) for (const s of this.sheets) s.each({ r1: 0, c1: 0, r2: MAX_ROWS, c2: MAX_COLS }, (x) => { if (x.node) this.markNode(x.node); });
-    for (const n of this.volatiles) this.markNode(n);
+    if (volatile || this.volatileDue) for (const n of this.volatiles) this.markNode(n);
+    this.volatileDue = false;
     if (!this.queue.length) return;
     this.epoch++; this.cache.clear(); this.evals = 0; this.cycle = null;
     this.drain();
@@ -248,6 +249,7 @@ export class Workbook {
     this.emit('calc', { cells: this.evals });
   }
   private draining = false;
+  private volatileDue = false;
   private drain() {
     this.draining = true;
     try { this.drainQueue(); } finally { this.draining = false; }
@@ -379,7 +381,7 @@ export class Workbook {
   }
   /** Re-index every formula, e.g. after rows moved or names changed. */
   private rebuild(dirtyAll: boolean) {
-    this.volatiles.clear(); this.queue = [];
+    this.volatiles.clear(); this.queue = []; this.volatileDue = true;
     for (const s of this.sheets) { s.deps.clear(); s.dirty = 0; s.blocked.clear(); }
     const nodes: CalcNode[] = [];
     for (const s of this.sheets) for (let r = 0; r < s.rows.length; r++) {
@@ -419,6 +421,14 @@ export class Workbook {
     this.finish(ops, label, 'user');
     this.undoStack[this.undoStack.length - 1].after = this.captureState?.();
     return out;
+  }
+  /** Run a follow-up change (e.g. row auto-fit) that undoes together with the previous one. */
+  amend(fn: () => void) {
+    if (this.txn) { fn(); return; }
+    const last = this.undoStack[this.undoStack.length - 1];
+    this.transact('Adjust', fn);
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (last && top !== last) { this.undoStack.pop(); last.ops.push(...top.ops); last.after = top.after; }
   }
   private finish(ops: Op[], label: string, source: ChangeSource) {
     if (this.meta.calc.mode === 'auto') this.recalc();
@@ -515,6 +525,16 @@ export class Workbook {
   private store(s: Sheet, r: number, c: number, now: Cell | undefined) {
     const row = s.rows[r], old = row?.[c];
     if (this.loading) { if (now) { (s.rows[r] ??= [])[c] = now; if (c >= s.colCount) s.colCount = c + 1; } else if (row) delete row[c]; return; }
+    if (old && now && old !== now && old.f === now.f && (old.f || (old.p ? now.v === null : old.v === now.v))) {
+      // formatting/annotation change only: keep the calculation state
+      const n = old.node;
+      now.v = old.v; now.p = old.p; now.node = n;
+      if (n) { n.cell = now; old.node = undefined; }
+      if (old.p) { old.p = undefined; old.v = null; }
+      row![c] = now;
+      return;
+    }
+    this.volatileDue = true;
     let owner: CalcNode | undefined;
     if (old?.node) this.unregister(old.node);
     if (old?.p) { owner = old.p; old.p = undefined; old.v = null; }
@@ -529,9 +549,11 @@ export class Workbook {
   }
   /** SUBTOTAL/AGGREGATE ignore hidden rows, so visibility changes dirty formulas over them. */
   private markSubtotals(s: Sheet, ch: DimChange[]) {
+    this.volatileDue = true;
     for (const [r] of ch) { const row = s.rows[r]; if (row) for (let c = 0; c < row.length; c++) if (row[c]) this.markDependents(s, r, c); }
   }
   private relinkSymbolic() {
+    this.volatileDue = true;
     if (this.txn?.structural || this.loading) return;
     for (const s of this.sheets) s.each({ r1: 0, c1: 0, r2: MAX_ROWS, c2: MAX_COLS }, (x) => { if (x.node && x.f!.symbolic) { this.unlink(x.node); this.link(x.node); this.markNode(x.node); } });
   }
@@ -629,8 +651,8 @@ export class Workbook {
     } catch { return text; }
   }
   /** Send all range-like metadata through a mapping after cells moved on sheet `s`. */
-  rewriteMeta(s: Sheet, map: (sheet: number, g: Range) => (Range & { sheet?: number }) | null) {
-    const own = (g: Range): Range | null => { const m = map(s.id, g); return m && { r1: m.r1, c1: m.c1, r2: m.r2, c2: m.c2 }; };
+  rewriteMeta(s: Sheet, map: (sheet: number, g: Range) => (Range & { sheet?: number }) | null, textOnly = false) {
+    const own = (g: Range): Range | null => { if (textOnly) return g; const m = map(s.id, g); return m && { r1: m.r1, c1: m.c1, r2: m.r2, c2: m.c2 }; };
     const list = <T extends { ranges: Range[] }>(l: T[], fx: (t: T, from: Range, to: Range) => T): T[] => {
       let ch = false;
       const out: T[] = [];

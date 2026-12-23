@@ -1,0 +1,574 @@
+import { cellRange, colName, contains, inRange, intersects, MAX_COLS, MAX_ROWS, normRange, parseRange, quoteSheet, rangeName, sameRange, type Range } from '../core/address.js';
+import { clipFromHtml, clipToHtml, clipToText, copy as copyClip, parseTsv, paste as pasteClip, pasteText, type Clip, type PasteOptions } from '../core/clipboard.js';
+import { CfEngine } from '../core/cf.js';
+import { cellFormat, displayText, editText, fieldAt } from '../core/display.js';
+import * as E from '../core/edit.js';
+import { isError } from '../core/errors.js';
+import { isReadOnlyField } from '../core/fields.js';
+import { autoFill, type FillMode } from '../core/fill.js';
+import { FormulaSyntaxError } from '../core/formula/parser.js';
+import type { Attachment, Cell, Drawing, Table, Validation } from '../core/model.js';
+import { parseInput } from '../core/parseInput.js';
+import type { Sheet } from '../core/sheet.js';
+import type { StylePatch } from '../core/style.js';
+import { dataRange } from '../core/tables.js';
+import { checkValidation } from '../core/validation.js';
+import { uid, type Workbook } from '../core/workbook.js';
+import type { GridView } from './grid/view.js';
+
+export interface Pos { r: number; c: number }
+export interface Selection { ranges: Range[]; active: Pos; /** Fixed corner of the last range. */ anchor: Pos }
+export interface EditState {
+  sheet: Sheet; r: number; c: number; text: string; caret: number; selEnd: number;
+  /** `enter`: arrows commit; `edit`: arrows move the caret (F2). */
+  mode: 'enter' | 'edit'; where: 'cell' | 'bar'; original: string;
+  /** Text range of the reference being pointed at with mouse or arrows. */
+  point?: { from: number; to: number; sheet: Sheet; anchor: Pos; focus: Pos };
+}
+export type DialogState = { type: string; [k: string]: any };
+export type PanelState = { type: string; [k: string]: any } | null;
+export interface MenuState { x: number; y: number; type: string; [k: string]: any }
+export interface Toast { id: string; text: string; kind: 'info' | 'error' | 'success'; action?: { label: string; run: () => void } }
+export interface RemoteCursor { id: string; name: string; color: string; sheet: string; ranges: Range[] }
+
+export interface ControllerOptions {
+  readOnly?: boolean;
+  /** Store an uploaded file and return where it can be fetched. Defaults to an in-memory data URL. */
+  uploadFile?: (file: File) => Promise<{ url: string; thumbnail?: string } | string>;
+  maxFileSize?: number;
+  onButton?: (e: { sheet: Sheet; table: Table; row: number; column: string }) => void;
+  onError?: (message: string) => void;
+}
+const REF_BEFORE = /(^=|[-+*/^&=<>,;(:{@\s!])$/;
+
+/** All interactive state of one spreadsheet instance: selection, editing, clipboard, dialogs. UI components subscribe to it. */
+export class Controller {
+  sheet: Sheet;
+  sel: Selection = { ranges: [cellRange(0, 0)], active: { r: 0, c: 0 }, anchor: { r: 0, c: 0 } };
+  edit: EditState | null = null;
+  clip: Clip | null = null;
+  dialog: DialogState | null = null;
+  panel: PanelState = null;
+  menu: MenuState | null = null;
+  toasts: Toast[] = [];
+  drawing: string | null = null;
+  painter: { clip: Clip; sticky: boolean } | null = null;
+  lastPaste: { range: Range; sheet: Sheet; clip: Clip | null } | null = null;
+  lastFill: { src: Range; dst: Range; sheet: Sheet } | null = null;
+  /** Arrow tracing overlay. */
+  traces: { from: { sheet: Sheet; g: Range }; to: { sheet: Sheet; g: Range } }[] = [];
+  extend: 'off' | 'extend' | 'add' = 'off';
+  endMode = false;
+  cursors: RemoteCursor[] = [];
+  /** Table views chosen per sheet: null shows the spreadsheet grid. */
+  viewOf = new Map<number, { table: string; view: string } | null>();
+  record: { sheet: Sheet; table: string; row: number } | null = null;
+  viewer: { files: Attachment[]; index: number } | null = null;
+  recalcMs = 0;
+  view: GridView | null = null;
+  input: HTMLTextAreaElement | null = null;
+  bar: HTMLTextAreaElement | null = null;
+  root: HTMLElement | null = null;
+  lastCommand: (() => void) | null = null;
+  tick = 0;
+
+  private cfs = new WeakMap<Sheet, CfEngine>();
+  private scrolls = new Map<number, { x: number; y: number; sel: Selection }>();
+  private listeners = new Set<() => void>();
+  private off: () => void;
+  private tabStart: number | null = null;
+
+  constructor(readonly wb: Workbook, public options: ControllerOptions = {}) {
+    this.sheet = wb.sheets.find((s) => !s.meta.hidden) ?? wb.sheets[0];
+    wb.captureState = () => ({ sheet: this.sheet.id, sel: this.sel });
+    wb.restoreState = (s) => {
+      const st = s as { sheet: number; sel: Selection } | undefined, sh = st && wb.sheetById(st.sheet);
+      if (st && sh) { if (sh !== this.sheet) this.activate(sh); this.sel = st.sel; this.reveal(this.sel.active); }
+    };
+    this.off = wb.on('change', () => {
+      if (!wb.sheets.includes(this.sheet) || (this.sheet.meta.hidden && wb.sheets.some((s) => !s.meta.hidden))) { this.sheet = wb.sheets.find((s) => !s.meta.hidden) ?? wb.sheets[0]; this.edit = null; }
+      if (this.drawing && !this.sheet.meta.drawings.some((d) => d.id === this.drawing)) this.drawing = null;
+      this.notify();
+    });
+  }
+  dispose() { this.off(); this.wb.captureState = undefined; this.wb.restoreState = undefined; this.listeners.clear(); }
+  subscribe = (f: () => void) => { this.listeners.add(f); return () => { this.listeners.delete(f); }; };
+  /** Re-render UI and repaint the grid. */
+  notify() { this.tick++; this.view?.invalidate(); for (const f of [...this.listeners]) f(); }
+  cf(s: Sheet = this.sheet) { let e = this.cfs.get(s); if (!e) this.cfs.set(s, (e = new CfEngine(s))); return e; }
+  get readOnly() { return !!this.options.readOnly; }
+
+  // ---- feedback ----------------------------------------------------------------------------------------------
+  toast(text: string, kind: Toast['kind'] = 'info', action?: Toast['action']) {
+    const t: Toast = { id: uid(), text, kind, action };
+    this.toasts = [...this.toasts.slice(-2), t]; this.notify();
+    setTimeout(() => { this.toasts = this.toasts.filter((x) => x !== t); this.notify(); }, kind === 'error' ? 6000 : 4000);
+  }
+  /** Run a mutation, turning engine errors into messages. */
+  run(fn: () => void, repeatable = false): boolean {
+    try { const a = performance.now(); fn(); this.recalcMs = performance.now() - a; if (repeatable) this.lastCommand = fn; this.notify(); return true; }
+    catch (e) {
+      if (e instanceof E.EditError || e instanceof FormulaSyntaxError || (e instanceof Error && !(e instanceof TypeError) && !(e instanceof ReferenceError))) { this.options.onError?.(e.message); this.toast(e.message, 'error'); return false; }
+      throw e;
+    }
+  }
+  /** Check read-only mode and sheet protection before changing ranges. */
+  guard(ranges: Range[] = this.sel.ranges, sheet = this.sheet): boolean {
+    if (this.readOnly) { this.toast('This spreadsheet is read-only.'); return false; }
+    if (E.isLocked(sheet, ranges)) { this.toast('This sheet is protected. Unprotect it on the Review tab to make changes.', 'error'); return false; }
+    return true;
+  }
+  allowed(what: string): boolean {
+    if (this.readOnly) { this.toast('This spreadsheet is read-only.'); return false; }
+    const p = this.sheet.meta.protection;
+    if (p && !(p.allow as any)?.[what]) { this.toast('This sheet is protected. Unprotect it on the Review tab to make changes.', 'error'); return false; }
+    return true;
+  }
+  openDialog(type: string, props: Record<string, unknown> = {}) { this.dialog = { ...props, type }; this.menu = null; this.notify(); }
+  closeDialog() { this.dialog = null; this.notify(); this.focus(); }
+  openPanel(type: string, props: Record<string, unknown> = {}) { this.panel = { ...props, type }; this.menu = null; this.notify(); }
+  togglePanel(type: string, props: Record<string, unknown> = {}) { if (this.panel?.type === type) { this.panel = null; this.notify(); this.focus(); } else this.openPanel(type, props); }
+  openMenu(m: MenuState) { this.menu = m; this.notify(); }
+  closeMenu() { if (this.menu) { this.menu = null; this.notify(); } }
+  focus() { const t = this.edit?.where === 'bar' ? this.bar : this.input; t?.focus({ preventScroll: true }); }
+
+  // ---- sheets ------------------------------------------------------------------------------------------------
+  activate(s: Sheet) {
+    if (s === this.sheet) return;
+    if (this.edit && this.edit.text[0] === '=' && this.canPoint()) { this.saveScroll(); this.sheet = s; this.loadScroll(); this.notify(); return; }
+    if (this.edit && !this.commit()) return;
+    this.saveScroll(); this.sheet = s; this.loadScroll(); this.drawing = null; this.traces = []; this.notify();
+  }
+  private saveScroll() { if (this.view) this.scrolls.set(this.sheet.id, { x: this.view.scrollX, y: this.view.scrollY, sel: this.sel }); }
+  private loadScroll() {
+    const m = this.scrolls.get(this.sheet.id);
+    this.sel = m?.sel ?? { ranges: [cellRange(0, 0)], active: { r: 0, c: 0 }, anchor: { r: 0, c: 0 } };
+    this.view?.scrollTo(m?.x ?? 0, m?.y ?? 0);
+  }
+  nextSheet(d: 1 | -1) { const v = this.wb.sheets.filter((s) => !s.meta.hidden), i = v.indexOf(this.sheet) + d; if (v[i]) this.activate(v[i]); }
+
+  // ---- selection ---------------------------------------------------------------------------------------------
+  get range(): Range { return this.sel.ranges[this.sel.ranges.length - 1]; }
+  /** Selection clipped to populated cells for whole rows/columns. */
+  get data(): Range { return E.clipToUsed(this.sheet, this.range); }
+  get single(): boolean { const g = this.range, m = this.sheet.mergeAt(this.sel.active.r, this.sel.active.c); return this.sel.ranges.length === 1 && ((g.r1 === g.r2 && g.c1 === g.c2) || (!!m && sameRange(m, g))); }
+  isSelected(r: number, c: number) { return this.sel.ranges.some((g) => inRange(g, r, c)); }
+  private setSel(sel: Selection, scroll: Pos | null | 'keep' = 'keep') {
+    this.sel = sel; this.drawing = null; this.lastPaste = null; this.lastFill = null;
+    if (scroll && scroll !== 'keep') this.reveal(scroll);
+    if (this.painter && !this.view?.dragging) this.applyPainter();
+    this.notify();
+  }
+  reveal(p: Pos) { this.view?.scrollIntoView(p.r, p.c); }
+  selectCell(r: number, c: number, scroll = true) {
+    r = Math.max(0, Math.min(MAX_ROWS - 1, r)); c = Math.max(0, Math.min(MAX_COLS - 1, c));
+    const m = this.sheet.mergeAt(r, c);
+    const g = m ?? cellRange(r, c), a = m ? { r: m.r1, c: m.c1 } : { r, c };
+    this.tabStart = null;
+    this.setSel({ ranges: [g], active: a, anchor: a }, scroll ? a : null);
+  }
+  selectRange(g: Range, active?: Pos, add = false, scroll = false) {
+    const x = E.isFullCols(g) || E.isFullRows(g) ? g : E.expandToMerges(this.sheet, g), a = active ?? { r: x.r1, c: x.c1 };
+    this.tabStart = null;
+    this.setSel({ ranges: add ? [...this.sel.ranges, x] : [x], active: a, anchor: a }, scroll ? a : null);
+  }
+  selectRanges(ranges: Range[]) { if (ranges.length) this.setSel({ ranges, active: { r: ranges[0].r1, c: ranges[0].c1 }, anchor: { r: ranges[0].r1, c: ranges[0].c1 } }, { r: ranges[0].r1, c: ranges[0].c1 }); }
+  /** Extend the last range from its anchor to a cell (Shift+click, Shift+arrows, drag). */
+  extendTo(r: number, c: number, scroll = true) {
+    const { anchor, ranges, active } = this.sel, last = this.range;
+    let g: Range;
+    if (E.isFullCols(last) && r < 0) g = normRange(0, anchor.c, MAX_ROWS - 1, c);
+    else if (E.isFullRows(last) && c < 0) g = normRange(anchor.r, 0, r, MAX_COLS - 1);
+    else g = E.expandToMerges(this.sheet, normRange(anchor.r, anchor.c, Math.max(0, r), Math.max(0, c)));
+    this.setSel({ ranges: [...ranges.slice(0, -1), g], active, anchor }, scroll ? { r: Math.max(0, r), c: Math.max(0, c) } : null);
+  }
+  /** The corner of the last range opposite its anchor. */
+  get focusCell(): Pos {
+    const g = this.range, a = this.sel.anchor, m = this.sheet.mergeAt(a.r, a.c);
+    return { r: g.r1 < (m?.r1 ?? a.r) ? g.r1 : g.r2, c: g.c1 < (m?.c1 ?? a.c) ? g.c1 : g.c2 };
+  }
+  selectAll() {
+    const { r, c } = this.sel.active, reg = this.sheet.currentRegion(r, c), t = this.sheet.tableAt(r, c), g = t ? dataRange(t) : reg;
+    const all: Range = { r1: 0, c1: 0, r2: MAX_ROWS - 1, c2: MAX_COLS - 1 };
+    const has = this.sheet.value(r, c) !== null || g.r1 !== g.r2 || g.c1 !== g.c2;
+    const next = has && !contains(this.range, g) ? g : t && sameRange(this.range, g) ? t.ref : all;
+    const active = this.sel.active;
+    this.setSel({ ranges: [next], active: inRange(next, active.r, active.c) ? active : { r: next.r1, c: next.c1 }, anchor: { r: next.r1, c: next.c1 } });
+  }
+  private step(p: Pos, dr: number, dc: number): Pos {
+    const s = this.sheet, m = s.mergeAt(p.r, p.c);
+    let { r, c } = p;
+    if (dr) r = s.rowGeom.step(m ? (dr > 0 ? m.r2 : m.r1) : r, dr > 0 ? 1 : -1, Math.abs(dr));
+    if (dc) c = s.colGeom.step(m ? (dc > 0 ? m.c2 : m.c1) : c, dc > 0 ? 1 : -1, Math.abs(dc));
+    return { r, c };
+  }
+  move(dr: number, dc: number, extend = false) {
+    if (extend || this.extend === 'extend') {
+      const f = this.focusCell, g = this.range;
+      if (E.isFullCols(g) && dc) { const c = this.sheet.colGeom.step(f.c, dc > 0 ? 1 : -1, Math.abs(dc)); this.extendTo(-1, c); return; }
+      if (E.isFullRows(g) && dr) { const r = this.sheet.rowGeom.step(f.r, dr > 0 ? 1 : -1, Math.abs(dr)); this.extendTo(r, -1); return; }
+      const n = this.step(f, dr, dc);
+      // shrinking past the anchor's merge keeps working because expandToMerges re-normalises
+      this.extendTo(n.r, n.c); return;
+    }
+    const n = this.step(this.sel.active, dr, dc);
+    this.selectCell(n.r, n.c);
+  }
+  /** Ctrl+arrow target: edge of the data region, skipping hidden rows/columns. */
+  edge(p: Pos, dr: number, dc: number): Pos {
+    const s = this.sheet, full = (r: number, c: number) => { const v = s.value(r, c); return v !== null || !!s.cell(r, c)?.f; };
+    const geom = dr ? s.rowGeom : s.colGeom, d = (dr || dc) > 0 ? 1 : -1, last = dr ? MAX_ROWS - 1 : MAX_COLS - 1;
+    let i = dr ? p.r : p.c;
+    const at = (k: number) => (dr ? full(k, p.c) : full(p.r, k)), used = dr ? s.rowCount - 1 : s.colCount - 1;
+    const next = (k: number) => geom.step(k, d);
+    const endOf = () => (d > 0 ? geom.step(last + 1, -1) : geom.step(-1, 1));
+    let n = next(i);
+    if (n === i) return p;
+    if (at(i) && at(n)) { while (n !== i && at(n)) { i = n; n = next(i); } }
+    else {
+      if (d > 0 && n > used) i = endOf();
+      else { i = n; while (!at(i)) { n = next(i); if (n === i) break; if (d > 0 && n > used) { i = endOf(); break; } i = n; } }
+    }
+    return dr ? { r: i, c: p.c } : { r: p.r, c: i };
+  }
+  moveEdge(dr: number, dc: number, extend = false) {
+    if (extend || this.extend === 'extend') { const f = this.focusCell, from = dr ? { r: f.r, c: this.sel.active.c } : { r: this.sel.active.r, c: f.c }, n = this.edge(from, dr, dc); this.extendTo(dr ? n.r : f.r, dc ? n.c : f.c); }
+    else { const n = this.edge(this.sel.active, dr, dc); this.selectCell(n.r, n.c); }
+  }
+  /** Enter/Tab: walk inside a multi-cell selection, otherwise move and remember the Tab start column. */
+  advance(dr: number, dc: number) {
+    const g = this.range, multi = !this.single;
+    if (multi) {
+      const areas = this.sel.ranges.map((x) => E.clipToUsed(this.sheet, x)), s = this.sheet;
+      let ai = areas.findIndex((x) => inRange(x, this.sel.active.r, this.sel.active.c));
+      let { r, c } = this.sel.active;
+      const total = areas.reduce((n, x) => n + (x.r2 - x.r1 + 1) * (x.c2 - x.c1 + 1), 0);
+      for (let guard = 0; guard < Math.min(total, 100000) + 1; guard++) {
+        const a = areas[ai < 0 ? (ai = 0) : ai];
+        if (dr) { r += dr; if (r > a.r2) { r = a.r1; c++; if (c > a.c2) { ai = (ai + 1) % areas.length; r = areas[ai].r1; c = areas[ai].c1; } } else if (r < a.r1) { r = a.r2; c--; if (c < a.c1) { ai = (ai + areas.length - 1) % areas.length; r = areas[ai].r2; c = areas[ai].c2; } } }
+        else { c += dc; if (c > a.c2) { c = a.c1; r++; if (r > a.r2) { ai = (ai + 1) % areas.length; r = areas[ai].r1; c = areas[ai].c1; } } else if (c < a.c1) { c = a.c2; r--; if (r < a.r1) { ai = (ai + areas.length - 1) % areas.length; r = areas[ai].r2; c = areas[ai].c2; } } }
+        const m = s.mergeAt(r, c);
+        if (!s.isRowHidden(r) && !s.colInfo.get(c)?.hidden && (!m || (m.r1 === r && m.c1 === c))) break;
+      }
+      this.sel = { ...this.sel, active: { r, c } }; this.reveal({ r, c }); this.notify(); void g; return;
+    }
+    const start = this.tabStart ?? this.sel.active.c;
+    if (dc) {
+      const p = this.sheet.meta.protection ? this.nextUnlocked(dc) : null;
+      // Tab from the last cell of a table adds a record
+      const t = this.sheet.tableAt(this.sel.active.r, this.sel.active.c), a = this.sel.active;
+      if (dc > 0 && t && !this.readOnly && !this.sheet.meta.protection && a.c === t.ref.c2) {
+        const d = dataRange(t);
+        if (a.r >= t.ref.r1 && a.r < d.r2) { this.selectCell(a.r + 1, t.ref.c1); return; }
+        if (a.r === d.r2) { this.exec('addRecord', { table: t.id }); return; }
+      }
+      const n = p ?? this.step(this.sel.active, 0, dc);
+      this.selectCell(n.r, n.c); this.tabStart = start; return;
+    }
+    const n = this.step({ r: this.sel.active.r, c: this.sel.active.c }, dr, 0);
+    this.selectCell(n.r, this.tabStart !== null && dr > 0 ? start : n.c);
+  }
+  private nextUnlocked(d: number): Pos | null {
+    const s = this.sheet, u = s.usedRange(true); if (!u) return null;
+    let { r, c } = this.sel.active; const w = u.c2 - u.c1 + 1, n = w * (u.r2 - u.r1 + 1);
+    for (let i = 0; i < n; i++) { c += d; if (c > u.c2) { c = u.c1; r = r >= u.r2 ? u.r1 : r + 1; } else if (c < u.c1) { c = u.c2; r = r <= u.r1 ? u.r2 : r - 1; } if (s.style(r, c).locked === false) return { r, c }; }
+    return null;
+  }
+  goTo(text: string): boolean {
+    const t = text.trim();
+    let sh = this.sheet, a = t;
+    const m = /^(?:'((?:[^']|'')+)'|([^!']+))!(.+)$/.exec(t);
+    if (m) { const s = this.wb.sheet((m[1] ?? m[2]).replace(/''/g, "'")); if (!s) return false; sh = s; a = m[3]; }
+    const parts = a.split(',').map((x) => parseRange(x)), all = parts.every(Boolean);
+    if (all) { if (sh !== this.sheet) this.activate(sh); this.selectRanges(parts as Range[]); return true; }
+    const v = this.wb.evaluate(t, this.sheet, this.sel.active.r, this.sel.active.c);
+    if (v && typeof v === 'object' && 'sheet' in v && 'r1' in v) { if (v.sheet !== this.sheet) this.activate(v.sheet); this.selectRanges([{ r1: v.r1, c1: v.c1, r2: v.r2, c2: v.c2 }]); return true; }
+    return false;
+  }
+
+  // ---- editing -----------------------------------------------------------------------------------------------
+  canEdit(r = this.sel.active.r, c = this.sel.active.c): boolean {
+    if (!this.guard([cellRange(r, c)])) return false;
+    const f = fieldAt(this.sheet, r, c);
+    if (f && isReadOnlyField(f.type)) { this.toast(`"${f.name}" is a computed column.`); return false; }
+    return true;
+  }
+  startEdit(opts: { text?: string; mode?: 'enter' | 'edit'; where?: 'cell' | 'bar'; caret?: number } = {}): boolean {
+    if (this.edit) return true;
+    const { r, c } = this.sel.active, s = this.sheet;
+    if (!this.canEdit(r, c)) return false;
+    const spill = s.cell(r, c)?.p;
+    if (spill && opts.text === undefined) return false;
+    const cur = editText(s, r, c).replace(/^\{(=.*)\}$/s, '$1'), text = opts.text ?? cur;
+    const caret = opts.caret ?? text.length;
+    this.edit = { sheet: s, r, c, text, caret, selEnd: caret, mode: opts.mode ?? 'edit', where: opts.where ?? 'cell', original: cur };
+    this.menu = null; this.reveal({ r, c }); this.notify();
+    if (opts.where !== 'bar') this.input?.focus({ preventScroll: true });
+    return true;
+  }
+  updateEdit(text: string, caret: number, selEnd = caret) {
+    if (!this.edit) return;
+    this.edit = { ...this.edit, text, caret, selEnd, point: undefined }; this.notify();
+  }
+  cancelEdit() { if (!this.edit) return; const s = this.edit.sheet; this.edit = null; if (s !== this.sheet) this.activateQuiet(s); this.notify(); this.focus(); }
+  private activateQuiet(s: Sheet) { this.saveScroll(); this.sheet = s; this.loadScroll(); }
+  /** Commit the edit. Returns false (and stays editing) when the entry is rejected. */
+  commit(how: 'normal' | 'fill' | 'array' = 'normal', force = false): boolean {
+    const e = this.edit;
+    if (!e) return true;
+    const { sheet: s, r, c } = e;
+    if (e.text === e.original && how === 'normal') { this.edit = null; if (s !== this.sheet) this.activateQuiet(s); this.notify(); return true; }
+    if (!force && e.text !== '') {
+      const v = this.validateEntry(s, r, c, e.text);
+      if (v) { this.openDialog('validationError', { rule: v }); return false; }
+    }
+    const ranges = this.sel.ranges;
+    const ok = (() => {
+      try {
+        if (how === 'array') E.fillInput(s, [ranges[ranges.length - 1]], { r, c }, e.text, { cse: true });
+        else if (how === 'fill') E.fillInput(s, ranges, { r, c }, e.text); else E.setInput(s, r, c, e.text);
+        return true;
+      } catch (err) {
+        if (err instanceof FormulaSyntaxError) { this.openDialog('formulaError', { message: err.message, pos: err.pos + 1 }); return false; }
+        if (err instanceof E.EditError) { this.toast(err.message, 'error'); return true; }
+        throw err;
+      }
+    })();
+    if (!ok) return false;
+    this.edit = null;
+    if (s !== this.sheet) this.activateQuiet(s);
+    this.view?.autoRowHeight(s, r, r);
+    const v = s.value(r, c);
+    if (isError(v) && v.code === '#CIRC!' && s.cell(r, c)?.f) this.toast('There is a circular reference: a formula refers to its own cell directly or indirectly.', 'error');
+    this.notify(); this.focus();
+    return true;
+  }
+  private validateEntry(s: Sheet, r: number, c: number, text: string): Validation | null {
+    if (!s.meta.dv.length) return null;
+    const isF = text.length > 1 && text[0] === '=';
+    let v: any;
+    if (isF) { const x = s.wb.evaluate(text, s, r, c); v = x && typeof x === 'object' && 'at' in x ? (x as any).at(0, 0) : Array.isArray(x) ? x[0][0] : x; } else v = parseInput(text, s.wb.locale).v;
+    const rule = checkValidation(s, r, c, v);
+    return rule && rule.showError !== false ? rule : null;
+  }
+  /** True when clicking a cell should insert its reference into the formula being edited. */
+  canPoint(): boolean {
+    const e = this.edit;
+    if (!e || e.text[0] !== '=') return false;
+    if (e.point) return true;
+    return e.caret === e.selEnd && REF_BEFORE.test(e.text.slice(0, e.caret)) && !inString(e.text.slice(0, e.caret));
+  }
+  /** Insert or update the pointed-at reference. */
+  pointAt(anchor: Pos, focus: Pos, append = false) {
+    const e = this.edit; if (!e) return;
+    const s = this.sheet;
+    const g = E.expandToMerges(s, normRange(Math.max(0, anchor.r), Math.max(0, anchor.c), focus.r < 0 ? 0 : focus.r, focus.c < 0 ? 0 : focus.c));
+    const full: Range = anchor.r < 0 || focus.r < 0 ? { ...g, r1: 0, r2: MAX_ROWS - 1 } : anchor.c < 0 || focus.c < 0 ? { ...g, c1: 0, c2: MAX_COLS - 1 } : g;
+    let from = e.point?.from ?? e.caret, to = e.point?.to ?? e.caret, text = e.text;
+    if (append && e.point) { text = text.slice(0, to) + ',' + text.slice(to); from = to = to + 1; }
+    const ref = (s === e.sheet ? '' : quoteSheet(s.name) + '!') + this.refName(s, full, e);
+    text = text.slice(0, from) + ref + text.slice(to);
+    const caret = from + ref.length;
+    this.edit = { ...e, text, caret, selEnd: caret, point: { from, to: caret, sheet: s, anchor, focus } };
+    this.notify();
+  }
+  /** Prefer structured references when pointing at whole table columns. */
+  private refName(s: Sheet, g: Range, e: EditState): string {
+    const m = s.mergeAt(g.r1, g.c1);
+    if (m && sameRange(m, g)) return rangeName(cellRange(g.r1, g.c1));
+    for (const t of s.meta.tables) {
+      const d = dataRange(t);
+      if (g.r1 === d.r1 && g.r2 === d.r2 && g.c1 >= d.c1 && g.c2 <= d.c2 && d.r2 > d.r1) {
+        const nm = (c: number) => t.columns[c - d.c1].name.replace(/[[\]#'@]/g, "'$&");
+        if (g.c1 === d.c1 && g.c2 === d.c2) return t.name;
+        return g.c1 === g.c2 ? `${t.name}[${nm(g.c1)}]` : `${t.name}[[${nm(g.c1)}]:[${nm(g.c2)}]]`;
+      }
+      if (s === e.sheet && g.r1 === e.r && g.r1 === g.r2 && g.c1 === g.c2 && inRange(d, g.r1, g.c1) && inRange(t.ref, e.r, e.c)) { const nm = t.columns[g.c1 - d.c1].name; return /^\w+$/.test(nm) ? `[@${nm}]` : `[@[${nm.replace(/[[\]#'@]/g, "'$&")}]]`; }
+    }
+    return rangeName(g);
+  }
+  pointMove(dr: number, dc: number, extend: boolean, edge = false) {
+    const e = this.edit; if (!e) return;
+    const from = e.point ? (extend ? e.point.focus : e.point.anchor) : { r: e.r, c: e.c };
+    const n = edge ? this.edge(from, dr, dc) : this.step(from, dr, dc);
+    this.pointAt(extend && e.point ? e.point.anchor : n, n); this.reveal(n);
+  }
+  /** F4: cycle the reference at the caret through $A$1, A$1, $A1, A1. */
+  cycleRef() {
+    const e = this.edit; if (!e || e.text[0] !== '=') return;
+    const re = /(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})|(\$?)([A-Za-z]{1,3})(?=:\$?[A-Za-z]{1,3}\b)|(?<=:)(\$?)([A-Za-z]{1,3})\b/g;
+    const hits: { from: number; to: number; m: RegExpExecArray }[] = [];
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(e.text))) { const p = e.text[m.index - 1]; if (p && /[\w.]/.test(p)) continue; hits.push({ from: m.index, to: m.index + m[0].length, m }); }
+    const lo = Math.min(e.caret, e.selEnd), hi = Math.max(e.caret, e.selEnd);
+    let sel = hits.filter((h) => h.to >= lo && h.from <= hi);
+    if (sel.length === 1) { // include the other end of an adjoining range
+      const h = sel[0], j = hits.find((x) => (x.from === h.to + 1 && e.text[h.to] === ':') || (h.from === x.to + 1 && e.text[x.to] === ':'));
+      if (j) sel = hits.filter((x) => x === h || x === j);
+    }
+    if (!sel.length) return;
+    const next = (h: (typeof hits)[number]) => {
+      if (h.m[2]) { const st = (h.m[1] ? 2 : 0) + (h.m[3] ? 1 : 0), to = ({ 0: ['$', '$'], 3: ['', '$'], 1: ['$', ''], 2: ['', ''] } as Record<number, string[]>)[st]; return to[0] + h.m[2].toUpperCase() + to[1] + h.m[4]; }
+      const d = h.m[5] ?? h.m[7], n = (h.m[6] ?? h.m[8]).toUpperCase(); return (d ? '' : '$') + n;
+    };
+    let text = e.text, shift = 0;
+    for (const h of sel) { const t = next(h); text = text.slice(0, h.from + shift) + t + text.slice(h.to + shift); shift += t.length - (h.to - h.from); }
+    const caret = sel[sel.length - 1].to + shift;
+    this.edit = { ...e, text, caret, selEnd: caret, point: undefined }; this.notify();
+  }
+  insertFunction(name: string) {
+    if (!this.edit && !this.startEdit({ text: `=${name}(`, mode: 'edit' })) return;
+    const e = this.edit!;
+    if (e.text !== `=${name}(`) { const pre = e.text[0] === '=' ? e.text : '=' + e.text, at = e.text[0] === '=' ? e.caret : e.caret + 1; const text = pre.slice(0, at) + name + '(' + pre.slice(at); this.edit = { ...e, text, caret: at + name.length + 1, selEnd: at + name.length + 1 }; }
+    this.notify(); this.focus();
+  }
+
+  // ---- clipboard ---------------------------------------------------------------------------------------------
+  copy(cut = false): Clip | null {
+    if (cut && !this.guard()) return null;
+    let c: Clip | null = null;
+    this.run(() => { c = copyClip(this.sheet, this.sel.ranges, cut); });
+    if (c) { this.clip = c; this.notify(); }
+    return c;
+  }
+  writeClipboard(c: Clip, dt?: DataTransfer | null) {
+    const text = clipToText(c), html = clipToHtml(c);
+    if (dt) { dt.setData('text/plain', text); dt.setData('text/html', html); return; }
+    try {
+      void navigator.clipboard?.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) })]).catch(() => navigator.clipboard.writeText(text).catch(() => {}));
+    } catch { void navigator.clipboard?.writeText(text).catch(() => {}); }
+  }
+  /** Paste from the internal clip. */
+  paste(opts: PasteOptions = {}, clip = this.clip, target = this.range) {
+    if (!clip) { this.toast('Copy something first.'); return; }
+    const H = clip.rows.length, W = clip.cols.length, area = { r1: target.r1, c1: target.c1, r2: Math.max(target.r2, target.r1 + (opts.transpose ? W : H) - 1), c2: Math.max(target.c2, target.c1 + (opts.transpose ? H : W) - 1) };
+    if (!this.guard([E.isFullCols(target) || E.isFullRows(target) ? target : area])) return;
+    this.run(() => {
+      const res = pasteClip(this.sheet, target, clip, opts);
+      const cut = clip.cut;
+      if (cut) this.clip = null;
+      this.selectRange(res.range, { r: res.range.r1, c: res.range.c1 });
+      this.view?.autoRowHeight(this.sheet, res.range.r1, res.range.r2);
+      if (!cut) this.lastPaste = { range: res.range, sheet: this.sheet, clip };
+    });
+  }
+  /** Paste from a clipboard event or the async clipboard API. */
+  pasteData(d: { text: string; html: string; files: File[] }, valuesOnly = false) {
+    if (d.html) {
+      const c = clipFromHtml(d.html, this.wb, this.sheet);
+      if (c) {
+        if (this.clip && c.id === this.clip.id) { this.paste(valuesOnly ? { mode: 'values' } : {}); return; }
+        if ('cells' in c) { this.paste(valuesOnly ? { mode: 'values' } : {}, c); return; }
+      }
+    }
+    if (d.files.length && !d.text.trim()) { void this.attachFiles(d.files); return; }
+    this.clip = null;
+    const target = this.range;
+    if (d.html && !valuesOnly && /<(table|td)\b/i.test(d.html)) { const g = this.view?.parseHtmlTable(d.html); if (g) { const c = { ...copyClip(this.sheet, [cellRange(0, 0)]), id: uid(), ...g } as Clip; this.pasteHtmlClip(c, target); return; } }
+    if (!d.text) return;
+    const rows = parseTsv(d.text), W = Math.max(...rows.map((r) => r.length));
+    if (!this.guard([{ r1: target.r1, c1: target.c1, r2: Math.max(target.r1 + rows.length - 1, Math.min(target.r2, target.r1 + 1e5)), c2: Math.max(target.c1 + W - 1, Math.min(target.c2, target.c1 + 1e3)) }])) return;
+    this.run(() => { const res = pasteText(this.sheet, target, rows); this.selectRange(res.range, { r: res.range.r1, c: res.range.c1 }); this.view?.autoRowHeight(this.sheet, res.range.r1, res.range.r2); this.lastPaste = { range: res.range, sheet: this.sheet, clip: null }; });
+  }
+  private pasteHtmlClip(c: Clip, target: Range) {
+    if (!this.guard([{ r1: target.r1, c1: target.c1, r2: target.r1 + c.rows.length - 1, c2: target.c1 + c.cols.length - 1 }])) return;
+    this.run(() => { const res = pasteClip(this.sheet, cellRange(target.r1, target.c1), c, {}); this.selectRange(res.range, { r: res.range.r1, c: res.range.c1 }); this.view?.autoRowHeight(this.sheet, res.range.r1, res.range.r2); });
+  }
+  async readClipboard(valuesOnly = false) {
+    try {
+      const items = await navigator.clipboard.read(); const d = { text: '', html: '', files: [] as File[] };
+      for (const it of items) for (const ty of it.types) { const b = await it.getType(ty); if (ty === 'text/plain') d.text = await b.text(); else if (ty === 'text/html') d.html = await b.text(); else if (ty.startsWith('image/')) d.files.push(new File([b], `image.${ty.split('/')[1]}`, { type: ty })); }
+      this.pasteData(d, valuesOnly);
+    } catch { if (this.clip) this.paste(valuesOnly ? { mode: 'values' } : {}); else this.toast('Your browser blocked clipboard access. Press Ctrl+V to paste.'); }
+  }
+  startPainter(sticky = false) { if (this.painter) { this.painter = null; this.notify(); return; } this.run(() => { this.painter = { clip: copyClip(this.sheet, [this.range]), sticky }; }); }
+  applyPainter() {
+    const p = this.painter; if (!p) return;
+    if (!p.sticky) this.painter = null;
+    const g = this.range;
+    if (this.guard([g])) this.run(() => { pasteClip(this.sheet, g, p.clip, { mode: 'formats' }); });
+  }
+
+  // ---- files -------------------------------------------------------------------------------------------------
+  async toAttachment(f: File): Promise<Attachment> {
+    const max = this.options.maxFileSize ?? (this.options.uploadFile ? Infinity : 25 * 1024 * 1024);
+    if (f.size > max) throw new E.EditError(`${f.name} is larger than ${Math.round(max / 1048576)} MB.`);
+    const up = this.options.uploadFile ? await this.options.uploadFile(f) : await dataUrl(f);
+    const a: Attachment = { id: uid(), name: f.name, type: f.type || guessType(f.name), size: f.size, ...(typeof up === 'string' ? { url: up } : up) };
+    if (a.type.startsWith('image/')) { const d = await imageSize(a.url).catch(() => null); if (d) { a.width = d.w; a.height = d.h; } }
+    return a;
+  }
+  /** Attach files to a cell (default: the active one). One file per row when `spread`. */
+  async attachFiles(files: File[], at: Pos = this.sel.active, sheet = this.sheet, spread = false): Promise<void> {
+    if (!files.length || !this.guard([cellRange(at.r, at.c)], sheet)) return;
+    try {
+      const pending = this.options.uploadFile ? 'Uploading ' + (files.length > 1 ? `${files.length} files…` : `${files[0].name}…`) : null;
+      if (pending) this.toast(pending);
+      const list = await Promise.all(files.map((f) => this.toAttachment(f)));
+      this.run(() => this.wb.transact('Attach Files', () => {
+        if (spread) list.forEach((a, i) => this.putFiles(sheet, at.r + i, at.c, [...(sheet.cell(at.r + i, at.c)?.x?.files ?? []), a]));
+        else this.putFiles(sheet, at.r, at.c, [...(sheet.cell(at.r, at.c)?.x?.files ?? []), ...list]);
+      }));
+    } catch (e) { this.toast(e instanceof Error ? e.message : 'Upload failed.', 'error'); }
+  }
+  /** Replace a cell's attachments; its value becomes the file names, so formulas, filters and search see them. */
+  putFiles(sheet: Sheet, r: number, c: number, files: Attachment[]) {
+    this.wb.transact('Attachments', () => {
+      const o = sheet.cell(r, c), x = { ...o?.x, files: files.length ? files : undefined };
+      if (!files.length) delete x.files;
+      const cell: Cell = { v: files.length ? files.map((f) => f.name).join(', ') : null, s: sheet.styleId(r, c), x: Object.keys(x).length ? x : undefined };
+      this.wb.putCell(sheet, r, c, cell);
+    });
+  }
+  pickFiles(accept?: string, multiple = true): Promise<File[]> {
+    return new Promise((res) => {
+      const i = document.createElement('input'); i.type = 'file'; i.multiple = multiple; if (accept) i.accept = accept;
+      i.style.display = 'none'; document.body.appendChild(i);
+      const done = (f: File[]) => { i.remove(); res(f); };
+      i.addEventListener('change', () => done([...(i.files ?? [])])); i.addEventListener('cancel', () => done([])); i.click();
+    });
+  }
+
+  // ---- fill, formatting --------------------------------------------------------------------------------------
+  fillTo(dst: Range, mode: FillMode = 'auto') {
+    const src = this.range;
+    if (!this.guard([dst])) return;
+    this.run(() => { autoFill(this.sheet, src, dst, mode); this.selectRange(dst, { r: src.r1, c: src.c1 }); this.lastFill = { src, dst, sheet: this.sheet }; });
+  }
+  format(patch: StylePatch, label?: string) {
+    if (!this.allowed('formatCells')) return;
+    this.run(() => { E.setStyle(this.sheet, this.sel.ranges, patch, label); if ('size' in patch || 'wrap' in patch || 'font' in patch) { const d = this.data; if (d.r2 - d.r1 < 5000) this.view?.autoRowHeight(this.sheet, d.r1, d.r2); } }, true);
+  }
+  get activeStyle() { return this.sheet.style(this.sel.active.r, this.sel.active.c); }
+  get activeFormat() { return cellFormat(this.sheet, this.sel.active.r, this.sel.active.c); }
+  get activeText() { return editText(this.sheet, this.sel.active.r, this.sel.active.c); }
+  get nameBox(): string {
+    if (this.drawing) return this.sheet.meta.drawings.find((d) => d.id === this.drawing)?.name ?? 'Object';
+    const g = this.range, n = this.wb.meta.names.find((x) => { try { const m = /^(?:'((?:[^']|'')+)'|([^!']+))!(.+)$/.exec(x.ref); const q = m && parseRange(m[3]); return q && (m[1] ?? m[2]).replace(/''/g, "'") === this.sheet.name && sameRange(q, g); } catch { return false; } });
+    if (n) return n.name;
+    const t = this.sheet.meta.tables.find((x) => sameRange(dataRange(x), g) && !this.single);
+    if (t) return t.name;
+    if (this.view?.dragging && !this.single) return `${g.r2 - g.r1 + 1}R x ${g.c2 - g.c1 + 1}C`;
+    return colName(this.sel.active.c) + (this.sel.active.r + 1);
+  }
+  updateDrawing(id: string, fn: (d: Drawing) => Drawing, label = 'Edit Object') { this.run(() => this.wb.transact(label, () => this.wb.setMeta(this.sheet, 'drawings', this.sheet.meta.drawings.map((d) => (d.id === id ? fn(d) : d))))); }
+  removeDrawing(id: string) { if (this.allowed('objects')) this.run(() => this.wb.transact('Delete Object', () => this.wb.setMeta(this.sheet, 'drawings', this.sheet.meta.drawings.filter((d) => d.id !== id)))); this.drawing = null; this.notify(); }
+  addDrawing(d: Drawing) { this.run(() => this.wb.transact('Insert Object', () => this.wb.setMeta(this.sheet, 'drawings', [...this.sheet.meta.drawings, d]))); this.drawing = d.id; this.notify(); }
+
+  /** Named command dispatcher; the table is filled in by commands.ts. */
+  exec(name: string, arg?: any): void {
+    const f = COMMANDS[name];
+    if (!f) throw new Error(`Unknown command ${name}`);
+    if (this.edit && !KEEP_EDIT.has(name) && !this.commit()) return;
+    f(this, arg);
+  }
+  text(r: number, c: number) { return displayText(this.sheet, r, c); }
+  overlaps(g: Range) { return this.sel.ranges.some((x) => intersects(x, g)); }
+}
+export const KEEP_EDIT = new Set<string>(['zoom', 'toggleFormulaBar']);
+export const COMMANDS: Record<string, (c: Controller, arg?: any) => void> = Object.create(null);
+
+const inString = (t: string) => (t.match(/"/g)?.length ?? 0) % 2 === 1;
+export const dataUrl = (f: Blob) => new Promise<string>((ok, bad) => { const r = new FileReader(); r.onload = () => ok(r.result as string); r.onerror = () => bad(r.error); r.readAsDataURL(f); });
+export const imageSize = (url: string) => new Promise<{ w: number; h: number }>((ok, bad) => { const i = new Image(); i.onload = () => ok({ w: i.naturalWidth, h: i.naturalHeight }); i.onerror = bad; i.src = url; });
+const guessType = (n: string) => ({ pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', svg: 'image/svg+xml', webp: 'image/webp', csv: 'text/csv', txt: 'text/plain', md: 'text/markdown', mp4: 'video/mp4', mp3: 'audio/mpeg', zip: 'application/zip', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' } as Record<string, string>)[n.split('.').pop()?.toLowerCase() ?? ''] ?? 'application/octet-stream';
