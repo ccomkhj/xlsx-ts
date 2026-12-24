@@ -17,7 +17,7 @@ What the component does, compared with Excel and Airtable, and where it falls sh
 | Validation | Lists, numbers, dates, text length, formula, input and error messages |
 | Data | Sort by value, colour or custom list on several levels; filters with conditions, colours, top N and search; remove duplicates; text to columns with a destination; subtotals that are replaced when run again and can be removed; goal seek |
 | Tables | Banded styles, calculated columns, totals row, structured references, automatic growth. Formulas, charts, names and rules that cover a whole column grow with it |
-| PivotTables | Rows, columns, values, filters, calculated fields, date and number grouping, show values as, drill-down. Formatting stays with its items after a refresh. Their cells can only be changed through their fields or source |
+| PivotTables | Rows, columns, values, filters, calculated fields, date and number grouping, show values as (running totals, ranks and differences along the field you choose), collapsing groups, drill-down. The field list opens beside the selected PivotTable. Renaming a column of the source table keeps the PivotTable working. Formatting stays with its items after a refresh. Their cells can only be changed through their fields or source |
 | Slicers | Filter tables, or one or more PivotTables, with buttons on the sheet |
 | Charts | Column, bar, line and area (plain, stacked, 100%), pie, doughnut, scatter, bubble, radar, combo, waterfall, funnel, treemap, histogram, box plot, candlestick, heatmap, gauge; combo charts with stacked columns; trend lines with order or period, secondary axis, data labels, PNG and SVG export |
 | Review | Threaded comments, notes, sheet and workbook protection, change history |
@@ -36,6 +36,7 @@ Where it deliberately differs from Excel:
 - Moving the last cells of a range further away makes the range longer, so a total keeps them. This happens only when the cells in between are empty; otherwise, and when they move closer, the range stays as it was.
 - When two array results want the same cells, one of them shows `#SPILL!`. An array entered with Ctrl+Shift+Enter always keeps its place.
 - Find looks at both what a cell shows and what was typed.
+- Cutting cells in one spreadsheet and pasting them into another one on the same page copies them.
 
 ## Formulas
 

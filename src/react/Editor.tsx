@@ -58,6 +58,7 @@ export function Assist({ a, x, y, sig }: { a: ReturnType<typeof useFormulaAssist
   if (!a.list.length && !(a.sig && sig)) return null;
   return (
     <div className="xts-assist" style={{ left: x, top: y }} onMouseDown={(e) => e.preventDefault()} data-own-scroll>
+      {cur && <div className="xts-sr" aria-live="polite" aria-atomic="true">{`${cur.label}, ${a.pick + 1} of ${a.list.length}${cur.desc ? '. ' + cur.desc : ''}`}</div>}
       {a.list.length > 0 ? <div ref={ref} className="xts-assist-list" role="listbox" aria-label="Suggestions">
         {a.list.map((s, i) => <div key={s.kind + s.label} role="option" aria-selected={i === a.pick} className={cx('xts-assist-item', i === a.pick && 'xts-on')} onClick={() => a.accept(s)}><Icon name={s.kind === 'fn' ? 'square-function' : s.kind === 'table' ? 'table' : s.kind === 'column' ? 'columns-3' : 'tag'} size={14} /><b>{s.label}</b>{i === a.pick && s.desc && <span>{s.desc}</span>}</div>)}
         {cur?.kind === 'fn' && <div className="xts-assist-foot">Tab to insert</div>}
@@ -107,8 +108,7 @@ export function CellEditor({ box }: { box: RefObject<HTMLDivElement | null> }) {
         onFocus={() => { if (c.edit && c.edit.where === 'bar') { c.edit = { ...c.edit, where: 'cell' }; c.notify(); } c.focused = true; c.notify(); }} onBlur={() => { c.focused = false; c.notify(); }}
         onMouseDown={() => { if (c.edit && c.edit.mode === 'enter') { c.edit = { ...c.edit, mode: 'edit' }; } }}
         onKeyDown={(ev) => {
-          if (composing.current || ev.nativeEvent.isComposing) return; if (ev.key === 'v' && (ev.ctrlKey || ev.metaKey) && !ev.altKey) { plain.current = ev.shiftKey; return; } if (/^(Control|Shift|Alt|Meta)$/.test(ev.key)) return;
-          if (ev.key === 'V' && (ev.ctrlKey || ev.metaKey)) { plain.current = true; return; }
+          if (composing.current || ev.nativeEvent.isComposing) return; if (ev.key.toLowerCase() === 'v' && (ev.ctrlKey || ev.metaKey) && !ev.altKey) { plain.current = ev.shiftKey; return; } if (/^(Control|Shift|Alt|Meta)$/.test(ev.key)) return;
           const used = c.edit ? a.onKey(ev) || editKey(c, ev.nativeEvent) : gridKey(c, ev.nativeEvent); if (used) { ev.preventDefault(); ev.stopPropagation(); }
         }}
         onCopy={(ev) => { if (c.edit) return; ev.preventDefault(); if (c.drawing) { c.exec('copy'); return; } clearDrawClip(); const k = c.copy(); if (k) c.writeClipboard(k, ev.clipboardData); }} onCut={(ev) => { if (c.edit) return; ev.preventDefault(); if (c.drawing) { c.exec('copy'); c.exec('clear'); return; } clearDrawClip(); const k = c.copy(true); if (k) c.writeClipboard(k, ev.clipboardData); }} onPaste={pasteEv} />

@@ -92,8 +92,8 @@ function startWorkbook(p: SpreadsheetProps): { wb: Workbook; error?: string } {
 interface Mount { live: { current: SpreadsheetProps }; root: { current: HTMLDivElement | null }; binding: { current: RowBinding | null }; opened: { current: string }; fresh: { current: Workbook | null }; broken: { current: string }; told: { current: boolean }; own: Workbook | null; setOwn: (w: Workbook) => void; setCtl: (c: Controller | null | ((x: Controller | null) => Controller | null)) => void }
 /** Create the controller. It stands outside the component on purpose: a closure made during a render would keep that render, and through it the previous controller and workbook, in memory. */
 function mount({ live, root, binding, opened, fresh, broken, told, own, setOwn, setCtl }: Mount): () => void {
-  const P = () => live.current, first = () => { const { wb, error } = startWorkbook(P()); broken.current = error ?? ''; return wb; }, bound = () => !!(P().rows || P().columns) && !own;
-  const wb = P().workbook ?? P().collab?.workbook ?? own ?? (fresh.current ??= P().rows || P().columns ? new Workbook() : first());
+  const P = () => live.current, first = () => { const { wb, error } = startWorkbook(P()); broken.current = error ?? ''; return wb; }, bound = () => !!(P().rows || P().columns);
+  const wb = P().workbook ?? P().collab?.workbook ?? (bound() ? null : own) ?? (fresh.current ??= P().rows || P().columns ? new Workbook() : first());
   const opts: ControllerOptions = {
     get readOnly() { return P().readOnly; }, get uploadFile() { return P().uploadFile; }, get maxFileSize() { return P().maxFileSize; }, get extendLists() { return P().extendLists; }, get cellImages() { return P().cellImages; }, get printTitle() { return P().fileName; }, get csv() { return P().csv; },
     onButton: (e) => P().onButton?.(e), onError: (m) => P().onError?.(m), get onSave() { return P().onSave ? () => P().onSave!(wb) : undefined; },
@@ -117,13 +117,18 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
   const fresh = useRef<Workbook | null>(null), broken = useRef(''), told = useRef(false);
   useEffect(() => mount({ live, root, binding, opened, fresh, broken, told, own, setOwn, setCtl }), [props.workbook, props.collab, own, !!(props.rows || props.columns)]);
   useEffect(() => { const p = openPortal(root.current!); setPortal(p.el); return p.close; }, []);
+  // a click or focus elsewhere on the page keeps what was being typed
+  useEffect(() => {
+    if (!ctl || !portal) return; const f = (e: Event) => { if (!ctl.edit) return; const p = e.composedPath(); if (!p.includes(root.current!) && !p.includes(portal)) ctl.leave(); };
+    document.addEventListener('pointerdown', f, true); document.addEventListener('focusin', f, true); return () => { document.removeEventListener('pointerdown', f, true); document.removeEventListener('focusin', f, true); };
+  }, [ctl, portal]);
   // Escape first ends what is open in the spreadsheet; a modal around it would close on the same key
   useEffect(() => {
     if (!ctl || !portal) return; const f = (e: KeyboardEvent) => { const t = e.composedPath()[0] as Node | undefined; if (e.key !== 'Escape' || !t || !(root.current?.contains(t) || portal.contains(t))) return; const box = t instanceof HTMLElement && t.matches('input,textarea,select') && t.getAttribute('aria-roledescription') !== 'spreadsheet'; if (box || ctl.edit || ctl.menu || ctl.dialog || ctl.clip || ctl.record || ctl.viewer || ctl.painter || ctl.drawing || ctl.traces.length || ctl.panel?.type === 'find' || portal.childElementCount) e.preventDefault(); };
     window.addEventListener('keydown', f, true); return () => window.removeEventListener('keydown', f, true);
   }, [ctl, portal]);
   useLayoutEffect(() => { if (portal) { portal.className = cx('xts-root xts-portal', dark && 'xts-dark'); portal.style.setProperty('--xa', accent); } }, [portal, dark, accent]);
-  useEffect(() => { const w = ctl?.wb; if (w && props.locale && w.locale.id !== props.locale) { w.locale = getLocale(props.locale); w.recalc(true); ctl.notify(); } }, [props.locale, ctl]);
+  const local = useRef(false); useEffect(() => { const w = ctl?.wb, to = props.locale ?? (local.current ? 'en-US' : undefined); local.current = !!props.locale; if (w && to && w.locale.id !== to) { w.locale = getLocale(to); w.recalc(true); ctl.notify(); } }, [props.locale, ctl]);
   useEffect(() => { if (props.readOnly && ctl?.edit) ctl.cancelEdit(); }, [props.readOnly, ctl]);
   useEffect(() => { binding.current?.sync(); }, [props.rows, props.columns, ctl]);
   useEffect(() => { if (ctl && !props.collab) { ctl.cursors = props.cursors ?? []; ctl.notify(); } }, [ctl, props.cursors, props.collab, props.readOnly]);
@@ -166,7 +171,7 @@ function Shell({ p }: { p: SpreadsheetProps }) {
     {(p.ribbon ?? full) && <Ribbon left={p.toolbarLeft} right={p.toolbarRight} />}
     <ViewBar />
     {(p.formulaBar ?? !min) && c.ui.bar && grid && <FormulaBar />}
-    <div className="xts-main">{grid ? <Grid key={c.wb.sheets[0].id + 'g'} /> : <ViewArea />}<Panels /></div>
+    <div className="xts-main">{grid ? <Grid /> : <ViewArea />}<Panels /></div>
     {(p.sheetTabs ?? !min) && <SheetTabs />}
     {(p.statusBar ?? !min) && <StatusBar />}
     <Menus extra={p.menuItems} /><Dialogs /><RecordDialog /><FileViewer />

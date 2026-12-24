@@ -71,7 +71,7 @@ export function readPivot(def: XNode, cache: XNode, sheet: Sheet, format: (id: n
   for (const d of values) {
     const i = d.num('fld') ?? -1, calc = calcs.find((x) => x.name === nameOf(i)), f = calc ? calc.name : find(nameOf(i))?.name, agg = AGG[d.a('subtotal') ?? 'sum'], ext = d.find('dataField')?.a('pivotShowAs'), as = ext === 'rankDescending' ? 'rank' : ext ? null : d.a('showDataAs') ?? 'normal';
     if (!f || !agg || as === null || !(as in AS || as === 'rank') || (as === 'difference' && d.num('baseItem') !== 1048828)) return null;
-    const v: PivotValue = { field: f, agg }, name = decodeX(d.a('name') ?? '').trim(), nf = format(d.num('numFmtId') ?? 0), show = as === 'rank' ? 'rank' : AS[as]; if (nf) v.nf = nf; if (show) v.showAs = show; if (name) v.name = name; vals.push(v);
+    const v: PivotValue = { field: f, agg }, name = decodeX(d.a('name') ?? '').trim(), nf = format(d.num('numFmtId') ?? 0), show = as === 'rank' ? 'rank' : AS[as]; if (nf) v.nf = nf; if (show) v.showAs = show; { const b = show && !show.startsWith('percent') ? find(nameOf(d.num('baseField') ?? -1))?.name : undefined; if (b) v.base = b; } if (name) v.name = name; vals.push(v);
   }
   const r = filters.length ? loc.r1 - filters.length - 1 : loc.r1; if (r < 0) return null;
   const names = new Set(wb.sheets.flatMap((s) => s.meta.pivots.map((p) => p.name))); let name = decodeX(def.a('name') ?? '') || 'PivotTable1'; for (let i = 2; names.has(name); i++) name = `${decodeX(def.a('name') ?? 'PivotTable')}_${i}`;

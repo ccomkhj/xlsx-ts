@@ -10,11 +10,14 @@ import { isError } from '../core/errors.js';
 import { isReadOnlyField } from '../core/fields.js';
 import { autoFill, type FillMode } from '../core/fill.js';
 import { pivotCaption, savePivot } from '../core/pivot.js';
+import { walkAst, type Formula } from '../core/formula/formula.js';
 import { FormulaSyntaxError } from '../core/formula/parser.js';
+import { getFunction } from '../core/formula/registry.js';
 import type { Attachment, Cell, Drawing, Table, Validation } from '../core/model.js';
 import { parseInput } from '../core/parseInput.js';
 import type { Sheet } from '../core/sheet.js';
 import type { StylePatch } from '../core/style.js';
+import { setSlicer } from '../core/slicer.js';
 import { dataRange } from '../core/tables.js';
 import { checkValidation } from '../core/validation.js';
 import { uid, type Place, type Workbook } from '../core/workbook.js';
@@ -60,6 +63,8 @@ const REF = "(?:(?:'(?:[^']|'')+'|[\\w.]+)!)?\\$?[A-Za-z]{1,3}\\$?\\d{1,7}(?::\\
 const rereads = (s: Sheet, r: number, c: number, text: string): boolean => { const x = s.cell(r, c); return !!x && !x.f && text !== '' && (cellFormat(s, r, c) === '@' ? typeof x.v === 'number' : typeof x.v === 'string' && text !== editText(s, r, c)); };
 const A_REF = new RegExp(`^(?:${REF}|\\$?[A-Za-z]{1,3}:\\$?[A-Za-z]{1,3}|\\$?\\d{1,7}:\\$?\\d{1,7}|\\w+\\[[^\\]]*\\])$`), REF_END = new RegExp(`${REF}$`);
 
+/** What a spreadsheet of this page last put on the clipboard. */
+let written: { text: string; html: string } | null = null;
 /** All interactive state of one spreadsheet instance: selection, editing, clipboard, dialogs. UI components subscribe to it. */
 const GRIDS = new WeakMap<Workbook, Controller[]>();
 export class Controller {
@@ -93,7 +98,7 @@ export class Controller {
   /** Used for downloads. */
   fileName = '';
   /** Chrome state. */
-  ui = { tab: 'Home', ribbon: true, bar: true, /** Record views start with the ribbon collapsed. */ viewRibbon: false };
+  ui = { tab: 'Home', ribbon: true, bar: true, /** Show the field list beside a PivotTable that is selected. */ fields: true, /** Record views start with the ribbon collapsed. */ viewRibbon: false };
   get ribbonOpen() { return this.viewOf.get(this.sheet.id) ? this.ui.viewRibbon : this.ui.ribbon; }
   set ribbonOpen(on: boolean) { this.ui = this.viewOf.get(this.sheet.id) ? { ...this.ui, viewRibbon: on } : { ...this.ui, ribbon: on }; }
   view: GridView | null = null;
@@ -128,7 +133,7 @@ export class Controller {
         if (e.ops.some((o) => o.t === 'splice' || o.t === 'delSheet')) this.clip = null; // positions changed
         else if (e.source === 'user' && this.clipLive && e.ops.some((o) => o.t === 'cells' && !o.auto && o.ch.some(([, , x, y]) => (x?.v ?? null) !== (y?.v ?? null) || x?.f !== y?.f))) { this.clipLive = false; if (this.clip.cut) this.clip = null; }
       }
-      if (!wb.sheets.includes(this.sheet) || (this.sheet.meta.hidden && wb.sheets.some((s) => !s.meta.hidden))) { this.sheet = wb.sheets.find((s) => !s.meta.hidden) ?? wb.sheets[0]; this.edit = null; this.sel = this.home(); this.scrolls.clear(); }
+      if (!wb.sheets.includes(this.sheet) || (this.sheet.meta.hidden && wb.sheets.some((s) => !s.meta.hidden))) { this.sheet = wb.sheets.find((s) => !s.meta.hidden) ?? wb.sheets[0]; this.edit = null; this.sel = this.home(); this.scrolls.clear(); this.view?.scrollTo(0, 0); }
       if (this.drawing && !this.sheet.meta.drawings.some((d) => d.id === this.drawing)) this.drawing = null;
       this.notify();
     });
@@ -190,7 +195,13 @@ export class Controller {
   togglePanel(type: string, props: Record<string, unknown> = {}) { if (this.panel?.type === type) { this.panel = null; this.notify(); this.focus(); } else this.openPanel(type, props); }
   openMenu(m: MenuState) { this.menu = m; this.notify(); }
   closeMenu() { if (this.menu) { this.menu = null; this.notify(); } }
-  focus() { const t = this.edit?.where === 'bar' ? this.bar : this.input; t?.focus({ preventScroll: true }); }
+  private away = false;
+  /** The user went on elsewhere on the page: keep what was typed. A formula that isn't complete stays open. */
+  leave() {
+    const e = this.edit; if (!e) return; if (e.text.length > 1 && e.text[0] === '=') try { this.wb.compile(e.text.slice(1), e.r, e.c); } catch { return; }
+    this.away = true; try { this.commit(); } finally { this.away = false; }
+  }
+  focus() { if (this.away) return; const t = this.edit?.where === 'bar' ? this.bar : this.input; t?.focus({ preventScroll: true }); }
 
   // ---- sheets ------------------------------------------------------------------------------------------------
   activate(s: Sheet) {
@@ -213,6 +224,11 @@ export class Controller {
   get data(): Range { return E.clipToUsed(this.sheet, this.range); }
   get single(): boolean { const g = this.range, m = this.sheet.mergeAt(this.sel.active.r, this.sel.active.c); return this.sel.ranges.length === 1 && ((g.r1 === g.r2 && g.c1 === g.c2) || (!!m && sameRange(m, g))); }
   isSelected(r: number, c: number) { return this.sel.ranges.some((g) => inRange(g, r, c)); }
+  /** Shift+F8: the last range was added by keys and still moves with them. */ adding = false;
+  /** Go to a cell by keyboard; after Shift+F8 it joins the selection. */
+  private goCell(n: Pos) {
+    if (this.extend !== 'add') { this.selectCell(n.r, n.c); return; } const had = this.adding ? this.sel.ranges.slice(0, -1) : this.sel.ranges; this.selectCell(n.r, n.c); this.sel = { ...this.sel, ranges: [...had, ...this.sel.ranges] }; this.adding = true; this.notify();
+  }
   private setSel(sel: Selection, scroll: Pos | null | 'keep' = 'keep') {
     this.sel = sel; this.lane = null; this.drawing = null; this.lastPaste = null; this.lastFill = null;
     if (scroll && scroll !== 'keep') this.reveal(scroll);
@@ -235,6 +251,7 @@ export class Controller {
   selectRanges(ranges: Range[]) { if (ranges.length) this.setSel({ ranges, active: { r: ranges[0].r1, c: ranges[0].c1 }, anchor: { r: ranges[0].r1, c: ranges[0].c1 } }, { r: ranges[0].r1, c: ranges[0].c1 }); }
   /** Extend the last range from its anchor to a cell (Shift+click, Shift+arrows, drag). */
   extendTo(r: number, c: number, scroll = true) {
+    this.adding = false;
     const { anchor, ranges, active } = this.sel, last = this.range;
     let g: Range;
     if (E.isFullCols(last) && r < 0) g = normRange(0, anchor.c, MAX_ROWS - 1, c);
@@ -272,7 +289,7 @@ export class Controller {
       this.extendTo(n.r, n.c); return;
     }
     const n = this.step(this.here, dr, dc);
-    this.selectCell(n.r, n.c); this.lane = n;
+    this.goCell(n); this.lane = n;
   }
   private get here(): Pos { const a = this.sel.active, l = this.lane, m = l && this.sheet.mergeAt(l.r, l.c); return l && m && m.r1 === a.r && m.c1 === a.c ? l : a; }
   /** Ctrl+arrow target: edge of the data region, skipping hidden rows/columns. */
@@ -294,7 +311,7 @@ export class Controller {
   }
   moveEdge(dr: number, dc: number, extend = false) {
     if (extend || this.extend === 'extend') { const f = this.focusCell, from = dr ? { r: f.r, c: this.sel.active.c } : { r: this.sel.active.r, c: f.c }, n = this.edge(from, dr, dc); this.extendTo(dr ? n.r : f.r, dc ? n.c : f.c); }
-    else { const n = this.edge(this.sel.active, dr, dc); this.selectCell(n.r, n.c); }
+    else { const n = this.edge(this.sel.active, dr, dc); this.goCell(n); }
   }
   /** Enter/Tab: walk inside a multi-cell selection, otherwise move and remember the Tab start column. */
   advance(dr: number, dc: number) {
@@ -421,6 +438,7 @@ export class Controller {
     const ranges = this.sel.ranges;
     const ok = (() => {
       try {
+        if (text.length > 1 && text[0] === '=') { let f: Formula | null = null; try { f = this.wb.compile(text.slice(1), r, c); } catch { /* reported below, or closed */ } if (f) walkAst(f.ast, (n) => { const q = n.t === 'call' ? getFunction(n.name.toUpperCase()) : undefined; if (q && n.t === 'call' && n.args.length < q.min) throw new FormulaSyntaxError(`${q.name} needs ${q.min === 1 ? 'an argument' : `at least ${q.min} arguments`}.`, Math.max(0, text.toUpperCase().indexOf(q.name + '(') - 1)); }); }
         const each = (fn: (t: Sheet) => void) => this.onGroup('Typing', fn, s), cap = how === 'normal' ? pivotCaption(s, r, c, e.text) : null;
         if (cap) this.wb.transact('Rename Field', () => savePivot(this.wb, s, cap));
         else if (how === 'array') each((t) => E.fillInput(t, [ranges[ranges.length - 1]], { r, c }, e!.text, { cse: true }));
@@ -540,7 +558,7 @@ export class Controller {
   /** Keep a clip made elsewhere, so it can be pasted with everything that was copied. */
   keepClip(c: Clip) { this.clip = c; this.clipLive = false; this.spent = ''; this.notify(); }
   writeClipboard(c: Clip, dt?: DataTransfer | null) {
-    const text = clipToText(c), html = clipToHtml(c);
+    const text = clipToText(c), html = clipToHtml(c); written = { text, html };
     if (dt) { dt.setData('text/plain', text); dt.setData('text/html', html); return; }
     try {
       void navigator.clipboard?.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) })]).catch(() => navigator.clipboard.writeText(text).catch(() => {}));
@@ -566,6 +584,8 @@ export class Controller {
   }
   /** Paste from a clipboard event or the async clipboard API. */
   pasteData(d: { text: string; html: string; files: File[] }, valuesOnly = false) {
+    // browsers give only the shown text to Ctrl+Shift+V; when it is what was copied here, its values are known exactly
+    if (valuesOnly && !d.html && !d.files.length && written && written.text.replace(/\r/g, '') === d.text.replace(/\r/g, '')) d = { ...d, html: written.html };
     if (d.html) {
       const c = clipFromHtml(d.html, this.wb, this.sheet);
       if (c) {
@@ -673,7 +693,12 @@ export class Controller {
     return colName(this.sel.active.c) + (this.sel.active.r + 1);
   }
   updateDrawing(id: string, fn: (d: Drawing) => Drawing, label = 'Edit Object') { this.run(() => this.wb.transact(label, () => this.wb.setMeta(this.sheet, 'drawings', this.sheet.meta.drawings.map((d) => (d.id === id ? fn(d) : d))))); }
-  removeDrawing(id: string) { if (this.allowed('objects')) this.run(() => this.wb.transact('Delete Object', () => this.wb.setMeta(this.sheet, 'drawings', this.sheet.meta.drawings.filter((d) => d.id !== id)))); this.drawing = null; this.notify(); }
+  removeDrawing(id: string) {
+    const x = this.sheet.meta.drawings.find((d) => d.id === id), sp = x?.kind === 'slicer' ? x.slicer : null;
+    if (this.allowed('objects')) this.run(() => this.wb.transact('Delete Object', () => this.wb.setMeta(this.sheet, 'drawings', this.sheet.meta.drawings.filter((d) => d.id !== id)))); this.drawing = null; this.notify();
+    const same = (f: string) => f.toLowerCase() === sp!.field.toLowerCase(), free = sp?.pivots?.filter((p) => !this.wb.sheets.some((s) => s.meta.drawings.some((d) => d.kind === 'slicer' && same(d.slicer.field) && d.slicer.pivots?.includes(p)))) ?? [];
+    if (free.length && this.wb.sheets.some((s) => s.meta.pivots.some((p) => free.includes(p.id) && p.slices?.some((q) => same(q.field))))) this.toast(`The PivotTable is still filtered by ${sp!.title || sp!.field}.`, 'info', { label: 'Clear filter', run: () => this.run(() => setSlicer(this.wb, { ...sp!, pivots: free }, null)) });
+  }
   addDrawing(d: Drawing) { this.run(() => this.wb.transact('Insert Object', () => this.wb.setMeta(this.sheet, 'drawings', [...this.sheet.meta.drawings, d]))); this.drawing = d.id; this.notify(); }
 
   /** Named command dispatcher; the table is filled in by commands.ts. */

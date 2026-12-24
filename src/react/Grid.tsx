@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { cellRange, colName } from '../core/address.js';
+import { cellRange, colName, MAX_COLS, MAX_ROWS } from '../core/address.js';
 import { displayText } from '../core/display.js';
 import { validationAt } from '../core/validation.js';
 import { Drawings } from './Drawings.js';
@@ -36,8 +36,9 @@ export function Grid() {
 }
 /** Announces the active cell to assistive technology. */
 function Live() {
-  const c = useCtl(), { r, c: k } = c.sel.active, cell = c.sheet.cell(r, k), t = displayText(c.sheet, r, k), x = cell?.x;
-  return <div id="xts-live" className="xts-sr" aria-live="polite" aria-atomic="true">{colName(k) + (r + 1)} {t || 'empty'}{cell?.f ? ', has formula' : ''}{x?.note || x?.thread ? ', has comment' : ''}{x?.files ? `, ${x.files.length} attachments` : ''}</div>;
+  const c = useCtl(), { r, c: k } = c.sel.active, cell = c.sheet.cell(r, k), t = displayText(c.sheet, r, k), x = cell?.x, g = c.range, n = c.sel.ranges.length;
+  const many = c.single ? '' : n > 1 ? `, ${n} ranges selected` : g.r2 - g.r1 + 1 >= MAX_ROWS ? (g.c1 === g.c2 ? ', whole column selected' : `, columns ${colName(g.c1)} to ${colName(g.c2)} selected`) : g.c2 - g.c1 + 1 >= MAX_COLS ? (g.r1 === g.r2 ? ', whole row selected' : `, rows ${g.r1 + 1} to ${g.r2 + 1} selected`) : `, ${colName(g.c1)}${g.r1 + 1} to ${colName(g.c2)}${g.r2 + 1} selected, ${g.r2 - g.r1 + 1} by ${g.c2 - g.c1 + 1}`;
+  return <div id="xts-live" className="xts-sr" aria-live="polite" aria-atomic="true">{colName(k) + (r + 1)} {t || 'empty'}{cell?.f ? ', has formula' : ''}{x?.note || x?.thread ? ', has comment' : ''}{x?.files ? `, ${x.files.length} attachments` : ''}{many}</div>;
 }
 /** Paste Options and Auto Fill Options buttons. */
 function Smart() {

@@ -1,10 +1,11 @@
 import { contains, inRange, intersects, MAX_COLS, MAX_ROWS, rangeName, shiftRange, type Range } from './address.js';
 import { displayText } from './display.js';
-import { EditError, deleteAxis, moveRange, setFormula, setValue, shiftCells } from './edit.js';
+import { anchorRule, EditError, deleteAxis, moveRange, setFormula, setValue, shiftCells } from './edit.js';
 import { refRange, walkAst, type Formula } from './formula/formula.js';
 import type { Scalar } from './formula/values.js';
 import { coerceField, isReadOnlyField, isTextField, linkKey, linkName, linksOf, nowSerial, relationFormula, setLinks, splitMulti, splitLinks, targetIndex } from './fields.js';
 import type { AutoFilter, DefinedName, FieldOptions, FieldType, Table, TableColumn, TableView } from './model.js';
+import { renamePivotField } from './pivot.js';
 import type { Sheet } from './sheet.js';
 import { uid, type Op, type Workbook } from './workbook.js';
 
@@ -77,6 +78,8 @@ export function renameTable(s: Sheet, id: string, name: string) {
     pivotNames(s.wb, t.name.toLowerCase(), name); updateTable(s, id, { name });
   });
 }
+/** The reference of a name as it reads from cell `to`, when its relative parts were written for `from`. Names are stored for A1. */
+export const placeName = (wb: Workbook, ref: string, from: { r: number; c: number }, to: { r: number; c: number }) => anchorRule(wb, { formula: ref }, { r1: from.r, c1: from.c }, { r1: to.r, c1: to.c }).formula;
 /** Replace a defined name by another definition; formulas, rules and charts that use it follow a new name. */
 export function updateName(wb: Workbook, old: DefinedName, now: DefinedName) {
   const lo = old.name.toLowerCase(), esc = old.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), call = new RegExp(`"(?:[^"]|"")*"|(?<![\\w.\\\\])${esc}(?=\\s*\\()`, 'gi');
@@ -94,11 +97,15 @@ type MapFormula = (f: Formula, sh: Sheet, r: number, c: number, /** Has a place 
 /** Rewrite every formula of a workbook, also those kept as text in names, calculated columns, rules, charts, sparklines and pivots. `cells` false leaves the cells to the caller. */
 function mapAll(wb: Workbook, map: MapFormula, skip?: string, cells = true) {
   if (cells) wb.rewriteFormulas((sh, r, c, f) => map(f, sh, r, c, true));
+  mapTexts(wb, map, wb.sheets, skip);
+}
+/** The part of `mapAll` outside the cells, for some sheets; names only when all sheets are given. */
+export function mapTexts(wb: Workbook, map: MapFormula, sheets: Sheet[], skip?: string) {
   const tx = (t: string, sh: Sheet, r = 0, c = 0, cell = false): string => { const eq = t[0] === '=' ? '=' : ''; try { const f = wb.compile(t.slice(eq.length), r, c), g = map(f, sh, r, c, cell); return g === f ? t : eq + g.text({ r, c, sheetName: wb.sheetNameOf }); } catch { return t; } };
   const put = <T>(l: T[], fn: (x: T) => T, set: (n: T[]) => void) => { const n = l.map(fn); if (n.some((x, i) => x !== l[i])) set(n); };
   const keys = <T extends object>(o: T, ks: string[], fn: (t: string, k: string) => string): T => { let n: any = o; for (const k of ks) { const v = (o as any)[k]; if (typeof v !== 'string') continue; const w = fn(v, k); if (w !== v) n = { ...n, [k]: w }; } return n; };
-  put(wb.meta.names, (n) => keys(n, ['ref'], (t) => tx(t, wb.sheets[0])), (n) => wb.setWb('names', n));
-  for (const sh of wb.sheets) {
+  if (sheets === wb.sheets) put(wb.meta.names, (n) => keys(n, ['ref'], (t) => tx(t, wb.sheets[0])), (n) => wb.setWb('names', n));
+  for (const sh of sheets) {
     const m = sh.meta;
     put(m.tables, (t) => { if (t.id === skip) return t; const d = dataRange(t); let ch = false; const columns = t.columns.map((q, i) => { const n = keys(q, ['formula'], (x) => tx(x, sh, d.r1, d.c1 + i, true)); if (n !== q) ch = true; return n; }); return ch ? { ...t, columns } : t; }, (n) => wb.setMeta(sh, 'tables', n));
     for (const k of ['cf', 'dv'] as const) put(m[k] as any[], (q) => keys(q, ['f1', 'f2', 'formula'], (x) => tx(x, sh, q.ranges[0].r1, q.ranges[0].c1, true)), (n) => wb.setMeta(sh, k, n as any));
@@ -162,6 +169,7 @@ export function renameColumn(s: Sheet, id: string, colId: string, name: string) 
       });
       for (const sh of s.wb.sheets) if (sh.meta.tables.some((q) => q.columns.some((c) => c.options?.targetColumn === old && targetOf(q, c) === t.name))) s.wb.setMeta(sh, 'tables', sh.meta.tables.map((q) => ({ ...q, columns: q.columns.map((c) => (c.options?.targetColumn === old && targetOf(q, c) === t.name ? { ...c, options: { ...c.options, targetColumn: name } } : c)) })));
     }
+    if (name !== old) renamePivotField(s.wb, { ...t, sheet: s }, old, name);
     if (t.header && s.value(t.ref.r1, t.ref.c1 + i) !== name) setValue(s, t.ref.r1, t.ref.c1 + i, name);
   });
 }

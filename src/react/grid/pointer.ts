@@ -117,6 +117,7 @@ export class Pointer {
     const v = this.v, ctl = v.ctl, s = v.sheet, dbl = this.last.n === 2, far = e.shiftKey || ctl.extend === 'extend';
     const point = ctl.canPoint(true) && !(ctl.edit!.sheet === s && !ctl.edit!.point && h.t === 'cell' && h.r === ctl.edit!.r && h.c === ctl.edit!.c);
     if (point && (h.t === 'cell' || h.t === 'col' || h.t === 'row')) {
+      if (!v.ctl.root?.contains((v.ctl.root.getRootNode() as Document | ShadowRoot).activeElement)) ctl.focus(); // back from another part of the page
       const p = h.t === 'cell' ? { r: h.r, c: h.c } : h.t === 'col' ? { r: -1, c: h.i } : { r: h.i, c: -1 }, prev = ctl.edit!.point;
       if (e.shiftKey && prev) { ctl.pointAt(prev.anchor, p); this.drag = { t: 'point', start: prev.anchor, x, y }; } else { ctl.pointAt(p, p, add && !!prev); this.drag = { t: 'point', start: p, x, y }; }
       return;

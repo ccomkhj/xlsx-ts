@@ -42,8 +42,8 @@ export function gridKey(c: Controller, e: KeyboardEvent): boolean {
       const to = axis === 'row' ? { r: t, c: p.c } : { r: p.r, c: t }; if (far) c.extendTo(to.r, to.c); else c.selectCell(to.r, to.c); return true;
     }
     case 'F2': if (sh) return go(ctrl ? 'comment' : 'note'); if (c.drawing) return go('editChart'); c.startEdit({ mode: 'edit' }); return true;
-    case 'F3': return go(sh ? 'insertFunction' : ctrl ? 'names' : 'pasteName'); case 'F4': if (ctrl) return false; return go('repeat'); case 'F5': if (ctrl || sh) return false; return go('goTo'); case 'F6': if (ctrl || alt) return false; leave(c, sh); return true; case 'F7': return true;
-    case 'F8': if (alt) return true; c.extend = sh ? (c.extend === 'add' ? 'off' : 'add') : c.extend === 'extend' ? 'off' : 'extend'; c.notify(); return true;
+    case 'F3': return go(sh && ctrl ? 'createNames' : sh ? 'insertFunction' : ctrl ? 'names' : 'pasteName'); case 'F4': if (ctrl) return false; return go('repeat'); case 'F5': if (ctrl || sh) return false; return go('goTo'); case 'F6': if (ctrl || alt) return false; leave(c, sh); return true; case 'F7': return true;
+    case 'F8': if (alt) return true; c.adding = false; c.extend = sh ? (c.extend === 'add' ? 'off' : 'add') : c.extend === 'extend' ? 'off' : 'extend'; c.notify(); return true;
     case 'F9': if (sh || !ctrl) return go('calcNow'); return go('calcNow'); case 'F10': if (sh) { menuKey(c); return true; } return false; case 'F11': if (sh) return go('addSheet', 'left'); if (alt || ctrl) return false; return go('insertChart'); case 'F1': if (ctrl) return go('toggleRibbon'); if (alt) return go('insertChart'); return go('shortcuts'); case 'ContextMenu': menuKey(c); return true;
   }
   if (alt && !ctrl) {

@@ -8,7 +8,7 @@ import { fillDir, flashFill } from '../core/fill.js';
 import type { Attachment, ChartSpec, ChartType, CommentEntry, Drawing, Pivot, SheetMeta, Table, TableView } from '../core/model.js';
 import { adjustDecimals } from '../core/numfmt.js';
 import { recommendChart, recommendCharts } from '../core/chartData.js';
-import { pivotDetails, pivotFields, refreshPivots } from '../core/pivot.js';
+import { pivotDetails, pivotFields, pivotGroup, refreshPivots, savePivot } from '../core/pivot.js';
 import { duplicateSheet } from '../core/sheets.js';
 import type { Sheet } from '../core/sheet.js';
 import { clearAllFilters, filterAt, reapplyFilters, setColumnFilter, sortFiltered, sortRange, toggleSheetFilter } from '../core/sortfilter.js';
@@ -108,7 +108,7 @@ add({
 
   // ---- editing
   openCell: (c) => {
-    { const { r, c: k } = c.sel.active, p = c.sheet.meta.pivots.find((q) => q.extent && inRange(q.extent, r, k)); if (p && drillDown(c, p, r, k)) return; }
+    { const { r, c: k } = c.sel.active, p = pivotAt(c); if (p && drillDown(c, p, r, k)) return; if (p && !c.readOnly && pivotGroup(c.sheet, r, k)) { COMMANDS.pivotGroup(c); return; } }
     const { r, c: k } = c.sel.active, f = fieldAt(c.sheet, r, k), cell = c.sheet.cell(r, k);
     if (f?.type === 'attachment' || (cell?.x?.files && !f)) { if (cell?.x?.files?.length) { c.viewer = { files: cell.x.files, index: 0 }; c.notify(); } else COMMANDS.attach(c, { r, c: k }); return; }
     if (f?.type === 'checkbox' || cell?.x?.checkbox) { COMMANDS.toggleCheck(c, { r, c: k }); return; } if (f?.type === 'rating') return; if (f?.type === 'button') { COMMANDS.pressButton(c, { r, c: k }); return; }
@@ -241,6 +241,10 @@ add({
   insertCheckbox: (c) => { if (!c.guard()) return; const s = c.sheet, on = !!s.cell(c.sel.active.r, c.sel.active.c)?.x?.checkbox; c.run(() => s.wb.transact('Checkbox', () => { E.refuseParts(s, c.sel.ranges); for (const g of c.sel.ranges.map((x) => E.clipToUsed(s, x))) for (let r = g.r1; r <= g.r2; r++) for (let k = g.c1; k <= g.c2; k++) { const v = s.value(r, k); if (!on && typeof v !== 'boolean' && !s.cell(r, k)?.f) E.setValue(s, r, k, false); E.patchExtra(s, r, k, { checkbox: on ? undefined : true }); } })); },
   insertImage: async (c) => { if (!need(c, 'objects')) return; const f = await c.pickFiles('image/*'); for (const x of f) await placeImage(c, x, c.sel.active); c.focus(); },
   placeImage: (c, { file, r, c: k }) => { void placeImage(c, file, { r, c: k }); },
+  /** Open the field list of the PivotTable at the selection. */
+  pivotFields: (c) => { const p = pivotAt(c); if (!p) { c.toast('Select a cell in a PivotTable first.', 'error'); return; } c.ui = { ...c.ui, fields: true }; c.openPanel('pivot', { id: p.id }); },
+  /** Close or open the group at the selection. */
+  pivotGroup: (c) => { const g = pivotGroup(c.sheet, c.sel.active.r, c.sel.active.c); if (g && c.guard([c.sheet.meta.pivots.find((p) => p.id === g.pivot.id)!.extent!])) c.run(() => c.wb.transact(g.collapsed ? 'Expand' : 'Collapse', () => { savePivot(c.wb, c.sheet, g.toggle()); })); },
   /** Ask which fields of the table or PivotTable at the selection get a slicer. */
   insertSlicer: (c) => {
     const { r, c: k } = c.sel.active, t = tableOf(c), p = c.sheet.meta.pivots.find((q) => q.extent && inRange(q.extent, r, k)); if (!need(c, 'objects')) return;
@@ -403,10 +407,12 @@ async function placeImage(c: Controller, f: File, p: Pos) {
   try { const a: Attachment = await c.toAttachment(f), w0 = a.width ?? 240, h0 = a.height ?? 180, k = Math.min(1, 480 / w0, 360 / h0); c.addDrawing({ id: uid(), kind: 'image', src: a.url, alt: f.name, anchor: { r: p.r, c: p.c, dx: 4, dy: 4, w: Math.max(16, w0 * k), h: Math.max(16, h0 * k) }, name: name(c, 'Picture') }); } catch (e) { c.toast(e instanceof Error ? e.message : 'That image could not be read.', 'error'); }
 }
 let drawClip: Drawing | null = null;
+/** The PivotTable at the active cell. */
+export const pivotAt = (c: Controller) => c.sheet.meta.pivots.find((q) => q.extent && inRange(q.extent, c.sel.active.r, c.sel.active.c));
 export function copyDrawing(c: Controller, quiet = false) { const d = c.sheet.meta.drawings.find((x) => x.id === c.drawing); if (d) { drawClip = d; c.clip = null; if (!quiet) void navigator.clipboard?.writeText('').catch(() => {}); c.notify(); } }
 /** Lands at the selected cell, or beside the original while that is still selected. */
 export function pasteDrawing(c: Controller): boolean { const d = drawClip; if (!d || !need(c, 'objects')) return false; const a = d.anchor, anchor = c.drawing ? { ...a, dx: a.dx + 16, dy: a.dy + 16 } : { ...a, r: c.sel.active.r, c: c.sel.active.c, dx: 0, dy: 0 }; c.addDrawing({ ...d, id: uid(), anchor }); drawClip = { ...d, anchor }; return true; }
 export const clearDrawClip = () => { drawClip = null; };
 export const hasDrawClip = () => !!drawClip;
 /** Double-clicking a pivot value lists the records behind it on a new sheet. */
-export function drillDown(c: Controller, p: Pivot, r: number, k: number): boolean { const d = pivotDetails(c.wb, c.sheet, p, r, k); if (!d || !d.rows.length) return false; c.run(() => c.wb.transact('Show Details', () => { const n = c.wb.addSheet(undefined, c.wb.sheets.indexOf(c.sheet)), { source: s, rows } = d; s.headers.forEach((h, i) => c.wb.putCell(n, 0, i, { v: h, s: c.wb.styles.intern({ bold: true }) })); rows.slice(0, 50000).forEach((row, i) => s.headers.forEach((_, j) => { const x = s.sheet.cell(row, s.body.c1 + j); if (x && x.v !== null) c.wb.putCell(n, i + 1, j, { v: x.v, s: s.sheet.styleId(row, s.body.c1 + j) }); })); c.activate(n); })); return true; }
+export function drillDown(c: Controller, p: Pivot, r: number, k: number): boolean { const d = pivotDetails(c.wb, c.sheet, p, r, k); if (!d || !d.rows.length || !structure(c)) return !!d?.rows.length; c.run(() => c.wb.transact('Show Details', () => { const n = c.wb.addSheet(undefined, c.wb.sheets.indexOf(c.sheet)), { source: s, rows } = d; s.headers.forEach((h, i) => c.wb.putCell(n, 0, i, { v: h, s: c.wb.styles.intern({ bold: true }) })); rows.slice(0, 50000).forEach((row, i) => s.headers.forEach((_, j) => { const x = s.sheet.cell(row, s.body.c1 + j); if (x && x.v !== null) c.wb.putCell(n, i + 1, j, { v: x.v, s: s.sheet.styleId(row, s.body.c1 + j) }); })); for (let j = 0; j < s.headers.length; j++) { const w = c.view?.neededWidth(n, j, 0, Math.min(rows.length, 1000)); if (w) E.setSize(n, 'col', [[j, j]], w); } c.activate(n); })); return true; }

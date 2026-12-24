@@ -154,7 +154,7 @@ export interface Sparkline { id: string; r: number; c: number; /** Reference tex
 
 export type PivotAgg = 'sum' | 'count' | 'average' | 'max' | 'min' | 'product' | 'countNums' | 'stdDev' | 'stdDevP' | 'var' | 'varP' | 'countUnique' | 'median';
 export interface PivotField { /** Source column header. */ field: string; group?: 'years' | 'quarters' | 'months' | 'days' | { step: number; start?: number }; sort?: 'asc' | 'desc' | { by: number; desc?: boolean }; subtotal?: boolean; collapsed?: string[] }
-export interface PivotValue { field: string; agg: PivotAgg; name?: string; nf?: string; showAs?: 'normal' | 'percentOfGrand' | 'percentOfRow' | 'percentOfCol' | 'runningTotal' | 'rank' | 'difference' }
+export interface PivotValue { field: string; agg: PivotAgg; name?: string; nf?: string; showAs?: 'normal' | 'percentOfGrand' | 'percentOfRow' | 'percentOfCol' | 'runningTotal' | 'rank' | 'difference'; /** Field along which a running total, rank or difference goes. */ base?: string }
 export interface Pivot {
   id: string; name: string; /** Source reference or table name. */ source: string; r: number; c: number;
   rows: PivotField[]; cols: PivotField[]; values: PivotValue[]; filters: { field: string; values: string[] | null }[];

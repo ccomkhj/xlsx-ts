@@ -7,8 +7,9 @@ import { isDateFormat } from '../core/numfmt.js';
 import { parseInput } from '../core/parseInput.js';
 import { distinctValues, filterAt, setColumnFilter, sortFiltered } from '../core/sortfilter.js';
 import { listItems } from '../core/validation.js';
+import { pivotGroup } from '../core/pivot.js';
 import { dataRange } from '../core/tables.js';
-import { hasDrawClip, pasteDrawing, tableOf } from './commands.js';
+import { hasDrawClip, pasteDrawing, pivotAt, tableOf } from './commands.js';
 import type { Controller, MenuState } from './controller.js';
 import { avatarColor, initials } from './grid/fields.js';
 import { resolveColor } from './grid/colors.js';
@@ -38,6 +39,7 @@ function PickList({ items, cur, onPick }: { items: string[]; cur: string; onPick
 
 function cellItems(c: Controller, m: MenuState): Items {
   const x = (n: string, a?: any) => () => c.exec(n, a), ro = c.readOnly, s = c.sheet, row = m.type === 'row', col = m.type === 'col', { r, c: k } = c.sel.active, cell = s.cell(r, k), t = !row && !col ? tableOf(c) : null, f = fieldAt(s, r, k), inBody = t && r >= dataRange(t).r1 && r <= dataRange(t).r2, n = row ? c.range.r2 - c.range.r1 + 1 : c.range.c2 - c.range.c1 + 1;
+  const pv = !row && !col && !ro ? pivotAt(c) : undefined, pg = pv && pivotGroup(s, r, k);
   const tcol = t ? t.columns[k - t.ref.c1] : null;
   if (ro) return [{ label: 'Copy', icon: 'copy', hint: 'Ctrl+C', run: x('copy') }, inBody && { label: 'Expand record', icon: 'maximize-2', run: x('expandRecord') }];
   return [
@@ -49,6 +51,7 @@ function cellItems(c: Controller, m: MenuState): Items {
       { label: row ? 'Row height…' : 'Column width…', run: x('sizeDialog', row ? 'row' : 'col') }, { label: row ? 'AutoFit height' : 'AutoFit width', run: x('autofit', row ? 'row' : 'col') }, { label: 'Hide', icon: 'eye-off', run: x('hide', row ? 'row' : 'col') }, { label: 'Unhide', icon: 'eye', run: x('unhide', row ? 'row' : 'col') }, { label: 'Group', icon: 'group', run: x('group', row ? 'row' : 'col') }, '-',
       col && { label: 'Sort A to Z', icon: 'arrow-down-a-z', run: x('sort', false) }, col && { label: 'Sort Z to A', icon: 'arrow-up-a-z', run: x('sort', true) }, col && '-', { label: row ? 'Freeze up to this row' : 'Freeze up to this column', icon: 'snowflake', run: x('freeze', row ? { ...s.meta.freeze, r: c.range.r2 + 1 } : { ...s.meta.freeze, c: c.range.c2 + 1 }) },
     ] as Items) : ([
+      ...(pv ? [{ title: pv.name }, pg && { label: pg.collapsed ? `Expand ${pg.label}` : `Collapse ${pg.label}`, icon: pg.collapsed ? 'unfold-vertical' : 'fold-vertical', run: x('pivotGroup') }, { label: 'Show field list', icon: 'table-properties', run: x('pivotFields') }, { label: 'Insert slicer…', icon: 'filter', run: x('insertSlicer') }, { label: 'Refresh PivotTables', icon: 'refresh-cw', run: x('refresh') }, '-'] as Items : []),
       t && tcol && { title: `${t.name} · ${tcol.name}` }, inBody && { label: 'Expand record', icon: 'maximize-2', hint: 'Ctrl+Shift+K', run: x('expandRecord') }, f?.type === 'attachment' && { label: 'Attach files…', icon: 'paperclip', run: x('attach') },
       t && { label: 'Record', icon: 'rows-3', sub: [{ label: 'Insert above', run: x('addRecord', { row: Math.max(r, dataRange(t).r1) }) }, { label: 'Insert below', run: x('addRecord', { row: Math.min(r, dataRange(t).r2) + 1 }) }, { label: 'Duplicate', disabled: !inBody, run: x('duplicateRecord', { table: t.id, row: r }) }, { label: 'Delete', danger: true, disabled: !inBody, run: x('deleteRecords') }] },
       t && { label: 'Field', icon: 'columns-3', sub: [{ label: 'Edit field…', icon: 'pencil', run: x('editField') }, { label: 'Insert left…', run: x('addField', { at: k - t.ref.c1 }) }, { label: 'Insert right…', run: x('addField', { at: k - t.ref.c1 + 1 }) }, { label: 'Delete field', danger: true, run: x('deleteField') }] },

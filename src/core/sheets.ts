@@ -1,4 +1,5 @@
-import { renameTable, uniqueTableName } from './tables.js';
+import type { Operand } from './formula/ast.js';
+import { mapTexts, renameTable, uniqueTableName } from './tables.js';
 import { Formula } from './formula/formula.js';
 import type { Sheet } from './sheet.js';
 import { uid, type Workbook } from './workbook.js';
@@ -14,21 +15,25 @@ export function duplicateSheet(s: Sheet, index = s.wb.sheets.indexOf(s) + 1): Sh
     const renamed = new Map<string, string>();
     const newId = new Map<string, string>(); const tables = m.tables.map((t) => { const name = uniqueTableName(n, t.name.replace(/\d+$/, '') || 'Table'); renamed.set(t.name.toLowerCase(), name); const k = { ...t, id: uid(), name }; newId.set(t.id, k.id); wb.setMeta(n, 'tables', [...n.meta.tables, k]); return k; });
     void tables;
-    const prefix = new RegExp(`(^|[^\\w.'!])(${[...renamed.keys()].map((k) => k.replace(/[.\\]/g, '\\$&')).join('|') || '(?!)'})(?=\\[|\\b)`, 'gi'), own = s.name;
+    // whatever names the sheet or one of its tables means the copy from here on
+    const table = (name: string) => renamed.get(name.trim().toLowerCase()), own = (o: Operand) => (o.t === 'ref' || o.t === 'name') && o.sheet === s.id && !(o.t === 'ref' && o.sheet2 !== undefined);
+    const follow = (f: Formula) => f.mapOps((o) => (o.t === 'sref' ? (table(o.table) ? { ...o, table: table(o.table)! } : o) : own(o) ? { ...o, sheet: n.id } : o));
+    // names of the sheet come along, and names of the workbook for its cells get a copy of their own, as in Excel
+    const names = wb.meta.names.flatMap((x) => { if (x.scope !== undefined && x.scope !== s.id) return []; let ref = x.ref; try { const f = wb.compile(x.ref, 0, 0), g = follow(f); if (g !== f) ref = g.text({ r: 0, c: 0, sheetName: wb.sheetNameOf }); else if (x.scope === undefined) return []; } catch { if (x.scope === undefined) return []; } return x.scope === undefined && wb.meta.names.some((y) => y.scope === s.id && y.name.toLowerCase() === x.name.toLowerCase()) ? [] : [{ ...x, scope: n.id, ref }]; });
+    if (names.length) wb.setWb('names', [...wb.meta.names, ...names]);
     s.each({ r1: 0, c1: 0, r2: s.rowCount - 1, c2: s.colCount - 1 }, (x, r, c) => {
       if (x.p) { if (x.s || x.x) wb.putCell(n, r, c, { v: null, s: x.s, x: x.x }); return; }
       if (!x.f) { wb.putCell(n, r, c, { v: x.v, s: x.s, x: x.x }); return; }
-      const t = wb.formulaText(s, r, c)!, u = renamed.size ? t.replace(prefix, (_, a, k) => a + renamed.get(k.toLowerCase())) : t;
-      let f = u === t && !x.f.ops.some((o) => 'sheet' in o && o.sheet === s.id) ? x.f : wb.compile(u.slice(1), r, c);
-      if (x.f.cse && !f.cse) f = new Formula(f.src, f.ops, f.ast, f.volatile, x.f.cse);
-      wb.putCell(n, r, c, { v: x.v, s: x.s, x: x.x, f });
+      wb.putCell(n, r, c, { v: x.v, s: x.s, x: x.x, f: follow(x.f) });
     });
-    void own;
     for (const k of ['merges', 'freeze', 'cf', 'dv', 'filter', 'sparklines', 'drawings', 'pivots', 'tabColor', 'protection', 'gridlines', 'headings', 'showZeros', 'showFormulas', 'defaultRowHeight', 'defaultColWidth', 'summaryBelow', 'summaryRight', 'print'] as const) {
       const v = m[k] as any; if (v === undefined) continue;
       wb.setMeta(n, k, Array.isArray(v) && k !== 'merges' ? v.map((q: any) => { const id = uid(); if (k === 'pivots') newId.set(q.id, id); return { ...q, id }; }) : v);
     }
     if (n.meta.drawings.some((d) => d.kind === 'slicer')) wb.setMeta(n, 'drawings', n.meta.drawings.map((d) => (d.kind === 'slicer' ? { ...d, slicer: { ...d.slicer, table: d.slicer.table && (newId.get(d.slicer.table) ?? d.slicer.table), pivots: d.slicer.pivots?.map((p) => newId.get(p) ?? p) } } : d)));
+    if (n.meta.pivots.some((p) => table(p.source))) wb.setMeta(n, 'pivots', n.meta.pivots.map((p) => (table(p.source) ? { ...p, source: table(p.source)! } : p)));
+    if (n.meta.tables.some((t) => t.columns.some((q) => q.options?.table && table(q.options.table)))) wb.setMeta(n, 'tables', n.meta.tables.map((t) => ({ ...t, columns: t.columns.map((q) => (q.options?.table && table(q.options.table) ? { ...q, options: { ...q.options, table: table(q.options.table)! } } : q)) })));
+    mapTexts(wb, follow, [n]);
     n.meta = { ...n.meta, zoom: m.zoom };
   });
   return out;

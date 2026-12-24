@@ -230,6 +230,10 @@ class Acc {
 }
 // ---- calculated fields ------------------------------------------------------------------------------------------
 interface Calc { f: Formula; uses: { key: string; field?: string; calc?: Calc }[] }
+/** Texts and field names in the formula of a calculated field. */
+const CALC_NAME = /"(?:[^"]|"")*"|'((?:[^']|'')+)'(?!!)|[A-Za-z_\u0080-\uffff][\w.\u0080-\uffff]*(?![\w.\u0080-\uffff]*\s*[(!])/g;
+/** Calculated fields with one of them renamed, also inside the others. */
+export const renameCalc = (calcs: NonNullable<Pivot['calcs']>, was: string, now: string) => { const q = /^[A-Za-z_\u0080-\uffff][\w.\u0080-\uffff]*$/.test(now) ? now : `'${now.replace(/'/g, "''")}'`; return calcs.map((x) => ({ name: x.name === was ? now : x.name, formula: x.formula.replace(CALC_NAME, (m, t: string | undefined) => (m[0] !== '"' && (t !== undefined ? t.replace(/''/g, "'") : m).toLowerCase() === was.toLowerCase() ? q : m)) })); };
 /** Compile a calculated field. Throws with a readable message. `fields` are the source headers. */
 function compileCalc(wb: Workbook, name: string, calcs: NonNullable<Pivot['calcs']>, fields: string[], busy: string[] = []): Calc {
   const low = name.toLowerCase(), me = calcs.find((x) => x.name.toLowerCase() === low)!, uses: Calc['uses'] = [], is = (x: string, y: string) => x.toLowerCase() === y.toLowerCase();
@@ -238,7 +242,7 @@ function compileCalc(wb: Workbook, name: string, calcs: NonNullable<Pivot['calcs
     const field = fields.find((h) => is(h, n)), other = field === undefined ? calcs.find((x) => is(x.name, n)) : undefined; if (field === undefined && !other) return null;
     const key = `_XF${uses.length}`; uses.push(other ? { key, calc: compileCalc(wb, other.name, calcs, fields, [...busy, low]) } : { key, field }); return key;
   };
-  const text = me.formula.trim().replace(/^=/, '').replace(/"(?:[^"]|"")*"|'((?:[^']|'')+)'(?!!)|[A-Za-z_\u0080-\uffff][\w.\u0080-\uffff]*(?![\w.\u0080-\uffff]*\s*[(!])/g, (m, q: string | undefined) => {
+  const text = me.formula.trim().replace(/^=/, '').replace(CALC_NAME, (m, q: string | undefined) => {
     if (m[0] === '"') return m;
     const k = take(q !== undefined ? q.replace(/''/g, "'") : m); if (k) return k;
     if (q !== undefined) throw new Error(`There is no field called “${q}”.`);
@@ -364,6 +368,10 @@ function lines(root: TNode, fields: PivotField[], mode: 'before' | 'after', gran
   if (grand || !D) out.push({ kind: 'grand', path: [], depth: 0, node: root });
   return out;
 }
+/** Names a field for `PivotValue.base`. A field used twice, such as a date by years and by months, is told apart by its grouping. */
+export const pivotBaseName = (p: Pivot, f: PivotField) => ([...p.rows, ...p.cols].filter((x) => x.field === f.field).length > 1 && typeof f.group === 'string' ? `${f.field}|${f.group}` : f.field);
+/** The field a running total, rank or difference goes along, or undefined when none was chosen or it is gone. */
+export const pivotBase = (p: Pivot, v: PivotValue) => { const b = v.base?.toLowerCase(), l = [...p.rows, ...p.cols]; return b ? l.find((f) => pivotBaseName(p, f).toLowerCase() === b) ?? l.find((f) => f.field.toLowerCase() === b || b.startsWith(f.field.toLowerCase() + '|')) : undefined; };
 /** Value of every body cell, after `showAs`. */
 function evaluator(p: Pivot, b: Built) {
   const raw = (r: TNode, c: TNode, k: number): Scalar => { const i = b.cell(r, c); return i === undefined ? null : b.value(k, i); };
@@ -376,14 +384,17 @@ function evaluator(p: Pivot, b: Built) {
       const t = how === 'percentOfGrand' ? raw(b.rowRoot, b.colRoot, k) : how === 'percentOfRow' ? raw(r, b.colRoot, k) : raw(b.rowRoot, c, k);
       return typeof t !== 'number' ? t : t === 0 ? ERR.DIV0 : v / t;
     }
-    // the remaining modes walk siblings: down the rows, or across the columns when there are no row fields
-    const down = p.rows.length > 0, self = down ? r : c, up = self.parent;
-    if (!up) return null;
-    const key = `${up.id}|${down ? c.id : r.id}`;
+    // the remaining modes walk the items of their base field; without one the items beside this one, down the rows or else across the columns
+    const b0 = pivotBase(p, p.values[k]), ri = p.rows.indexOf(b0!), ci = p.cols.indexOf(b0!), based = ri >= 0 || ci >= 0;
+    const down = based ? ri >= 0 : p.rows.length > 0, line = down ? r : c, below: Item[] = []; let self = line;
+    if (based) { const d = (down ? ri : ci) + 1; if (self.depth < d) return null; while (self.depth > d) { below.unshift(self.item!); self = self.parent!; } }
+    const up = self.parent; if (!up) return null;
+    const under = (s: TNode): TNode | undefined => { let x: TNode | undefined = s; for (const i of below) x = x && [...x.kids.values()].find((q) => q.item === i); return x; };
+    const key = `${up.id}|${down ? c.id : r.id}|${below.map((x) => x.ord).join()}`;
     let m = memo[k].get(key);
     if (!m) {
       memo[k].set(key, (m = new Map()));
-      const sib = up.sorted.map((s) => [s, down ? raw(s, c, k) : raw(r, s, k)] as const);
+      const sib = up.sorted.map((s) => { const x = below.length ? under(s) : s; return [s, !x ? null : down ? raw(x, c, k) : raw(r, x, k)] as const; });
       if (how === 'runningTotal') { let t = 0, e: Scalar = null; for (const [s, x] of sib) { if (typeof x === 'number') t += x; else if (x instanceof CellError) e ??= x; m.set(s, e ?? t); } }
       else if (how === 'rank') { const l = [...new Set(sib.map((x) => x[1]).filter((x): x is number => typeof x === 'number'))].sort((x, y) => y - x), at = new Map(l.map((x, i) => [x, i + 1])); for (const [s, x] of sib) m.set(s, typeof x === 'number' ? at.get(x)! : x); }
       else { let prev: Scalar = null, first = true; for (const [s, x] of sib) { m.set(s, first ? null : x instanceof CellError ? x : prev instanceof CellError ? prev : ((x as number) ?? 0) - ((prev as number) ?? 0)); prev = x; first = false; } }
@@ -577,6 +588,31 @@ export function pivotCaption(sheet: Sheet, r: number, c: number, text: string): 
   const g = p.extent!; let first = true; for (let q = g.r1; q < r && first; q++) for (let k = g.c1; k <= g.c2; k++) if (typeof sheet.value(q, k) === 'number') { first = false; break; } if (!first) return null; // an item that happens to be called like the value
   if (name && (p.values.some((v, k) => k !== i && pivotValueName(v).toLowerCase() === name.toLowerCase()) || pivotFields(sheet.wb, p.source, sheet).some((f) => f.name.toLowerCase() === name.toLowerCase()))) throw new EditError(`The PivotTable already has a field called “${name}”.`);
   return { ...p, values: p.values.map((v, k) => (k === i ? { ...v, name: name || undefined } : v)) };
+}
+/** Fields of PivotTables whose source column got another name. They keep their place, filters and slicers. */
+export function renamePivotField(wb: Workbook, table: { name: string; ref: Range; sheet: Sheet }, was: string, now: string) {
+  const lo = was.toLowerCase(), hit = new Set<string>(), to = (f: string) => (f.toLowerCase() === lo ? now : f), on = <T extends { field: string }>(l: T[]) => l.map((x) => (to(x.field) === x.field ? x : { ...x, field: now }));
+  const quoted = /^[A-Za-z_\u0080-\uffff][\w.\u0080-\uffff]*$/.test(now) ? now : `'${now.replace(/'/g, "''")}'`;
+  const from = (p: Pivot, s: Sheet) => { if (p.source.trim().toLowerCase() === table.name.toLowerCase()) return true; try { const g = wb.evaluate(p.source, s); return g instanceof RangeVal && g.sheet === table.sheet && g.r1 === table.ref.r1 && g.c1 <= table.ref.c2 && g.c2 >= table.ref.c1; } catch { return false; } };
+  for (const s of wb.sheets) if (s.meta.pivots.some((p) => from(p, s))) wb.setMeta(s, 'pivots', s.meta.pivots.map((p) => {
+    if (!from(p, s)) return p; hit.add(p.id); const caps = p.values.map(pivotValueName), values = on(p.values).map((v) => (v.base ? { ...v, base: v.base.toLowerCase().startsWith(lo + '|') ? now + v.base.slice(lo.length) : to(v.base) } : v)), next = values.map(pivotValueName);
+    const calcs = p.calcs?.map((x) => ({ ...x, formula: x.formula.replace(CALC_NAME, (m, q: string | undefined) => (m[0] !== '"' && (q !== undefined ? q.replace(/''/g, "'") : m).toLowerCase() === lo ? quoted : m)) }));
+    const look = (l: string[]) => l.map((x) => { const [a, cap, ...rest] = x.split('\u0002'), i = cap === undefined ? -1 : caps.indexOf(cap); return i < 0 ? x : [a, next[i], ...rest].join('\u0002'); });
+    return { ...p, rows: on(p.rows), cols: on(p.cols), filters: on(p.filters), values, ...(p.slices ? { slices: on(p.slices) } : {}), ...(calcs ? { calcs } : {}), ...(p.formats ? { formats: p.formats.map((f) => ({ ...f, rows: look(f.rows), cols: look(f.cols) })) } : {}) };
+  }));
+  if (hit.size) for (const s of wb.sheets) if (s.meta.drawings.some((d) => d.kind === 'slicer' && d.slicer.pivots?.some((x) => hit.has(x)) && to(d.slicer.field) !== d.slicer.field)) wb.setMeta(s, 'drawings', s.meta.drawings.map((d) => (d.kind === 'slicer' && d.slicer.pivots?.some((x) => hit.has(x)) ? { ...d, slicer: { ...d.slicer, field: to(d.slicer.field) } } : d)));
+}
+/** The group at a cell of a pivot table that can be opened or closed, or null. */
+export function pivotGroup(sheet: Sheet, r: number, c: number): { pivot: Pivot; label: string; collapsed: boolean; toggle(): Pivot } | null {
+  const p = sheet.meta.pivots.find((x) => x.extent && inRange(x.extent, r, c)); if (!p || (p.rows.length < 2 && p.cols.length < 2)) return null;
+  let res: PivotResult; try { res = computePivot(sheet.wb, p, sheet); } catch { return null; }
+  const i = r - p.r - res.bodyRow, j = c - p.c - res.bodyCol, side = i >= 0 && j < 0 ? 'rows' : j >= 0 && i < 0 ? 'cols' : null; if (!side || sheet.value(r, c) === null) return null;
+  // a header names the group it stands on: on the row of a field, the group of that field
+  const lines = side === 'rows' ? res.rowLines : res.colLines, l = lines[side === 'rows' ? i : j]; if (!l?.path.length) return null;
+  const tab = p.layout === 'tabular', fields = p[side], depth = side === 'cols' ? (l.kind === 'item' || l.kind === 'subtotal' || l.kind === 'group' ? Math.min(l.depth, p.cols.length - (res.bodyRow - (r - p.r)) + (p.values.length > 1 ? 1 : 0)) : -1) : tab ? Math.min(c - p.c, l.depth) : l.depth;
+  if (depth < 0 || depth >= fields.length - 1) return null; const path = l.path.slice(0, depth + 1), label = path[depth], key = pivotItemKey(path), now = fields[depth].collapsed ?? [], collapsed = now.includes(key) || now.includes(label);
+  const all = (n: string[]) => ({ ...p, [side]: fields.map((f, k) => (k === depth ? { ...f, collapsed: n.length ? n : undefined } : f)) });
+  return { pivot: p, label, collapsed, toggle: () => all(collapsed ? now.filter((x) => x !== key && x !== label) : [...now, key]) };
 }
 /** Delete a pivot table and everything it wrote. */
 export function removePivot(wb: Workbook, sheet: Sheet, id: string) {

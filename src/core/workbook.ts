@@ -129,7 +129,9 @@ export class Workbook {
     if (!n) return null;
     let f = this.nameIx!.compiled.get(n);
     if (f === undefined) {
-      try { f = this.compile(n.ref, 0, 0); } catch { f = null; }
+      // relative parts are written for A1: a cell to the left or above is written from the other side of the sheet
+      const half = (o: Ref, a: 'r1' | 'c1', b: 'r2' | 'c2', max: number) => (!o[a === 'r1' ? 'ar1' : 'ac1'] && !o[b === 'r2' ? 'ar2' : 'ac2'] && Math.min(o[a], o[b]) > max / 2 ? { [a]: o[a] - max, [b]: o[b] - max } : null);
+      try { f = this.compile(n.ref, 0, 0).mapRefs((o) => { const r = half(o, 'r1', 'r2', MAX_ROWS), c = half(o, 'c1', 'c2', MAX_COLS); return r || c ? { ...o, ...r, ...c } : o; }); } catch { f = null; }
       this.nameIx!.compiled.set(n, f);
     }
     return f;
