@@ -77,6 +77,10 @@ export function readColor(n: XNode | undefined, p: Palette): string | undefined 
   return undefined;
 }
 
+/** The same for cell formats: a theme colour stays one, so that it follows when the workbook gets another theme. */
+export function readStyleColor(n: XNode | undefined, p: Palette): string | undefined {
+  const c = readColor(n, p), th = n?.num('theme'); if (!c || th === undefined || n!.a('rgb')) return c; const t = Math.round((n!.num('tint') ?? 0) * 1e4) / 1e4; return `theme:${th}${t ? ':' + t : ''}`;
+}
 const SCHEME: Record<string, number> = { lt1: 0, bg1: 0, dk1: 1, tx1: 1, lt2: 2, bg2: 2, dk2: 3, tx2: 3, accent1: 4, accent2: 5, accent3: 6, accent4: 7, accent5: 8, accent6: 9, hlink: 10, folHlink: 11 };
 const PRESET: Record<string, string> = { black: '#000000', white: '#ffffff', red: '#ff0000', green: '#008000', blue: '#0000ff', yellow: '#ffff00', gray: '#808080', grey: '#808080', orange: '#ffa500', purple: '#800080', cyan: '#00ffff', magenta: '#ff00ff', lime: '#00ff00', navy: '#000080', teal: '#008080', maroon: '#800000', olive: '#808000', silver: '#c0c0c0', darkGray: '#a9a9a9', lightGray: '#d3d3d3' };
 /** Colour inside a DrawingML solidFill (or any element holding one colour choice). */

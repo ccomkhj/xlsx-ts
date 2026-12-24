@@ -44,7 +44,7 @@ function flag(c: CanvasRenderingContext2D, x: number, y: number, r: number) { c.
 export function checkbox(c: CanvasRenderingContext2D, b: Box, on: boolean, t: GridTheme, z: number, align: 'left' | 'center' | 'right' = 'center') {
   const s = Math.min(15 * z, b.h - 4), x = align === 'left' ? b.x + 4 * z : align === 'right' ? b.x + b.w - s - 5 * z : b.x + (b.w - s) / 2, y = b.y + (b.h - s) / 2;
   rr(c, x + 0.5, y + 0.5, s - 1, s - 1, 3 * z);
-  if (on) { c.fillStyle = t.accent; c.fill(); c.strokeStyle = '#fff'; c.lineWidth = Math.max(1.5, 1.8 * z); c.beginPath(); c.moveTo(x + s * 0.24, y + s * 0.52); c.lineTo(x + s * 0.43, y + s * 0.71); c.lineTo(x + s * 0.77, y + s * 0.31); c.stroke(); }
+  if (on) { c.fillStyle = t.accent; c.fill(); c.strokeStyle = t.onAccent ?? '#fff'; c.lineWidth = Math.max(1.5, 1.8 * z); c.beginPath(); c.moveTo(x + s * 0.24, y + s * 0.52); c.lineTo(x + s * 0.43, y + s * 0.71); c.lineTo(x + s * 0.77, y + s * 0.31); c.stroke(); }
   else { c.strokeStyle = t.ctl; c.lineWidth = 1.2; c.stroke(); }
   return { x, y, w: s, h: s };
 }
@@ -99,7 +99,7 @@ export function paintField(c: CanvasRenderingContext2D, col: TableColumn, v: Sca
     }
     case 'button': {
       const lab = col.options?.buttonLabel ?? 'Open', w = Math.min(b.w - pad * 2, measure(font, lab) + 20 * z), h = Math.min(20 * z, b.h - 3), x = b.x + (b.w - w) / 2, y = mid - h / 2;
-      rr(c, x, y, w, h, 4 * z); c.fillStyle = t.accent; c.fill(); c.fillStyle = '#fff'; c.font = font; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(ellipsis(font, lab, w - 8), x + w / 2, mid + 0.5);
+      rr(c, x, y, w, h, 4 * z); c.fillStyle = t.accent; c.fill(); c.fillStyle = t.onAccent ?? '#fff'; c.font = font; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(ellipsis(font, lab, w - 8), x + w / 2, mid + 0.5);
       hits?.push({ box: { x, y, w, h }, kind: 'button', index: 0 }); return true;
     }
     case 'barcode': {

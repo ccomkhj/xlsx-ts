@@ -1,14 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as RKey, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { rangeName, type Range } from '../core/address.js';
-import { THEME, tint } from '../core/tables.js';
+import { THEME, type Palette } from '../core/tables.js';
+import type { Skin } from '../core/themes.js';
+import { resolveColor } from './grid/colors.js';
 import { absRef } from './commands.js';
 import type { HostLook } from './grid/embed.js';
 import type { Controller } from './controller.js';
 import { ICONS, type IconName } from './icons.js';
 import { keyLabel } from './keyboard.js';
 
-export interface UiContext { ctl: Controller; dark: boolean; accent: string; portal: HTMLElement | null; /** Look of the page, when only the cells are shown. */ host?: HostLook | null }
+export interface UiContext { ctl: Controller; dark: boolean; accent: string; skin?: Skin | null; palette?: Palette; portal: HTMLElement | null; /** Look of the page, when only the cells are shown. */ host?: HostLook | null }
 export const Ctx = createContext<UiContext>(null as unknown as UiContext);
 export const useUi = () => useContext(Ctx);
 /** Controller of the surrounding spreadsheet; re-renders on every change. */
@@ -167,18 +169,19 @@ export function FormulaBox({ value, onChange, title, placeholder, auto }: { valu
 
 const STD = ['#c00000', '#ff0000', '#ffc000', '#ffff00', '#92d050', '#00b050', '#00b0f0', '#0070c0', '#002060', '#7030a0'];
 /** Theme colours with tints, standard colours, recents and a custom picker. */
-export function Colors({ value, onPick, none = 'No fill' }: { value?: string; onPick: (c: string | null) => void; none?: string | null }) {
-  const { ctl } = useUi(), th = ctl.wb.meta.theme ?? THEME, base = th.slice(0, 10), rows = [0, 0.8, 0.6, 0.4, -0.25, -0.5], recent = RECENT.slice(0, 10);
+/** With `live`, theme colours are handed over as such, so that what is coloured with them follows the theme. */
+export function Colors({ value, onPick, none = 'No fill', live }: { value?: string; onPick: (c: string | null) => void; none?: string | null; live?: boolean }) {
+  const { ctl } = useUi(), th = live ? ctl.palette : ctl.wb.meta.theme ?? ctl.look.skin?.palette, base = (th ?? THEME).slice(0, 10), rows = [0, 0.8, 0.6, 0.4, -0.25, -0.5], recent = RECENT.slice(0, 10);
   const pick = (c: string | null) => { if (c && !STD.includes(c)) { const i = RECENT.indexOf(c); if (i >= 0) RECENT.splice(i, 1); RECENT.unshift(c); } onPick(c); };
-  const sw = (c: string, k: string) => <button key={k} type="button" className={cx('xts-swatch', value === c && 'xts-on')} style={{ background: c }} title={c} aria-label={c} onMouseDown={keep} onClick={() => pick(c)} />;
-  const shade = (c: string, t: number, i: number) => (i === 0 && t ? tint(c, -({ 0.8: 0.05, 0.6: 0.15, 0.4: 0.25, '-0.25': 0.35, '-0.5': 0.5 } as any)[t]) : i === 1 && t ? tint(c, ({ 0.8: 0.5, 0.6: 0.35, 0.4: 0.25, '-0.25': 0.15, '-0.5': 0.05 } as any)[t]) : t ? tint(c, t) : c);
+  const show = (c: string) => resolveColor(c, th) ?? c, at = value && show(value), sw = (c: string, k: string) => { const h = show(c); return <button key={k} type="button" className={cx('xts-swatch', at === h && 'xts-on')} style={{ background: h }} title={h} aria-label={h} onMouseDown={keep} onClick={() => pick(live ? c : h)} />; };
+  const shade = (t: number, i: number) => { const k = i === 0 && t ? -({ 0.8: 0.05, 0.6: 0.15, 0.4: 0.25, '-0.25': 0.35, '-0.5': 0.5 } as any)[t] : i === 1 && t ? ({ 0.8: 0.5, 0.6: 0.35, 0.4: 0.25, '-0.25': 0.15, '-0.5': 0.05 } as any)[t] : t; return `theme:${i}${k ? ':' + k : ''}`; };
   return (
     <div className="xts-colors">
       {none && <button type="button" className="xts-menu-item" onMouseDown={keep} onClick={() => pick(null)}><span className="xts-menu-ic"><Icon name="ban" size={14} /></span>{none}</button>}
-      <div className="xts-menu-title">Theme colors</div>{rows.map((t, r) => <div key={r} className="xts-swatches">{base.map((c, i) => sw(shade(c, t, i), `${r}-${i}`))}</div>)}
+      <div className="xts-menu-title">Theme colors</div>{rows.map((t, r) => <div key={r} className="xts-swatches">{base.map((_, i) => sw(shade(t, i), `${r}-${i}`))}</div>)}
       <div className="xts-menu-title">Standard colors</div><div className="xts-swatches">{STD.map((c) => sw(c, c))}</div>
       {recent.length > 0 && <><div className="xts-menu-title">Recent</div><div className="xts-swatches">{recent.map((c) => sw(c, 'r' + c))}</div></>}
-      <label className="xts-menu-item xts-custom-color"><span className="xts-menu-ic"><Icon name="pipette" size={14} /></span>More colors…<input type="color" value={value && /^#[0-9a-f]{6}$/i.test(value) ? value : '#1f6feb'} onChange={(e) => { onPick(e.target.value); }} onBlur={(e) => pick(e.target.value)} /></label>
+      <label className="xts-menu-item xts-custom-color"><span className="xts-menu-ic"><Icon name="pipette" size={14} /></span>More colors…<input type="color" value={at && /^#[0-9a-f]{6}$/i.test(at) ? at : '#1f6feb'} onChange={(e) => { onPick(e.target.value); }} onBlur={(e) => pick(e.target.value)} /></label>
     </div>
   );
 }

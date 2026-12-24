@@ -59,7 +59,7 @@ function cellItems(c: Controller, m: MenuState): Items {
       { label: 'Sort', icon: 'arrow-down-a-z', sub: sortMenu(c).slice(0, 3) }, { label: 'Filter', icon: 'filter', sub: [{ label: "By this cell's value", run: x('filterByCell', 'value') }, { label: "By this cell's color", run: x('filterByCell', 'bg') }, { label: "By this cell's font color", run: x('filterByCell', 'font') }, '-', { label: 'Clear filters', run: x('clearFilters') }] }, { label: 'Conditional formatting', icon: 'palette', sub: cfMenu(c) }, '-',
       { label: cell?.x?.thread ? 'Open comments' : 'New comment', icon: 'message-square-plus', hint: 'Ctrl+Alt+M', run: x('comment') }, { label: cell?.x?.note ? 'Edit note' : 'New note', icon: 'sticky-note', hint: 'Shift+F2', run: x('note') }, { label: cell?.x?.link ? 'Edit link…' : 'Link…', icon: 'link', hint: 'Ctrl+K', run: x('insertLink') }, !f && { label: 'Attach files…', icon: 'paperclip', run: x('attach') }, '-',
       !t && { label: 'Define name…', icon: 'tag', run: x('defineName') }, { label: 'Pick from list…', icon: 'list', hint: 'Alt+Down', run: x('openList') },
-    ] as Items)), { label: 'Format cells…', icon: 'settings-2', hint: 'Ctrl+1', run: x('formatCells') },
+    ] as Items)), { label: 'Design…', icon: 'palette', run: x('design') }, { label: 'Format cells…', icon: 'settings-2', hint: 'Ctrl+1', run: x('formatCells') },
   ];
 }
 function quickItems(c: Controller): Items {
@@ -93,7 +93,7 @@ function FilterMenu({ r, col, close }: { r: number; col: number; close: () => vo
     const keep = q ? shown.filter((v) => sel.has(v.text)) : vals.filter((v) => sel.has(v.text)); if (keep.length === vals.length) apply(null); else if (!keep.length) return; else apply({ values: keep.map((v) => v.text) });
   };
   const flip = (k: string[]) => { const n = new Set(sel), on = k.every((x) => n.has(x)); for (const x of k) if (on) n.delete(x); else n.add(x); setSel(n); };
-  const sort = (desc: boolean, extra: any = {}) => { close(); if (c.allowed('sort') && c.guard([t.body])) c.run(() => sortFiltered(s, t, col, desc, extra)); }, sw = (k: string) => <i className="xts-cfsw" style={{ background: resolveColor(k, c.wb.meta.theme) }} />, names = kind === 'text' ? ['Sort A to Z', 'Sort Z to A'] : kind === 'date' ? ['Sort oldest to newest', 'Sort newest to oldest'] : ['Sort smallest to largest', 'Sort largest to smallest'];
+  const sort = (desc: boolean, extra: any = {}) => { close(); if (c.allowed('sort') && c.guard([t.body])) c.run(() => sortFiltered(s, t, col, desc, extra)); }, sw = (k: string) => <i className="xts-cfsw" style={{ background: resolveColor(k, c.palette) }} />, names = kind === 'text' ? ['Sort A to Z', 'Sort Z to A'] : kind === 'date' ? ['Sort oldest to newest', 'Sort newest to oldest'] : ['Sort smallest to largest', 'Sort largest to smallest'];
   return (
     <div className="xts-filter">
       <Menu onDone={() => {}} items={[{ label: names[0], icon: 'arrow-down-a-z', run: () => sort(false) }, { label: names[1], icon: 'arrow-up-a-z', run: () => sort(true) }, (colors.bg.length > 0 || colors.fg.length > 0) && { label: 'Sort by color', icon: 'palette', sub: [...colors.bg.map((k) => ({ label: 'Cell color on top', swatch: sw(k), run: () => sort(false, { by: 'bg', color: k }) })), ...colors.fg.map((k) => ({ label: 'Font color on top', swatch: sw(k), run: () => sort(false, { by: 'font', color: k }) }))] }, '-',

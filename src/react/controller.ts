@@ -1,4 +1,6 @@
 import { cellImage, imageHost } from './grid/cellImage.js';
+import type { Skin, ThemeChoice } from '../core/themes.js';
+import type { Palette } from '../core/tables.js';
 import type { SheetCsvOptions } from '../core/io/csv.js';
 import { cellRange, colName, contains, inRange, intersects, MAX_COLS, MAX_ROWS, normRange, parseRange, quoteSheet, rangeName, sameRange, shiftRange, type Axis, type Range } from '../core/address.js';
 import type { Collab } from '../core/collab.js';
@@ -240,6 +242,9 @@ export class Controller {
 
   // ---- only the cells, inside another page ----
   get cells() { return !!this.options.cells; }
+  /** A theme shown for a moment, while the pointer is on it in a list; `null` is no theme. */ preview: ThemeChoice | null | undefined;
+  /** Look in effect, and the colours that `theme:4` and the like stand for on screen. */ look: { name: string; skin: Skin | null; /** Themes to choose from. */ list: ThemeChoice[]; dark: boolean } = { name: '', skin: null, list: [], dark: false };
+  private pal: Palette | undefined; get palette(): Palette | undefined { return this.pal ?? this.wb.meta.theme; } set palette(p: Palette | undefined) { this.pal = p; }
   get canAddColumns() { return !this.options.fixedColumns; }
   /** The user has been in the cells. */ touched = false;
   /** In use: the cells, or something that belongs to them, have the keyboard. */
@@ -766,7 +771,7 @@ export class Controller {
 class Refused extends Error {}
 const UNGROUP = 'This works on one sheet at a time. Ungroup the sheets first: right-click a sheet tab.';
 /** Commands that change every sheet of a group. Typing, clearing, pasting, filling and formats do so by themselves. */
-const GROUPED = new Set('insertRows insertCols insertCells deleteRows deleteCols deleteCells setSize autofit hide unhide group ungroup outline borders setPage printArea pageBreak gridlines showFormulas freeze fill autoSum quickTotal insertCheckbox toggleCheck deleteBlankRows'.split(' '));
+const GROUPED = new Set('decorate insertRows insertCols insertCells deleteRows deleteCols deleteCells setSize autofit hide unhide group ungroup outline borders setPage printArea pageBreak gridlines showFormulas freeze fill autoSum quickTotal insertCheckbox toggleCheck deleteBlankRows'.split(' '));
 /** Commands that Excel, too, offers for a single sheet only. */
 const SINGLE_SHEET = new Set('sort sortDialog sortDialogFor toggleFilter filterByCell insertTable createTable insertChart addChart recommendedCharts insertPivot insertSlicer addSlicers insertSparkline insertImage placeImage insertShape insertLink conditional manageRules validation removeDuplicates textToColumns flashFill quickAnalysis goalSeek whatIf subtotal protect deleteSheet duplicateSheet hideSheet comment dropCells insertMoved addField addRecord setCell attach'.split(' '));
 export const KEEP_EDIT = new Set<string>(['zoom', 'toggleFormulaBar']);

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { formatValue } from '../core/numfmt.js';
 import { selectionStats } from '../core/tools.js';
+import { Decorations } from './Design.js';
 import { ColorBtn, FORMATS, kindName } from './Ribbon.js';
 import { Btn, Colors, Drop, DropMenu, Menu, useCtl, useUi } from './ui.js';
 
@@ -26,9 +27,10 @@ export function CellsBar() {
     {!c.readOnly && <>
       <Drop title="Number format" label={kindName(c.activeFormat)} className="xts-combo" width={230} caret>{(close: () => void) => <Menu onDone={close} items={FORMATS.map(([l, f, i]) => ({ label: l, icon: i, on: kindName(c.activeFormat) === l || undefined, run: x('numFmt', f) }))} />}</Drop><span className="xts-sep" />
       <Btn icon="bold" title="Bold" hint="Ctrl+B" on={!!st.bold} onClick={x('bold')} /><Btn icon="italic" title="Italic" hint="Ctrl+I" on={!!st.italic} onClick={x('italic')} />
-      <ColorBtn icon="paint-bucket" title="Fill color" color={lastFill} onUse={x('style', { bg: lastFill })}>{(close) => <Colors value={st.bg} onPick={(k) => { if (k) lastFill = k; c.exec('style', { bg: k, pattern: null, patternColor: null }); close(); }} />}</ColorBtn>
-      <ColorBtn icon="baseline" title="Font color" color={lastFont} onUse={x('style', { color: lastFont })}>{(close) => <Colors value={st.color} none="Automatic" onPick={(k) => { if (k) lastFont = k; c.exec('style', { color: k }); close(); }} />}</ColorBtn>
+      <ColorBtn icon="paint-bucket" title="Fill color" color={lastFill} onUse={x('style', { bg: lastFill })}>{(close) => <Colors live value={st.bg} onPick={(k) => { if (k) lastFill = k; c.exec('style', { bg: k, pattern: null, patternColor: null }); close(); }} />}</ColorBtn>
+      <ColorBtn icon="baseline" title="Font color" color={lastFont} onUse={x('style', { color: lastFont })}>{(close) => <Colors live value={st.color} none="Automatic" onPick={(k) => { if (k) lastFont = k; c.exec('style', { color: k }); close(); }} />}</ColorBtn>
       <DropMenu icon={st.align === 'center' ? 'text-align-center' : st.align === 'right' ? 'text-align-end' : 'text-align-start'} title="Alignment" items={() => [{ label: 'Left', icon: 'text-align-start', on: st.align === 'left' || undefined, run: x('align', 'left') }, { label: 'Center', icon: 'text-align-center', on: st.align === 'center' || undefined, run: x('align', 'center') }, { label: 'Right', icon: 'text-align-end', on: st.align === 'right' || undefined, run: x('align', 'right') }, '-', { label: 'Wrap text', icon: 'text-wrap', on: !!st.wrap || undefined, run: x('wrap') }]} />
+      <Drop icon="palette" title="Design" width={286}>{(close: () => void) => <div className="xts-pad"><Decorations onDone={close} />{!!c.look.list.length && <Btn icon="palette" label="Themes and more…" title="Themes and more" className="xts-wide" onClick={() => { close(); c.openPanel('design'); }} />}</div>}</Drop>
       <Btn icon="ellipsis" title="More" onClick={(e) => { const b = e.currentTarget.getBoundingClientRect(); c.focus(); c.openMenu({ type: 'cell', x: b.left, y: b.bottom + 6, r: a.r, c: a.c }); }} />
     </>}
     {!!stats?.nums && stats.nums > 1 && <>{!c.readOnly && <span className="xts-sep" />}<button type="button" className="xts-stat" title="Copy sum" onMouseDown={(e) => e.preventDefault()} onClick={copy('Sum', fmt(stats.sum))}>Sum <b>{fmt(stats.sum)}</b></button><button type="button" className="xts-stat" title="Copy average" onMouseDown={(e) => e.preventDefault()} onClick={copy('Average', fmt(stats.avg))}>Avg <b>{fmt(stats.avg)}</b></button></>}

@@ -4,11 +4,11 @@ import type { ChartSpec } from '../../core/model.js';
 import { boxplot, candles, cartesian, histo, scatter, seriesLegend, waterfall, waterfallColors, waterfallSteps } from './cartesian.js';
 import { Txt, type Env, type Hit, type LegendItem, type Plot } from './frame.js';
 import { categoryLegend, funnel, gauge, heatmap, heatScale, pie, pieOutside, radar, treemap } from './shapes.js';
-import { colorAt, compact, F, fit, FONT, mix, textW, themeFor, wrap, type Box, type Theme } from './util.js';
+import { colorAt, compact, F, fit, FONT, mix, textW, themeFor, wrap, type Box, type Theme, type ChartTheme } from './util.js';
 
 export { colorAt, themeFor } from './util.js';
 export interface ChartViewProps {
-  chart: ResolvedChart; spec: ChartSpec; width: number; height: number; theme?: 'light' | 'dark';
+  chart: ResolvedChart; spec: ChartSpec; width: number; height: number; /** `light`, `dark`, or `{ dark, paper, ink, line, palette }`. */ theme?: ChartTheme;
   /** Tooltip, legend toggling and keyboard access. Default true. */ interactive?: boolean;
   /** Entrance animation; always off when the reader prefers reduced motion. Default true. */ animate?: boolean;
   className?: string; /** Accessible name; defaults to the title and a short summary. */ alt?: string;
@@ -28,7 +28,7 @@ function legendOf(env: Env): LegendItem[] {
 }
 
 /** Pure layout: turns data and size into positioned SVG. Uses estimated text widths, so it also runs on a server. */
-function build(chart: ResolvedChart, spec: ChartSpec, w: number, h: number, mode: 'light' | 'dark', hidden: ReadonlySet<string>, id: string): Scene {
+function build(chart: ResolvedChart, spec: ChartSpec, w: number, h: number, mode: ChartTheme, hidden: ReadonlySet<string>, id: string): Scene {
   const T = themeFor(mode, spec.background), small = w < 320 || h < 200, tiny = w < 170 || h < 110, fs = small ? 10 : 11;
   const env: Env = { chart, spec, w, h, T, L: chart.locale, hidden, id, fs, color: (i, own) => colorAt(T, spec.palette, i, own) };
   const pad = tiny ? 6 : small ? 10 : 16, box: Box = { x: pad, y: pad, w: w - 2 * pad, h: h - 2 * pad }, head: ReactNode[] = [];
@@ -170,12 +170,12 @@ function serial(n: ReactNode): string {
   return inner ? `<${n.type}${a}>${inner}</${n.type}>` : `<${n.type}${a}/>`;
 }
 /** Standalone SVG document of a chart, for files, printing or drawing to a canvas. */
-export function chartToSvgString(chart: ResolvedChart, spec: ChartSpec, w: number, h: number, theme: 'light' | 'dark' = 'light'): string {
+export function chartToSvgString(chart: ResolvedChart, spec: ChartSpec, w: number, h: number, theme: ChartTheme = 'light'): string {
   const s = build(chart, spec, w, h, theme, new Set(), 'xc');
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${F(w)}" height="${F(h)}" viewBox="0 0 ${F(w)} ${F(h)}" font-family="${esc(FONT)}" role="img" aria-label="${esc(s.label)}">${serial(shell(s))}</svg>`;
 }
 /** Rasterise a chart in the browser. */
-export async function chartToPng(chart: ResolvedChart, spec: ChartSpec, w: number, h: number, o: { theme?: 'light' | 'dark'; scale?: number } = {}): Promise<Blob> {
+export async function chartToPng(chart: ResolvedChart, spec: ChartSpec, w: number, h: number, o: { theme?: ChartTheme; scale?: number } = {}): Promise<Blob> {
   const img = new Image(), k = o.scale ?? 2;
   img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(chartToSvgString(chart, spec, w, h, o.theme));
   await img.decode();

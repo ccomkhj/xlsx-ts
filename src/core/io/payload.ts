@@ -1,11 +1,12 @@
 import type { ErrorCode } from '../errors.js';
-import type { Attachment, AutoFilter, CellExtra, CfRule, DefinedName, Drawing, Pivot, Protection, Table, TableColumn, TableView, UserInfo, Validation } from '../model.js';
+import type { Attachment, AutoFilter, CellExtra, CfRule, DefinedName, Drawing, Pivot, Protection, SheetMeta, Table, TableColumn, TableView, UserInfo, Validation } from '../model.js';
+import type { ThemeChoice } from '../themes.js';
 
 /**
  * What Excel has no place for, stored as JSON inside a customXml part. Excel keeps such parts when it saves the
  * file again, so entries tied to cells carry the text the cell showed, letting the reader notice moved cells.
  */
-export interface Payload { v: 1; users?: UserInfo[]; /** Names whose definition cannot be stored; `scope` is a sheet index. */ names?: DefinedName[]; protected?: { hash?: string; salt?: string }; sheets: SheetPayload[] }
+export interface Payload { v: 1; design?: ThemeChoice; users?: UserInfo[]; /** Names whose definition cannot be stored; `scope` is a sheet index. */ names?: DefinedName[]; protected?: { hash?: string; salt?: string }; sheets: SheetPayload[] }
 export interface SheetPayload {
   name: string;
   /** row, column, extras without a native form, text shown in the cell, true when that text stands in for an empty cell. */
@@ -17,6 +18,7 @@ export interface SheetPayload {
   /** Error values unknown to the file format. */
   errs?: [number, number, ErrorCode][];
   tables?: { id: string; name: string; columns: Pick<TableColumn, 'id' | 'name' | 'type' | 'options' | 'description'>[]; views?: TableView[]; filter?: AutoFilter | null; native: boolean; table?: Table }[];
+  background?: SheetMeta['background'];
   pivots?: Pivot[]; filter?: AutoFilter; protection?: Protection;
   /** Position in the list and original, for items whose native form is only an approximation. */
   drawings?: [number, Drawing][]; cf?: [number, CfRule][]; dv?: [number, Validation][];

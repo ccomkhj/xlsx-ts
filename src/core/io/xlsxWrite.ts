@@ -13,6 +13,7 @@ import type { Workbook } from '../workbook.js';
 import { chartXml } from './chartXml.js';
 import { FormulaWriter } from './fileFormula.js';
 import { fromBase64, isImportedHash } from './password.js';
+import { isTheme } from '../themes.js';
 import { APP_NAME, defaultIconPoints, EMU, ICONS, ICONS_X14, PAYLOAD_NS, pxToColWidth, type Payload, type SheetPayload } from './payload.js';
 import { DEFAULT_THEME, hexColor, resolveColor, themeXml } from './theme.js';
 import { attrs, el, esc, escAttr, escText, XML_HEAD } from './xml.js';
@@ -233,6 +234,7 @@ class Writer {
       pkg.add(p, `${XML_HEAD}<externalLink xmlns="${MAIN}"><externalBook xmlns:r="${REL}" r:id="${id}">${b.sheets.size ? `<sheetNames>${[...b.sheets].map((n) => `<sheetName val="${escAttr(n)}"/>`).join('')}</sheetNames>` : ''}</externalBook></externalLink>`, CT + 'externalLink+xml');
     }
     const m = wb.meta, active = Math.max(0, this.active);
+    if (m.design && isTheme(m.design)) this.payload.design = m.design;
     if (m.users.length) this.payload.users = m.users;
     if (m.protected && !this.password(m.protected, 'workbook')) this.payload.protected = m.protected;
     pkg.add(WB, `${XML_HEAD}<workbook xmlns="${MAIN}" xmlns:r="${REL}"><fileVersion appName="xl" lastEdited="7" lowestEdited="7" rupBuild="22228"/><workbookPr defaultThemeVersion="166925"/>`
@@ -250,7 +252,7 @@ class Writer {
   /** Workbook extras as a custom XML part; Excel carries it along untouched. */
   private custom(WB: string) {
     const p = this.payload;
-    const used = p.users || p.names || p.protected || p.sheets.some((s) => Object.keys(s).length > 1);
+    const used = p.design || p.users || p.names || p.protected || p.sheets.some((s) => Object.keys(s).length > 1);
     if (!used) return;
     const json = JSON.stringify(p).replace(/[\ufffe\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16));
     this.pkg.rel(WB, 'customXml', '../customXml/item1.xml');
@@ -432,6 +434,7 @@ class Writer {
     }
     if (m.drawings.length) this.drawings(s, sp, path, out);
     if (notes.length) this.comments(s, notes, path, out);
+    const back = m.background; if (back) { const im = (back.strength ?? 0.25) >= 0.99 ? this.image(back.src) : {}; if (im.path) out.add(`<picture r:id="${this.pkg.rel(path, 'image', '../' + im.path.slice(3))}"/>`); else sp.background = back; } // Excel shows such pictures at full strength only
     this.tables(s, tables, sp, path, out);
     const sparks = this.sparklines(s);
     if (cfExt || sparks) out.add(`<extLst>${cfExt}${sparks}</extLst>`);

@@ -169,9 +169,9 @@ export class GridView {
     if (this.dead || !this.width || (!this.height && !this.ctl.cells)) return;
     useBase(this.theme); this.measure(); this.headers(); this.fitCells(); if (!this.height) return; if (this.end) this.scrollTo(this.scrollX, this.scrollY);
     const s = this.sheet, c = this.bc, t = this.theme, { x0, y0, frozenW: fw, frozenH: fh, x1: W, y1: H } = this;
-    c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); c.fillStyle = this.end ? t.bg : t.dark ? '#141618' : '#eef0f1'; c.fillRect(0, 0, this.width, this.height);
+    c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); c.fillStyle = this.end ? t.bg : t.out ? t.out : t.dark ? '#141618' : '#eef0f1'; c.fillRect(0, 0, this.width, this.height);
     const cols = this.visibleCols(), rows = this.visibleRows(), f = this.freeze, fc = cols.filter((k) => k < f.c), sc = cols.filter((k) => k >= f.c), fr = rows.filter((k) => k < f.r), sr = rows.filter((k) => k >= f.r);
-    const p = this.painter; p.hits = [];
+    const p = this.painter; p.hits = []; if (this.end) p.frame(t);
     p.pane({ rows: sr, cols: sc, x: x0 + fw, y: y0 + fh, w: W - x0 - fw, h: H - y0 - fh, fr: false, fc: false }, t);
     if (fr.length) p.pane({ rows: fr, cols: sc, x: x0 + fw, y: y0, w: W - x0 - fw, h: fh, fr: true, fc: false }, t);
     if (fc.length) p.pane({ rows: sr, cols: fc, x: x0, y: y0 + fh, w: fw, h: H - y0 - fh, fr: false, fc: true }, t);

@@ -1,5 +1,5 @@
 import { openPortal } from './portal.js';
-import { Component, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
+import { Component, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import type { Range } from '../core/address.js';
 import type { Scalar } from '../core/formula/values.js';
@@ -21,6 +21,9 @@ import { Controller, type ControllerOptions, type MenuState, type RemoteCursor }
 import { Dialogs } from './Dialogs.js';
 import './files.js';
 import { FormulaBar } from './FormulaBar.js';
+import { inkFor, isTheme, skinOf, themeOf, THEMES, type SheetTheme, type ThemeChoice, type ThemeName } from '../core/themes.js';
+import { THEME } from '../core/tables.js';
+import { paletteOf, skinVars } from './grid/theme.js';
 import { comfort, hostLook, hostVars, NO_VARS, watchLook, type HostLook } from './grid/embed.js';
 import { Grid } from './Grid.js';
 import { viewOf } from './commands.js';
@@ -59,7 +62,12 @@ export interface SpreadsheetProps<Row extends object = any> {
   /** Name written on comments and created-by fields, and people offered by user fields. */
   user?: string; users?: UserInfo[];
   /** How numbers and dates are typed and shown, e.g. `de-DE`. Without it, the workbook's own setting is used (English for new and opened files). */ locale?: string;
-  readOnly?: boolean; theme?: 'light' | 'dark' | 'auto'; /** Accent colour as #rrggbb. */ accent?: string;
+  readOnly?: boolean;
+  /** The look: a theme that comes with the spreadsheet (`'lagoon'`, `'manuscript'`, …), one of your own, or only `light`, `dark` or `auto`. A theme that somebody chose in the spreadsheet is saved with it and comes first. */
+  theme?: 'light' | 'dark' | 'auto' | ThemeName | SheetTheme;
+  /** Which version of the theme: `auto` follows the system. Without it a theme is light, and with `chrome="cells"` as light or dark as the page. */ mode?: 'light' | 'dark' | 'auto';
+  /** Themes that people can choose from; all that come with the spreadsheet when left out. `false` leaves the look to you: `theme` always applies. */ themes?: ThemeChoice[] | false; /** Someone chose a theme, or none (`null`). */ onThemeChange?: (t: ThemeChoice | null) => void;
+  /** Accent colour as #rrggbb. */ accent?: string;
   /** `full` shows everything, `compact` drops the ribbon, `minimal` shows the grid alone. `cells` shows only the cells, as a part of your page: they take over its font and colours, are as high as their content and as wide as their container, and formatting is on a small bar at the selection. */
   chrome?: 'full' | 'compact' | 'minimal' | 'cells'; /** With `chrome="cells"`: height at which the cells start to scroll. */ maxHeight?: number | string; /** With `chrome="cells"`: `false` leaves out the row numbers and column letters that appear while the cells are in use. */ headings?: boolean; ribbon?: boolean; formulaBar?: boolean; sheetTabs?: boolean; statusBar?: boolean;
   toolbarLeft?: ReactNode; toolbarRight?: ReactNode; menuItems?: (m: MenuState, c: Controller) => Items;
@@ -94,6 +102,12 @@ export function toWorkbook(v: SpreadsheetProps['defaultValue']): Workbook {
 function startWorkbook(p: SpreadsheetProps): { wb: Workbook; error?: string } {
   try { return { wb: toWorkbook(p.defaultValue) }; } catch (e) { return { wb: new Workbook(), error: `The document could not be opened${e instanceof Error && e.message ? ': ' + e.message.replace(/\.$/, '') : ''}.` }; }
 }
+const NEVER = () => () => {}, warned = new Set<unknown>();
+/** The theme the app asks for, if it can be used. */
+function ownTheme(t: SpreadsheetProps['theme']): SheetTheme | undefined {
+  if (!t || t === 'light' || t === 'dark' || t === 'auto') return undefined; if (isTheme(t)) return themeOf(t);
+  const k = typeof t === 'string' ? t : JSON.stringify(t); if (!warned.has(k)) { warned.add(k); console.warn(`Spreadsheet: ${typeof t === 'string' ? `there is no theme named "${t}". The names are ${Object.keys(THEMES).join(', ')}` : 'a theme needs a name, and its colours as #rrggbb'}.`); } return undefined;
+}
 /** Values alone, which bring no sizes or formats of their own. */
 const plainContent = (v: SpreadsheetProps['defaultValue']) => !v || Array.isArray(v);
 /** Height to keep free until the cells are drawn, so that the page doesn't jump. */
@@ -113,7 +127,7 @@ function mount({ live, root, binding, opened, fresh, broken, told, own, setOwn, 
   };
   if (P().user) wb.user = P().user!; if (P().locale && P().locale !== wb.locale.id) { wb.locale = getLocale(P().locale!); wb.recalc(true); }
   if (bound()) binding.current = bindRows(wb, () => live.current as any);
-  if (P().chrome === 'cells' && root.current && !P().collab) { const el = root.current, s = P().session; if (s) s.onlyHere(() => comfort(wb, hostLook(el))); else comfort(wb, hostLook(el), !P().workbook && (bound() || plainContent(P().defaultValue))); }
+  if (P().chrome === 'cells' && root.current && !P().collab) { const el = root.current, s = P().session, k = themeOf(wb.meta.design) ?? ownTheme(P().theme), h = hostLook(el), look = k ? { ...h, font: k.font ?? h.font } : h; if (s) s.onlyHere(() => comfort(wb, look)); else comfort(wb, look, !P().workbook && (bound() || plainContent(P().defaultValue))); }
   const c = new Controller(wb, opts); c.fileName = P().fileName ?? opened.current; const act = wb.meta.active !== undefined && wb.sheetById(wb.meta.active); if (act && !act.meta.hidden) c.sheet = act; if (binding.current) binding.current.home(c);
   let last = c.sel, sheet = c.sheet; const offs = [wb.on('change', (e) => { if (e.ops.length || e.source !== 'load') P().onChange?.({ ...e, workbook: wb }); }), c.subscribe(() => { if (c.sel !== last || c.sheet !== sheet) { last = c.sel; sheet = c.sheet; P().onSelectionChange?.({ sheet: c.sheet.name, ranges: c.sel.ranges, active: { row: c.sel.active.r, column: c.sel.active.c } }); } })];
   c.root = root.current; if (broken.current && wb === fresh.current) { c.failed = broken.current; if (!told.current) { told.current = true; P().onError?.(c.failed); } } setCtl(c); return () => { offs.forEach((f) => f()); binding.current?.dispose(); binding.current = null; c.dispose(); setCtl((x) => (x === c ? null : x)); };
@@ -121,8 +135,13 @@ function mount({ live, root, binding, opened, fresh, broken, told, own, setOwn, 
 const Base = forwardRef(function Spreadsheet(props: BaseProps, ref: Ref<SpreadsheetRef>) {
   const root = useRef<HTMLDivElement>(null), live = useRef(props); live.current = props;
   const [own, setOwn] = useState<Workbook | null>(null), [ctl, setCtl] = useState<Controller | null>(null), [portal, setPortal] = useState<HTMLElement | null>(null), [sysDark, setSysDark] = useState(false), binding = useRef<RowBinding | null>(null), opened = useRef('');
-  const cells = props.chrome === 'cells', [look, setLook] = useState<HostLook | null>(null), dark = props.theme === 'dark' || (props.theme === 'auto' && sysDark) || (cells && !props.theme && !!look?.dark), host = useMemo(() => (!cells || !look ? null : look.dark === dark ? look : { ...look, dark, bg: dark ? '#1b1d1f' : '#ffffff', fg: dark ? '#e8eaed' : '#1b1f23' }) /* a theme the app asks for wins over the page */, [cells, look, dark]), accent = /^#[0-9a-f]{6}$/i.test(props.accent ?? '') ? props.accent! : dark ? '#2f9e73' : '#117a55';
-  useEffect(() => { if (props.theme !== 'auto') return; const m = matchMedia('(prefers-color-scheme: dark)'), f = () => setSysDark(m.matches); f(); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, [props.theme]);
+  const design = useSyncExternalStore(ctl?.subscribe ?? NEVER, () => (!ctl || props.themes === false ? undefined : ctl.preview !== undefined ? ctl.preview : ctl.wb.meta.design), () => undefined), colors = useSyncExternalStore(ctl?.subscribe ?? NEVER, () => (!ctl || ctl.preview ? undefined : ctl.preview === null ? THEME : ctl.wb.meta.theme), () => undefined);
+  const mode = props.mode ?? (props.theme === 'light' || props.theme === 'dark' || props.theme === 'auto' ? props.theme : undefined), asked = mode === props.theme ? undefined : ownTheme(props.theme), chosen = themeOf(design) ?? asked;
+  const cells = props.chrome === 'cells', [look, setLook] = useState<HostLook | null>(null), night = mode === 'dark' || (mode === 'auto' && sysDark) || (cells && !mode && !!look?.dark), tint = /^#[0-9a-f]{6}$/i.test(props.accent ?? '') ? props.accent! : '';
+  const skin = useMemo(() => { if (!chosen) return null; const k = skinOf(chosen, night); return tint && chosen === asked ? { ...k, accent: tint, onAccent: inkFor(tint) } : k; }, [chosen, asked, night, tint]), dark = skin ? skin.dark : night, host = useMemo(() => (!cells || !look ? null : skin ? { ...look, dark: skin.dark, bg: skin.paper, fg: skin.ink, font: skin.font ?? look.font } : look.dark === dark ? look : { ...look, dark, bg: dark ? '#1b1d1f' : '#ffffff', fg: dark ? '#e8eaed' : '#1b1f23' }) /* a theme the app asks for wins over the page */, [cells, look, dark, skin]), accent = skin ? skin.accent : tint || (dark ? '#2f9e73' : '#117a55'), vars = useMemo(() => (skin ? { ...skinVars(skin), ...(cells ? { '--xr': skin.radius + 'px' } : null) } : host ? hostVars(host) : null), [skin, host, cells]), palette = useMemo(() => paletteOf(skin, colors, dark), [skin, colors, dark]);
+  if (ctl) { ctl.palette = palette; ctl.look = { name: chosen?.name ?? '', skin, list: props.themes === false ? [] : props.themes ?? (Object.keys(THEMES) as ThemeName[]), dark: night }; }
+  const picked = useRef<{ c: Controller; t: ThemeChoice | undefined } | null>(null); useEffect(() => { if (!ctl) return; const f = () => { const t = ctl.wb.meta.design, w = picked.current; picked.current = { c: ctl, t }; if (w && w.c === ctl && w.t !== t) live.current.onThemeChange?.(t ?? null); }; f(); return ctl.subscribe(f); }, [ctl]);
+  useEffect(() => { if (mode !== 'auto') return; const m = matchMedia('(prefers-color-scheme: dark)'), f = () => setSysDark(m.matches); f(); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, [mode]);
   useLayoutEffect(() => { injectCss(root.current!, live.current.nonce); }, []);
   useLayoutEffect(() => {
     if (!cells) return; const el = root.current!, read = () => { const n = hostLook(el); setLook((o) => (o && JSON.stringify(o) === JSON.stringify(n) ? o : n)); }; read(); return watchLook(el, read);
@@ -141,7 +160,7 @@ const Base = forwardRef(function Spreadsheet(props: BaseProps, ref: Ref<Spreadsh
     if (!ctl || !portal) return; const f = (e: KeyboardEvent) => { const t = e.composedPath()[0] as Node | undefined; if (e.key !== 'Escape' || !t || !(root.current?.contains(t) || portal.contains(t))) return; const box = t instanceof HTMLElement && t.matches('input,textarea,select') && t.getAttribute('aria-roledescription') !== 'spreadsheet'; if (box || ctl.edit || ctl.menu || ctl.dialog || ctl.clip || ctl.record || ctl.viewer || ctl.painter || ctl.drawing || ctl.traces.length || ctl.panel?.type === 'find' || portal.childElementCount) e.preventDefault(); };
     window.addEventListener('keydown', f, true); return () => window.removeEventListener('keydown', f, true);
   }, [ctl, portal]);
-  useLayoutEffect(() => { if (portal) { portal.className = cx('xts-root xts-portal', dark && 'xts-dark'); portal.style.setProperty('--xa', accent); portal.style.fontFamily = host?.font ?? ''; for (const [k, v] of Object.entries(host ? hostVars(host) : NO_VARS)) portal.style.setProperty(k, v); } }, [portal, dark, accent, host]);
+  useLayoutEffect(() => { if (portal) { portal.className = cx('xts-root xts-portal', dark && 'xts-dark', skin && 'xts-skin'); portal.style.fontFamily = host?.font ?? ''; for (const [k, v] of Object.entries({ ...NO_VARS, ...vars })) portal.style.setProperty(k, v); portal.style.setProperty('--xa', accent); } }, [portal, dark, accent, host, skin, vars]);
   const local = useRef(false); useEffect(() => { const w = ctl?.wb, to = props.locale ?? (local.current ? 'en-US' : undefined); local.current = !!props.locale; if (w && to && w.locale.id !== to) { w.locale = getLocale(to); w.recalc(true); ctl.notify(); } }, [props.locale, ctl]);
   useEffect(() => { if (props.readOnly && ctl?.edit) ctl.cancelEdit(); }, [props.readOnly, ctl]);
   useEffect(() => { binding.current?.sync(); }, [props.rows, props.columns, ctl]);
@@ -173,9 +192,9 @@ const Base = forwardRef(function Spreadsheet(props: BaseProps, ref: Ref<Spreadsh
     }, select: (t) => c.goTo(t), get: (t) => { const g = at(t); return g.sheet.value(g.r1, g.c1); }, set: (t, v) => { const g = at(t); c.wb.transact('Set Cells', () => (Array.isArray(v) ? v : [[v]]).forEach((l, i) => l.forEach((x, j) => { if (typeof x === 'string') setInput(g.sheet, g.r1 + i, g.c1 + j, x); else c.wb.setRange(g.sheet, g.r1 + i, g.c1 + j, [[x]]); }))); }, exec: (n, a) => c.exec(n, a), undo: () => c.exec('undo'), redo: () => c.exec('redo'), focus: () => c.focus() } as SpreadsheetRef;
   }, [ctl]);
   useImperativeHandle(ref, () => api, [api]); useEffect(() => { if (api) live.current.onReady?.(api); }, [api]);
-  const ui = useMemo(() => (ctl ? { ctl, dark, accent, portal, host } : null), [ctl, dark, accent, portal, host]);
+  const ui = useMemo(() => (ctl ? { ctl, dark, accent, portal, host, skin, palette } : null), [ctl, dark, accent, portal, host, skin, palette]);
   return (
-    <div ref={root} className={cx('xts-root xts-app', cells && 'xts-cells', dark && 'xts-dark', props.className)} style={{ '--xa': accent, height: props.height ?? (cells ? undefined : '100%'), width: props.width, ...(cells ? { maxHeight: props.maxHeight, minHeight: ctl ? undefined : props.height === undefined ? guessHeight(props) : undefined, ...(host ? { ...hostVars(host), fontFamily: host.font } : null) } : null), ...props.style } as CSSProperties} data-testid="spreadsheet">
+    <div ref={root} className={cx('xts-root xts-app', cells && 'xts-cells', dark && 'xts-dark', skin && 'xts-skin', props.className)} style={{ ...vars, '--xa': accent, height: props.height ?? (cells ? undefined : '100%'), width: props.width, ...(cells ? { maxHeight: props.maxHeight, minHeight: ctl ? undefined : props.height === undefined ? guessHeight(props) : undefined, ...(host ? { fontFamily: host.font } : null) } : null), ...props.style } as CSSProperties} data-testid="spreadsheet">
       {ui && portal && <Boundary><Ctx.Provider value={ui}><Shell p={props} /></Ctx.Provider></Boundary>}
     </div>
   );

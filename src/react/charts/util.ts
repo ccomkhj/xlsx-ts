@@ -1,3 +1,4 @@
+import { blendHex, contrast } from '../../core/themes.js';
 import { serialToParts, ymdToSerial } from '../../core/dates.js';
 import type { Locale } from '../../core/locale.js';
 import type { AxisOptions, ChartSeries } from '../../core/model.js';
@@ -27,8 +28,19 @@ const lum = (c: string) => { const [r, g, b] = rgb(c).map((v) => { const x = v /
 /** Text colour for a label set inside a coloured mark. */
 export const inkOn = (fill: string) => (1.05 / (lum(fill) + 0.05) >= 2.35 ? '#ffffff' : '#0b0b0b');
 const hex = (c: string | undefined): c is string => !!c && /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(c);
+/** `light`, `dark`, or colours of your own. */
+export type ChartTheme = 'light' | 'dark' | { dark: boolean; paper: string; ink: string; line: string; palette: string[] };
+const made = new WeakMap<object, Theme>();
+function ofSkin(k: Exclude<ChartTheme, string>): Theme {
+  let t = made.get(k); if (t) return t; const { dark, paper, ink } = k, on = (x: number) => blendHex(paper, ink, x), base = THEMES[dark ? 'dark' : 'light'], clear = (c: string, min: number) => { for (let i = 0; i < 9 && contrast(c, paper) < min; i++) c = blendHex(c, ink, 0.14); return c; }, pal = k.palette.slice(4, 10).map((c) => clear(c, 3)), a = pal[0];
+  t = { ...base, dark, surface: paper, ink, muted: clear(on(0.66), 4.5), grid: on(0.09), axis: on(0.3), palette: [...pal, ...pal.map((c, i) => blendHex(c, i % 2 ? ink : paper, 0.4))], mid: on(0.08), up: clear(base.up, 3), down: clear(base.down, 3), neutral: on(0.5), tip: dark ? on(0.09) : paper, tipLine: on(0.16), ramp: [0.12, 0.24, 0.4, 0.58, 0.78, 1].map((x) => blendHex(paper, a, x)).concat(blendHex(a, ink, 0.25), blendHex(a, ink, 0.5)) };
+  made.set(k, t); return t;
+}
 /** Theme for a chart; a custom background decides whether light or dark inks are used on it. */
-export function themeFor(mode: 'light' | 'dark', background?: string): Theme {
+export function themeFor(mode: ChartTheme, background?: string): Theme {
+  if (typeof mode !== 'string') {
+    const T = ofSkin(mode); if (!background || !hex(background) || background.length < 7) return T; return contrast(background, T.ink) > 5 ? { ...T, surface: background } : { ...THEMES[lum(background) < 0.25 ? 'dark' : 'light'], surface: background, palette: T.palette };
+  }
   const clear = !background || background === 'transparent' || background === 'none';
   if (clear || !hex(background)) return THEMES[mode];
   return { ...THEMES[lum(background) < 0.25 ? 'dark' : 'light'], surface: background };

@@ -45,6 +45,15 @@ Where it deliberately differs from Excel:
 
 `chrome="cells"` shows no ribbon, formula bar, tabs or status bar. Font, text size and colours come from the element around the component and follow it when the page changes to dark mode. The grid ends where the content ends, fills the width, and grows as rows and columns are added. Row numbers and column letters appear while the cells are in use. A bar at the selection has formats, colours, alignment, sum and average; a formula shows at its cell and opens for editing when clicked. The page keeps scrolling when the pointer is over the cells. Commands without a button are in the right-click menu and on their usual shortcuts. Sheet tabs are hidden; pass `sheetTabs` to show them.
 
+### Design
+
+- Thirteen themes for the whole spreadsheet, with a dark version of each light one. A theme covers paper, lines, headers, font, menus, charts, table styles and the colours offered for cells. Pointing at one previews it.
+- A theme of one's own from the paper, text and accent colour, a font, lines and shading of every other row; or from code with `theme` and `themes`.
+- Eight decorations for a block of cells, in the six colours of the theme: Clean, Banner, Stripes, Soft, Boxed, Tiles, Report and Headline. Header and total row are found by themselves and can be set by hand. Inside a table, the matching table style is applied.
+- Fill, font and border colours picked from the theme change with it; standard and custom colours stay.
+- A picture behind the cells of a sheet, with adjustable strength. One from another site loads only after the user allows it, as with `IMAGE`.
+- Prints are on white paper, with the colours and font of the theme.
+
 ## Formulas
 
 Over 500 functions: math, statistics, text, dates, lookup, logic, finance, engineering, database and array functions, including `LET`, `LAMBDA`, `MAP`, `REDUCE`, `SCAN`, `FILTER`, `SORTBY`, `UNIQUE`, `XLOOKUP`, `TEXTSPLIT`, `GROUPBY` and `PIVOTBY`. Results spill, `#` and `@` work, and iterative calculation can be switched on for circular references.
@@ -86,7 +95,7 @@ Not included: automations, interface designer, record-level permissions, synced 
 - Attachments, field types and views are stored in that private part. Excel keeps the cell text and ignores the rest, and drops it when it saves the file.
 - Slicers are written as a box that lists what they let through. The filter itself is written.
 - Waterfall, funnel, treemap, histogram, box plot, heatmap and gauge charts are written as the nearest classic chart.
-- Theme colours become plain colours, gradient fills become solid, and grouped shapes are separated.
+- Theme colours of cells stay theme colours; those of charts, shapes and tabs become plain colours. The paper, lines and font of a theme and a pale background picture are kept in the file but not shown by Excel. Gradient fills become solid, and grouped shapes are separated.
 - What-If data tables (`{=TABLE(…)}`) become their last values.
 - Authors of old-style notes, the names of cell styles and ranges that some users may edit on a protected sheet are not kept.
 - Macros and form controls are not kept.

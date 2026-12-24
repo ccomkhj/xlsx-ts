@@ -1,3 +1,4 @@
+import type { ThemeChoice } from './themes.js';
 import type { Range } from './address.js';
 import type { Formula } from './formula/formula.js';
 import type { Scalar } from './formula/values.js';
@@ -181,6 +182,7 @@ export interface SheetMeta {
   drawings: Drawing[]; sparklines: Sparkline[]; pivots: Pivot[];
   protection?: Protection | null; gridlines: boolean; headings: boolean; zoom: number; showFormulas?: boolean; showZeros?: boolean; rtl?: boolean;
   defaultRowHeight: number; defaultColWidth: number;
+  /** Picture behind the cells. */ background?: { src: string; strength?: number };
   summaryBelow?: boolean; summaryRight?: boolean;
   print?: { orientation?: 'portrait' | 'landscape'; paper?: number; area?: Range; titleRows?: [number, number]; titleCols?: [number, number]; scale?: number; fitWidth?: number; fitHeight?: number; gridlines?: boolean; headings?: boolean; margins?: { l: number; r: number; t: number; b: number; /** Distance of the header and the footer from the edge. */ header?: number; footer?: number }; header?: string; footer?: string; breaks?: number[];
     /** Print areas after the first one; each starts a new page. */ areas?: Range[]; /** Columns that start a new page. */ colBreaks?: number[];
@@ -194,6 +196,8 @@ export interface WorkbookMeta {
   props?: { title?: string; author?: string; created?: string; modified?: string };
   /** Theme colours in OOXML order: lt1, dk1, lt2, dk2, accent1-6, hlink, folHlink. */
   theme?: string[];
+  /** Look of the spreadsheet: the name of a theme, or a theme. See `setTheme`. */
+  design?: ThemeChoice;
   protected?: { hash?: string; salt?: string } | null;
   /** Id of the sheet shown when the workbook opens. */
   active?: number;

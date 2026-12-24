@@ -5,8 +5,8 @@ import { validationAt } from '../core/validation.js';
 import { Drawings } from './Drawings.js';
 import { CellEditor } from './Editor.js';
 import { GridView } from './grid/view.js';
-import { cellsTheme } from './grid/embed.js';
-import { gridTheme } from './grid/theme.js';
+import { cellsTheme, skinCells } from './grid/embed.js';
+import { gridTheme, skinTheme } from './grid/theme.js';
 import { CellsBar } from './CellsBar.js';
 import { Btn, DropMenu, Icon, useCtl, useUi } from './ui.js';
 
@@ -18,13 +18,13 @@ function listen(v: GridView, bump: (fn: (n: number) => number) => void, setHover
 }
 /** Canvas grid with its editor, objects and hover cards. */
 export function Grid() {
-  const { ctl, dark, accent, host } = useUi(), addR = useRef<HTMLButtonElement>(null), addC = useRef<HTMLButtonElement>(null), root = useRef<HTMLDivElement>(null), base = useRef<HTMLCanvasElement>(null), over = useRef<HTMLCanvasElement>(null), ed = useRef<HTMLDivElement>(null), vb = useRef<HTMLDivElement>(null), hb = useRef<HTMLDivElement>(null), p0 = useRef<HTMLDivElement>(null), p1 = useRef<HTMLDivElement>(null), p2 = useRef<HTMLDivElement>(null), p3 = useRef<HTMLDivElement>(null);
+  const { ctl, dark, accent, host, skin, palette } = useUi(), addR = useRef<HTMLButtonElement>(null), addC = useRef<HTMLButtonElement>(null), root = useRef<HTMLDivElement>(null), base = useRef<HTMLCanvasElement>(null), over = useRef<HTMLCanvasElement>(null), ed = useRef<HTMLDivElement>(null), vb = useRef<HTMLDivElement>(null), hb = useRef<HTMLDivElement>(null), p0 = useRef<HTMLDivElement>(null), p1 = useRef<HTMLDivElement>(null), p2 = useRef<HTMLDivElement>(null), p3 = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<GridView | null>(null), [, bump] = useState(0), [hover, setHover] = useState<{ r: number; c: number } | null>(null), overCard = useRef(false);
   useLayoutEffect(() => {
     const v = new GridView(ctl, { root: root.current!, base: base.current!, over: over.current!, editor: ed.current, vbar: vb.current!, hbar: hb.current!, panes: [p0.current, p1.current, p2.current, p3.current], adds: { row: addR.current, col: addC.current } });
     setView(v); return listen(v, bump, setHover, overCard);
   }, [ctl]);
-  useLayoutEffect(() => { if (view) { view.theme = host ? cellsTheme(host, accent) : gridTheme(dark, accent); view.invalidate(); } }, [view, dark, accent, host]);
+  useLayoutEffect(() => { if (view) { view.theme = { ...(skin ? (host ? skinCells(skin, host) : skinTheme(skin)) : host ? cellsTheme(host, accent) : gridTheme(dark, accent)), palette }; view.invalidate(); } }, [view, dark, accent, host, skin, palette]);
   const pane = (r: React.RefObject<HTMLDivElement | null>, i: number) => <div ref={r} className="xts-pane"><div>{view && <Drawings pane={i} />}</div></div>;
   return (
     <div ref={root} className="xts-grid" dir="ltr" onPointerEnter={() => { if (view) { view.near = true; view.invalidate(); } }} onPointerLeave={() => { if (view) { view.near = false; view.invalidate(); } }}>

@@ -1,3 +1,4 @@
+import { applyTint } from './io/theme.js';
 import { contains, inRange, intersects, MAX_COLS, MAX_ROWS, rangeName, shiftRange, type Range } from './address.js';
 import { displayText } from './display.js';
 import { anchorRule, EditError, deleteAxis, moveRange, setFormula, setValue, shiftCells } from './edit.js';
@@ -534,21 +535,34 @@ export function tint(hex: string, t: number): string {
   const n = parseInt(hex.slice(1), 16), f = (x: number) => Math.round(t >= 0 ? x + (255 - x) * t : x * (1 + t));
   return '#' + [n >> 16, (n >> 8) & 255, n & 255].map((x) => f(x).toString(16).padStart(2, '0')).join('');
 }
-export function tableColors(style: string | undefined, theme: string[] = THEME): TableColors {
+/**
+ * Colours of a workbook in the order of its file: lt1, dk1, lt2, dk2, accent1-6, hlink, folHlink. When shown with a theme,
+ * `paper` and `ink` stand in for white and black, and lighter shades go towards the paper, so that coloured cells suit dark themes too.
+ */
+export type Palette = string[] & { paper?: string; ink?: string; dark?: boolean; line?: string; band?: string; /** Tables in the style nobody chose. */ head?: { bg: string; ink: string } };
+const mixed = (a: string, b: string, k: number) => { const x = parseInt(a.slice(1, 7), 16), y = parseInt(b.slice(1, 7), 16); return '#' + [16, 8, 0].map((s) => { const p = (x >> s) & 255; return Math.round(p + (((y >> s) & 255) - p) * k).toString(16).padStart(2, '0'); }).join(''); };
+/** Shade `t` of colour `n`: above 0 lighter, below 0 stronger. */
+export function shadeOf(p: Palette, n: number, t = 0): string {
+  const b = p[n] ?? THEME[n] ?? '#000000'; if (!p.paper) return applyTint(b, t); const { paper, ink = '#000000' } = p;
+  if (n === 0) return t < 0 ? mixed(paper, ink, -t) : paper; if (n === 1) return mixed(ink, paper, t > 0 ? t : 0); if (p.dark && n === 2) return mixed(paper, p[4], 0.2); if (p.dark && n === 3) return mixed(p[4], ink, 0.55);
+  return t > 0 ? mixed(b, paper, t) : t < 0 ? (p.dark ? mixed(b, ink, Math.min(0.85, 0.35 - t)) : tint(b, t)) : b;
+}
+export function tableColors(style: string | undefined, theme: Palette = THEME): TableColors {
+  if (theme.head && (!style || style === 'TableStyleMedium2')) return { headerBg: theme.head.bg, headerFg: theme.head.ink, headerLine: theme.head.bg === theme.paper ? theme[4] : undefined, totalBorder: theme[4], ...(style ? { border: theme.line, band1: theme.band ?? shadeOf(theme, 4, 0.92) } : null) };
   const m = /^TableStyle(Light|Medium|Dark)(\d+)$/.exec(style ?? '');
   if (!m) return {};
-  const n = +m[2] - 1, k = n % 7, acc = k === 0 ? '#000000' : theme[3 + k], fam = Math.floor(n / 7);
-  const soft = k === 0 ? '#d9d9d9' : tint(acc, 0.8), mid = k === 0 ? '#a6a6a6' : tint(acc, 0.6);
+  const n = +m[2] - 1, k = n % 7, W = theme.paper ?? '#ffffff', B = theme.ink ?? '#000000', on = k === 0 ? W : '#ffffff', acc = k === 0 ? B : theme[3 + k], fam = Math.floor(n / 7);
+  const grey = theme.paper ? mixed(W, B, 0.15) : '#d9d9d9', soft = k === 0 ? grey : shadeOf(theme, 3 + k, 0.8), mid = k === 0 ? (theme.paper ? mixed(W, B, 0.35) : '#a6a6a6') : shadeOf(theme, 3 + k, 0.6), deep = k ? shadeOf(theme, 3 + k, -0.25) : B;
   if (m[1] === 'Light') {
-    if (fam === 0) return { headerFg: k ? tint(acc, -0.25) : '#000000', fg: k ? tint(acc, -0.25) : undefined, band1: soft, border: acc, headerLine: acc, totalBorder: acc };
-    if (fam === 1) return { headerBg: acc, headerFg: '#ffffff', border: acc, inner: undefined, band1: undefined, totalBorder: acc, headerLine: acc };
-    return { headerFg: k ? undefined : '#000000', border: k ? mid : '#000000', inner: k ? mid : '#000000', band1: soft, headerLine: acc, totalBorder: acc };
+    if (fam === 0) return { headerFg: deep, fg: k ? deep : undefined, band1: soft, border: acc, headerLine: acc, totalBorder: acc };
+    if (fam === 1) return { headerBg: acc, headerFg: on, border: acc, inner: undefined, band1: undefined, totalBorder: acc, headerLine: acc };
+    return { headerFg: k ? undefined : B, border: k ? mid : B, inner: k ? mid : B, band1: soft, headerLine: acc, totalBorder: acc };
   }
   if (m[1] === 'Medium') {
-    if (fam === 0) return { headerBg: acc, headerFg: '#ffffff', band1: soft, border: mid, inner: mid, totalBorder: acc };
-    if (fam === 1) return { headerBg: acc, headerFg: '#ffffff', band1: mid, band2: soft, border: '#ffffff', inner: '#ffffff', totalBg: acc, totalBorder: '#ffffff' };
-    if (fam === 2) return { headerBg: acc, headerFg: '#ffffff', band1: '#d9d9d9', border: '#000000', headerLine: '#000000', totalBorder: '#000000' };
-    return { headerBg: soft, headerFg: '#000000', band1: mid, band2: soft, border: acc, inner: acc, totalBorder: acc };
+    if (fam === 0) return { headerBg: acc, headerFg: on, band1: soft, border: mid, inner: mid, totalBorder: acc };
+    if (fam === 1) return { headerBg: acc, headerFg: on, band1: mid, band2: soft, border: W, inner: W, totalBg: acc, totalBorder: W };
+    if (fam === 2) return { headerBg: acc, headerFg: on, band1: grey, border: B, headerLine: B, totalBorder: B };
+    return { headerBg: soft, headerFg: B, band1: mid, band2: soft, border: acc, inner: acc, totalBorder: acc };
   }
   const dk = k === 0 ? '#404040' : tint(acc, -0.25);
   return { headerBg: '#000000', headerFg: '#ffffff', band1: k === 0 ? '#737373' : acc, band2: dk, fg: '#ffffff', totalBg: k === 0 ? '#262626' : tint(acc, -0.5), totalBorder: '#ffffff' };

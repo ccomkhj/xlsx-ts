@@ -1,6 +1,6 @@
 import { StrictMode, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { parseRange, setStyle, Spreadsheet, toJSON, Workbook, type Attachment, type CellInput, type Column, type SpreadsheetRef, type Style } from '../../src/index';
+import { decorate, parseRange, setStyle, Spreadsheet, toJSON, Workbook, type Attachment, type CellInput, type Column, type Decoration, type SpreadsheetRef, type Style, type ThemeName } from '../../src/index';
 
 /** A small document: values, and a format per range. In a real app this is the JSON from your database. */
 const sheet = (data: CellInput[][], styles: Record<string, Partial<Style>>) => { const wb = new Workbook(), s = wb.sheets[0]; wb.setRange(s, 0, 0, data); for (const [at, st] of Object.entries(styles)) setStyle(s, [parseRange(at)!], st); return toJSON(wb); };
@@ -57,12 +57,32 @@ function Orders({ accent }: { accent: string }) {
     </main>
   );
 }
+/** One component, six looks: each sheet has a theme, and its cells are decorated in the colours of that theme. */
+const sheets: { title: string; theme: ThemeName; how: Decoration; color?: number; data: CellInput[][]; nf: string; at: string }[] = [
+  { title: 'Kitchen costs', theme: 'ledger', how: 'banner', at: 'B2:D6', nf: '#,##0', data: [['Cost', 'Oct', 'Nov', 'Dec'], ['Produce', 1240, 1310, 1525], ['Dairy', 480, 455, 610], ['Dry goods', 365, 390, 420], ['Fish', 720, 645, 980], ['Total', '=SUM(B2:B5)', '=SUM(C2:C5)', '=SUM(D2:D5)']] },
+  { title: 'Night bakery', theme: 'midnight', how: 'stripes', at: 'B2:D6', nf: '0', data: [['Dough', 'Loaves', 'Hours', 'Oven'], ['Country rye', 48, 14, 2], ['Baguette', 120, 9, 1], ['Focaccia', 24, 18, 3], ['Brioche', 60, 12, 2], ['Total', '=SUM(B2:B5)', '=SUM(C2:C5)', '']] },
+  { title: 'Wine list', theme: 'manuscript', how: 'report', at: 'B2:D6', nf: '0.00', data: [['Wine', 'Glass', 'Bottle', 'Magnum'], ['Riesling, Mosel', 7.5, 34, 72], ['Gamay, Beaujolais', 6.8, 31, 66], ['Nebbiolo, Langhe', 9.2, 46, 95], ['Assyrtiko, Santorini', 8.9, 44, 91], ['Average', '=AVERAGE(B2:B5)', '=AVERAGE(C2:C5)', '=AVERAGE(D2:D5)']] },
+  { title: 'Weekend staff', theme: 'blossom', how: 'tiles', at: 'B2:D6', nf: '0.0', data: [['Name', 'Sat', 'Sun', 'Hours'], ['Mia', 6, 4, '=B2+C2'], ['Jonas', 8, 0, '=B3+C3'], ['Ada', 4, 8, '=B4+C4'], ['Tomás', 5, 5, '=B5+C5'], ['Total', '=SUM(B2:B5)', '=SUM(C2:C5)', '=SUM(D2:D5)']] },
+  { title: 'Counter, cut list', theme: 'blueprint', how: 'boxed', at: 'B2:D6', nf: '0', data: [['Part', 'Length', 'Width', 'Pieces'], ['Top', 3200, 640, 1], ['Side', 900, 600, 2], ['Shelf', 1540, 560, 4], ['Rail', 1540, 90, 6], ['Total', '', '', '=SUM(D2:D5)']] },
+  { title: 'Lemonade stand', theme: 'citrus', how: 'headline', at: 'B2:D6', nf: '#,##0', data: [['Day', 'Cups', 'Price', 'Sales'], ['Friday', 84, 3, '=B2*C2'], ['Saturday', 162, 3, '=B3*C3'], ['Sunday', 138, 3, '=B4*C4'], ['Monday', 51, 2, '=B5*C5'], ['Total', '=SUM(B2:B5)', '', '=SUM(D2:D5)']] },
+];
+const decorated = sheets.map((x) => { const wb = new Workbook(), s = wb.sheets[0]; wb.setRange(s, 0, 0, x.data); setStyle(s, [parseRange(x.at)!], { nf: x.nf }); decorate(s, parseRange('A1:D6')!, x.how, { color: x.color }); return toJSON(wb); });
+function Themes() {
+  const refs = useRef<(SpreadsheetRef | null)[]>([]);
+  return (
+    <main className="wide">
+      <header className="page"><div><h1>Sheets</h1><p>Each sheet has its own theme. Choose Design to change it.</p></div></header>
+      <div className="gallery">{sheets.map((x, i) => <section key={x.title}><header><h2>{x.title}</h2><button onClick={() => refs.current[i]?.exec('design')}>Design</button></header>
+        <Spreadsheet ref={(r: SpreadsheetRef | null) => { refs.current[i] = r; ((window as any).sheets ??= [])[i] = r; }} chrome="cells" theme={x.theme} defaultValue={decorated[i]} /></section>)}</div>
+    </main>
+  );
+}
 function App() {
-  const [page, setPage] = useState(location.hash === '#orders' ? 'orders' : 'quote'), [dark, setDark] = useState(false), accent = dark ? '#5cc3a5' : '#1f6f5c';
+  const [page, setPage] = useState(/^#(orders|themes)$/.test(location.hash) ? location.hash.slice(1) : 'quote'), [dark, setDark] = useState(false), accent = dark ? '#5cc3a5' : '#1f6f5c';
   const link = (id: string, label: string) => <a href={'#' + id} aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}>{label}</a>;
   return <>
-    <nav className="top"><b>Joinery Desk</b>{link('quote', 'Quote')}{link('orders', 'Orders')}<button onClick={() => { document.documentElement.classList.toggle('dark', !dark); setDark(!dark); }}>{dark ? 'Light' : 'Dark'}</button></nav>
-    {page === 'orders' ? <Orders accent={accent} /> : <Quote accent={accent} />}
+    <nav className="top"><b>Joinery Desk</b>{link('quote', 'Quote')}{link('orders', 'Orders')}{link('themes', 'Sheets')}<button onClick={() => { document.documentElement.classList.toggle('dark', !dark); setDark(!dark); }}>{dark ? 'Light' : 'Dark'}</button></nav>
+    {page === 'themes' ? <Themes /> : page === 'orders' ? <Orders accent={accent} /> : <Quote accent={accent} />}
   </>;
 }
 createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);

@@ -35,3 +35,5 @@ export { Collab, CollabHost, connectCollab, type CollabOptions, type Peer } from
 export { openStore, StoreSession, memoryStore, httpStore, storeHandler, checkStoreChange, toRecords, fromRecords, type Store, type StoreState, type StoreChange, type StoreStatus, type OpenStoreOptions, type HttpStoreOptions, type CellRecord, type CellKey, type PartRecord } from './store.js';
 export { sqlStore, sqlSchema, postgresStore, sqliteStore, type SqlOptions, type SqlStatement } from './storeSql.js';
 export { toText, fromText, textStore } from './io/text.js';
+export { THEMES, setTheme, setBackground, isTheme, type SheetTheme, type ThemeName, type ThemeChoice } from './themes.js';
+export { decorate, partsOfBlock, DECORATIONS, type Decoration, type DecorateOptions } from './decorate.js';

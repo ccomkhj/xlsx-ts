@@ -16,8 +16,9 @@ import { uid, Workbook } from '../workbook.js';
 import { readChart, readChartEx, type ChartReadContext } from './chartXml.js';
 import { compileClassic, fromFile } from './fileFormula.js';
 import { toBase64 } from './password.js';
+import { isTheme } from '../themes.js';
 import { APP_NAME, colWidthToPx, defaultIconPoints, EMU, PAYLOAD_NS, type Payload, type SheetPayload } from './payload.js';
-import { DEFAULT_THEME, hexColor, INDEXED, readColor, readDrawingColor, readTheme, type Palette } from './theme.js';
+import { DEFAULT_THEME, hexColor, INDEXED, readColor, readDrawingColor, readStyleColor, readTheme, type Palette } from './theme.js';
 import { decodeX, parseXml, X, XmlReader, XNode } from './xml.js';
 
 const MAX_INFLATED = 1.5e9;
@@ -141,15 +142,15 @@ function readFont(n: XNode | undefined, pal: Palette, nameTag = 'name'): Style {
   if (flag(n, 'strike')) s.strike = true;
   if (u && u.a('val') !== 'none') s.underline = /^double/.test(u.a('val') ?? '') ? 'double' : true;
   if (va === 'superscript') s.vertAlign = 'super'; else if (va === 'subscript') s.vertAlign = 'sub';
-  if (c && !(c.a('theme') === '1' && !c.num('tint') && pal.theme[1] === '#000000')) { const h = readColor(c, pal); if (h) s.color = h; }
+  if (c && !(c.a('theme') === '1' && !c.num('tint') && pal.theme[1] === '#000000')) { const h = readStyleColor(c, pal); if (h) s.color = h; }
   return s;
 }
 function readFill(n: XNode | undefined, pal: Palette, dxf = false): Style {
   const g = n?.c('gradientFill');
-  if (g) { const c = readColor(g.at('stop', 'color'), pal); return c ? { bg: c } : {}; }
+  if (g) { const c = readStyleColor(g.at('stop', 'color'), pal); return c ? { bg: c } : {}; }
   const p = n?.c('patternFill');
   if (!p) return {};
-  const type = p.a('patternType') ?? (dxf ? 'solid' : 'none'), fg = readColor(p.c('fgColor'), pal), bg = readColor(p.c('bgColor'), pal);
+  const type = p.a('patternType') ?? (dxf ? 'solid' : 'none'), fg = readStyleColor(p.c('fgColor'), pal), bg = readStyleColor(p.c('bgColor'), pal);
   if (type === 'none') return {};
   if (type === 'solid') { const c = dxf ? bg ?? fg : fg ?? (p.c('fgColor') ? '#000000' : bg); return c ? { bg: c } : {}; }
   return { pattern: type, ...(fg ? { patternColor: fg } : {}), ...(bg ? { bg } : {}) };
@@ -157,7 +158,7 @@ function readFill(n: XNode | undefined, pal: Palette, dxf = false): Style {
 function readBorder(n: XNode | undefined, pal: Palette): Style {
   const s: Style = {};
   if (!n) return s;
-  const side = (...t: string[]): Border | undefined => { const e = t.map((k) => n.c(k)).find(Boolean), st = e?.a('style'); if (!e || !st || st === 'none') return undefined; const color = readColor(e.c('color'), pal); return color ? { style: st as BorderStyle, color } : { style: st as BorderStyle }; };
+  const side = (...t: string[]): Border | undefined => { const e = t.map((k) => n.c(k)).find(Boolean), st = e?.a('style'); if (!e || !st || st === 'none') return undefined; const color = readStyleColor(e.c('color'), pal); return color ? { style: st as BorderStyle, color } : { style: st as BorderStyle }; };
   const l = side('left', 'start'), r = side('right', 'end'), t = side('top'), b = side('bottom'), d = side('diagonal');
   if (t) s.bt = t; if (r) s.br = r; if (b) s.bb = b; if (l) s.bl = l;
   if (d && n.bool('diagonalDown')) s.dd = d;
@@ -277,7 +278,7 @@ class Reader {
       // tables first: formulas anywhere may refer to them
       const parts = list.map(({ s, path }) => { const r = path ? rels(zip, path) : new Map<string, Rel>(); attempt(() => this.tables(s, r)); for (const q of byType(r, 'pivotTable')) this.pivotParts.push([s, q.target]); return r; });
       list.forEach(({ s, path }, i) => { if (path) attempt(() => new SheetReader(this, s, path, parts[i], this.payload?.sheets.find((p) => p.name === s.name)).run()); });
-      attempt(() => { const p = this.payload; if (!p) return; if (p.users) wb.setWb('users', p.users); if (this.trusted) { if (p.protected) wb.setWb('protected', p.protected); if (p.names) wb.setWb('names', [...wb.meta.names, ...p.names.map((n) => (n.scope === undefined ? n : { ...n, scope: wb.sheets[n.scope]?.id }))]); } });
+      attempt(() => { const p = this.payload; if (!p) return; if (p.design && isTheme(p.design)) wb.setWb('design', p.design); if (p.users) wb.setWb('users', p.users); if (this.trusted) { if (p.protected) wb.setWb('protected', p.protected); if (p.names) wb.setWb('names', [...wb.meta.names, ...p.names.map((n) => (n.scope === undefined ? n : { ...n, scope: wb.sheets[n.scope]?.id }))]); } });
       // PivotTables last: they need the (cached) values of their source
       for (const [s, path] of this.pivotParts) attempt(() => {
         const def = zip.xml(path), target = byType(rels(zip, path), 'pivotCacheDefinition')[0]?.target, cache = target && zip.xml(target); if (!def || !cache || (s.meta.pivots.length && this.payload)) return;
@@ -494,7 +495,7 @@ class SheetReader {
       else { const n = x.tree(); const l = this.parts.get(n.name); if (l) l.push(n); else this.parts.set(n.name, [n]); }
     }
     for (const e of this.one('extLst')?.all('ext') ?? []) this.ext.push(...e.kids);
-    for (const step of [this.layout, this.views, this.merges, this.filters, this.links, this.comments, this.validations, this.condFormats, this.protection, this.print, this.sparklines, this.restoreCells, () => this.drawings(root === 'chartsheet'), this.restore]) attempt(() => step.call(this));
+    for (const step of [this.layout, this.views, this.merges, this.filters, this.links, this.comments, this.validations, this.condFormats, this.protection, this.print, this.sparklines, this.background, this.restoreCells, () => this.drawings(root === 'chartsheet'), this.restore]) attempt(() => step.call(this));
   }
 
   // ---- cells -----------------------------------------------------------------------------------------------------
@@ -893,6 +894,10 @@ class SheetReader {
   }
 
   // ---- our own extras ------------------------------------------------------------------------------------------------
+  private background() {
+    const b = this.extra?.background, t = this.rl.get(this.one('picture')?.ans('id') ?? ''), src = b && typeof b.src === 'string' && /^(data:image\/|https?:|\/)/i.test(b.src) ? b.src : t && !t.external ? this.rd.image(t.target) : undefined;
+    if (src) this.wb.setMeta(this.s, 'background', { src, strength: b && typeof b.strength === 'number' ? b.strength : 1 });
+  }
   /** Put back what the payload holds for cells, following text that moved when another program edited the file. */
   private restoreCells() {
     const p = this.extra, { s, wb } = this, same = this.rd.shared.trusted();

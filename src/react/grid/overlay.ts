@@ -59,7 +59,7 @@ function layer(c: CanvasRenderingContext2D, v: GridView, ctl: Controller, t: Gri
   }
   // list drop-down button next to the active cell
   const lb = v.pointer.listButton();
-  if (lb && inside(lb, clip) && !edit && !quiet) { c.fillStyle = t.dark ? '#33383d' : '#fff'; c.strokeStyle = t.ctl; c.lineWidth = 1; c.beginPath(); c.rect(lb.x + 0.5, lb.y + 0.5, lb.w - 1, lb.h - 1); c.fill(); c.stroke(); const mx = lb.x + lb.w / 2, my = lb.y + lb.h / 2; c.fillStyle = t.fg; c.beginPath(); c.moveTo(mx - 4, my - 2); c.lineTo(mx + 4, my - 2); c.lineTo(mx, my + 3); c.closePath(); c.fill(); }
+  if (lb && inside(lb, clip) && !edit && !quiet) { c.fillStyle = t.palette?.paper ? t.bg : t.dark ? '#33383d' : '#fff'; c.strokeStyle = t.ctl; c.lineWidth = 1; c.beginPath(); c.rect(lb.x + 0.5, lb.y + 0.5, lb.w - 1, lb.h - 1); c.fill(); c.stroke(); const mx = lb.x + lb.w / 2, my = lb.y + lb.h / 2; c.fillStyle = t.fg; c.beginPath(); c.moveTo(mx - 4, my - 2); c.lineTo(mx + 4, my - 2); c.lineTo(mx, my + 3); c.closePath(); c.fill(); }
   // clipboard
   if (ctl.ants && ctl.ants.sheet === s && !edit) for (const g of ctl.ants.ranges) { frame(g, t.bg, 2); frame(g, t.accent, 2, [5, 3], -(Math.floor(performance.now() / 90) % 8)); }
   // references of the formula being edited

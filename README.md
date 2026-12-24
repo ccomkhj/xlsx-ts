@@ -40,6 +40,7 @@ React 18 or newer. One small dependency (`fflate`, for zip files).
 - **Excel's keyboard and mouse.** Copy, cut and paste with formulas adjusted, to and from Excel and Google Sheets; undo and redo; fill handle; point-and-click formula entry; F2, F4, Ctrl+arrows, Ctrl+D and [more than 70 shortcuts](docs/FEATURES.md#keyboard).
 - **Over 500 functions**, including XLOOKUP, FILTER, LET, LAMBDA, dynamic arrays that spill, structured references and iterative calculation.
 - **Formatting and analysis.** Number formats, conditional formatting, validation, tables, sort and filter, PivotTables, 28 chart types, sparklines, goal seek, comments, protection, print.
+- **Design.** Thirteen themes, or one of your own; eight ways to decorate a block of cells in one click; a picture behind the cells.
 - **Airtable's tables.** 30 field types, attachments, linked records with lookups and rollups, seven ways to view a table, an expanded record editor and comments on records.
 - **Files.** Reads and writes `.xlsx` with styles, charts, tables, validation and conditional formats; CSV; a JSON snapshot for your database.
 - **Your database.** Every cell can be a row in Postgres or SQLite that you query and change with SQL, or a line in a text file that Git can merge.
@@ -63,7 +64,45 @@ The [feature list](docs/FEATURES.md) goes through all of it and says what is mis
 
 Everything Excel users do by habit still works: shortcuts, copy and paste, the fill handle, formulas typed or pointed at, undo, the right-click menu. Row numbers and column letters appear while the pointer or the keyboard is in the cells. A small bar at the selection has number formats, colours, sum and average. Enter below the last row starts a new one, Tab in the last column goes on to the next line, and the **+** buttons add a row or a column.
 
-`maxHeight` makes long content scroll inside, `headings={false}` leaves the numbers and letters out, and `rows` with `columns` works in the same way. [examples/embedded](examples/embedded) is a small app with two such screens; run it with `npx vite --config examples/embedded/vite.config.ts`.
+`maxHeight` makes long content scroll inside, `headings={false}` leaves the numbers and letters out, and `rows` with `columns` works in the same way. [examples/embedded](examples/embedded) is a small app with three such screens; run it with `npx vite --config examples/embedded/vite.config.ts`.
+
+## Themes and decoration
+
+![Six sheets in an app, each with its own theme](docs/images/themes.png)
+
+```tsx
+<Spreadsheet chrome="cells" theme="manuscript" defaultValue={wines} />
+```
+
+The themes are `slate`, `manuscript`, `ledger`, `mono`, `lagoon`, `lavender`, `blossom`, `citrus`, `midnight`, `graphite`, `blueprint`, `terminal` and `contrast`. A theme sets the paper, lines, headers, font, menus, charts and the colours offered for cells. Each light one has a dark version: with `chrome="cells"` it follows your page, otherwise set `mode` to `dark` or `auto`.
+
+People choose a theme themselves on the **Design** tab, or with `chrome="cells"` from the right-click menu; resting the pointer on one shows it on the sheet. Their choice is part of the workbook, so it is saved, undone and shared like any other edit. `ref.current.exec('design')` opens the same panel from a button of yours.
+
+Your own theme needs three colours. The rest follows from them, and can be set too:
+
+```tsx
+import { Spreadsheet, type SheetTheme } from '@ccomkhj/xlsx-ts';
+
+const house: SheetTheme = {
+  name: 'House', paper: '#fffdf8', ink: '#22201c', accent: '#8a3b12',
+  font: 'Inter, sans-serif', lines: 'rows', radius: 12, header: { bg: '#f3e6d8' },
+};
+
+<Spreadsheet theme={house} themes={[house, 'mono', 'midnight']} />
+```
+
+`themes` is the list people choose from. With `themes={false}` there is none, and `theme` always applies. `onThemeChange` tells you what somebody chose, for example to store it beside your `rows`.
+
+**Decorate** styles the block of cells around the cursor in one step: header, body and total row, which it finds by itself. The colours belong to the theme and change with it, and stripes stay even when rows are sorted or inserted. The same from code:
+
+```ts
+import { decorate, parseRange, setTheme } from '@ccomkhj/xlsx-ts/core';
+
+setTheme(workbook, 'ledger');
+decorate(workbook.sheets[0], parseRange('A1:D6')!, 'banner', { color: 2 });
+```
+
+The styles are `clean`, `banner`, `stripes`, `soft`, `boxed`, `tiles`, `report` and `headline`. In an Excel file, decoration and theme colours arrive as normal formats. Excel has no place for the paper, lines and font of a theme; they are kept in the file and return when it is opened here.
 
 ## Every cell in your database
 
@@ -311,7 +350,8 @@ new WebSocketServer({ port: 4000 }).on('connection', async (ws, req) => {
 | `extendLists` | Whether new entries under a list continue its format, formulas and total; on by default |
 | `nonce` | For a Content Security Policy without `'unsafe-inline'` styles; a `<meta property="csp-nonce">` tag works too |
 | `locale` | Number and date entry and display, such as `de-DE` or `pt-BR` |
-| `theme` (`light`, `dark`, `auto`), `accent` | Look |
+| `theme`, `mode` (`light`, `dark`, `auto`), `accent` | A theme by name or of your own, its light or dark version, and the accent colour. `theme` also takes only `light`, `dark` or `auto` |
+| `themes`, `onThemeChange` | Themes people can choose from, or `false`; and what they chose |
 | `chrome` (`full`, `compact`, `minimal`, `cells`), `ribbon`, `formulaBar`, `sheetTabs`, `statusBar` | How much of the interface to show |
 | `toolbarLeft`, `toolbarRight`, `menuItems` | Add your own controls and menu entries |
 | `height`, `width`, `style`, `className`, `autoFocus`, `fileName`, `csv` | Placement and file options |

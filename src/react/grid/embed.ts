@@ -1,7 +1,8 @@
 import { displayText } from '../../core/display.js';
 import type { Workbook } from '../../core/workbook.js';
 import { fontOf, measure, useBase } from './text.js';
-import { DEFAULT_FONT, gridTheme, type GridTheme } from './theme.js';
+import { DEFAULT_FONT, gridTheme, skinTheme, type GridTheme } from './theme.js';
+import { blendHex, type Skin } from '../../core/themes.js';
 
 /** What the page around the spreadsheet looks like. */
 export interface HostLook { bg: string; fg: string; font: string; /** Text size in pixels. */ size: number; dark: boolean }
@@ -32,18 +33,20 @@ export function watchLook(el: HTMLElement, f: () => void): () => void {
 }
 /** The same for menus, bars and dialogs, as CSS variables. */
 export const hostVars = (h: HostLook): Record<string, string> => { const bg = rgba(h.bg).slice(0, 3) as RGB, fg = rgba(h.fg).slice(0, 3) as RGB, on = (k: number) => hex(blend(bg, fg, k)), d = h.dark ? 1 : 0; return { '--xbg': on(d * 0.04), '--xfg': h.fg, '--xpanel': on(0.03 + d * 0.05), '--xmute': on(0.64), '--xline': on(0.13 + d * 0.05), '--xline2': on(0.24), '--xhover': on(0.07 + d * 0.05), '--xinput': h.bg }; };
-export const NO_VARS: Record<string, string> = Object.fromEntries(['--xbg', '--xfg', '--xpanel', '--xmute', '--xline', '--xline2', '--xhover', '--xinput'].map((k) => [k, '']));
+export const NO_VARS: Record<string, string> = Object.fromEntries(['--xbg', '--xfg', '--xpanel', '--xmute', '--xline', '--xline2', '--xhover', '--xinput', '--xa-ink'].map((k) => [k, '']));
 /** Grid colours made from the page's own. */
 export function cellsTheme(h: HostLook, accent: string): GridTheme {
   const bg = rgba(h.bg).slice(0, 3) as RGB, fg = rgba(h.fg).slice(0, 3) as RGB, on = (k: number) => hex(blend(bg, fg, k)), line = on(h.dark ? 0.15 : 0.11);
   return { ...gridTheme(h.dark, accent), bg: h.bg, fg: h.fg, grid: line, freeze: line, hdrBg: h.bg, hdrFg: on(0.5), hdrSelFg: accent, muted: on(0.55), ctl: on(0.28), font: h.font, cells: { size: (h.size * 72) / 96, pad: 10, headBg: on(0.04), headFg: on(0.66) } };
 }
+/** A theme for cells inside a page, which lends its text size. */
+export function skinCells(k: Skin, h: HostLook): GridTheme { const t = skinTheme(k); return { ...t, freeze: k.line, hdrBg: k.paper, hdrFg: blendHex(k.paper, k.ink, 0.6), font: k.font ?? h.font, cells: { size: ((h.size * 72) / 96) * ((k.size ?? 11) / 11), pad: 10, headBg: k.headBg, headFg: k.headInk } }; }
 /** Roomier rows, and columns as wide as their content, for content that brings no sizes of its own. */
 export function comfort(wb: Workbook, h: HostLook, all = false) {
   useBase({ font: h.font, cells: { size: (h.size * 72) / 96 } }); const row = Math.max(30, Math.round(h.size * 2.5));
   wb.load(() => {
     for (const s of wb.sheets) {
-      if (!all && [...s.rowInfo.values(), ...s.colInfo.values()].some((d) => d.size !== undefined)) continue;
+      if (!all && ([...s.rowInfo.values()].some((d) => d.size !== undefined && d.fixed) || [...s.colInfo.values()].some((d) => d.size !== undefined))) continue; for (const [r, d] of s.rowInfo) if (d.size !== undefined && !d.fixed && d.size < row + 6) wb.putDim(s, 'row', r, { size: undefined }); // grown for a larger font, which fits now
       if (s.meta.defaultRowHeight === 20) wb.setMeta(s, 'defaultRowHeight', row); if (s.meta.defaultColWidth === 64) wb.setMeta(s, 'defaultColWidth', 110); s.invalidateGeometry();
       const n = Math.min(s.rowCount, 300); for (let c = 0; c < Math.min(s.colCount, 60); c++) { if (s.colInfo.get(c)?.size !== undefined) continue; let w = 0; for (let r = 0; r < n; r++) { const t = displayText(s, r, c); if (t) w = Math.max(w, measure(fontOf(s.style(r, c), 1), t) + 26); } if (w > s.meta.defaultColWidth) wb.putDim(s, 'col', c, { size: Math.min(360, Math.ceil(w)) }); }
     }

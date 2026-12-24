@@ -3,7 +3,7 @@ import { DEFAULT_FONT, DEFAULT_SIZE } from './theme.js';
 
 let FONT = DEFAULT_FONT, SIZE = DEFAULT_SIZE;
 /** Font of cells without one of their own. Spreadsheets on one page can differ, so each sets it before it measures or paints. */
-export const useBase = (t?: { font: string; cells?: { size: number } } | null) => { FONT = t?.cells ? t.font : DEFAULT_FONT; SIZE = t?.cells?.size ?? DEFAULT_SIZE; };
+export const useBase = (t?: { font: string; size?: number; cells?: { size: number } } | null) => { FONT = t?.font ?? DEFAULT_FONT; SIZE = t?.cells?.size ?? t?.size ?? DEFAULT_SIZE; };
 
 const widths = new Map<string, Map<string, number>>();
 let cx: CanvasRenderingContext2D | null = null;

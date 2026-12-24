@@ -5,6 +5,8 @@ import { cellFormat, fieldAt, valueToEdit } from '../core/display.js';
 import * as E from '../core/edit.js';
 import { ensureOptions, isReadOnlyField, isTextField, linksOf, setLinks, splitMulti } from '../core/fields.js';
 import { fillDir, flashFill } from '../core/fill.js';
+import { decorate, type Decoration, type DecorateOptions } from '../core/decorate.js';
+import { setBackground, setTheme, type ThemeChoice } from '../core/themes.js';
 import type { Attachment, ChartSpec, ChartType, CommentEntry, Drawing, Pivot, SheetMeta, Table, TableView } from '../core/model.js';
 import { adjustDecimals } from '../core/numfmt.js';
 import { recommendChart, recommendCharts } from '../core/chartData.js';
@@ -57,7 +59,7 @@ add({
   underline: (c, kind) => c.format({ underline: kind === 'double' ? (c.activeStyle.underline === 'double' ? null : 'double') : c.activeStyle.underline ? null : true }, 'Underline'),
   style: (c, p: StylePatch) => c.format(p),
   fontSize: (c, n) => { n = Math.max(1, Math.min(409, +n)); if (n) c.format({ size: n === 11 ? null : n }, 'Font Size'); },
-  growFont: (c) => { const s = c.activeStyle.size ?? 11; COMMANDS.fontSize(c, SIZES.find((x) => x > s) ?? s + 10); }, shrinkFont: (c) => { const s = c.activeStyle.size ?? 11; COMMANDS.fontSize(c, [...SIZES].reverse().find((x) => x < s) ?? Math.max(1, s - 1)); },
+  growFont: (c) => { const s = c.activeStyle.size ?? c.look.skin?.size ?? 11; COMMANDS.fontSize(c, SIZES.find((x) => x > s) ?? s + 10); }, shrinkFont: (c) => { const s = c.activeStyle.size ?? c.look.skin?.size ?? 11; COMMANDS.fontSize(c, [...SIZES].reverse().find((x) => x < s) ?? Math.max(1, s - 1)); },
   align: (c, a) => c.format({ align: c.activeStyle.align === a ? null : a }, 'Align'), valign: (c, a) => c.format({ valign: a === 'bottom' ? null : a }, 'Align'),
   indent: (c, d) => { const s = c.activeStyle; c.format({ indent: Math.max(0, (s.indent ?? 0) + d) || null, ...(d > 0 && (!s.align || s.align === 'center') ? { align: 'left' } : {}) }, 'Indent'); },
   wrap: (c) => c.format({ wrap: c.activeStyle.wrap ? null : true }, 'Wrap Text'), rotate: (c, a) => c.format({ rotate: a || null }, 'Orientation'),
@@ -258,7 +260,7 @@ add({
     c.run(() => c.wb.transact('Insert Slicer', () => c.wb.setMeta(c.sheet, 'drawings', [...c.sheet.meta.drawings, ...list]))); c.drawing = list[list.length - 1].id; c.notify();
   },
   slicerOptions: (c, id = c.drawing) => { const d = c.sheet.meta.drawings.find((q) => q.id === id); if (d?.kind === 'slicer') c.openDialog('slicerOptions', { id }); },
-  insertShape: (c, shape: Extract<Drawing, { kind: 'shape' }>['shape'] = 'rect') => { if (!need(c, 'objects')) return; const line = shape === 'line' || shape === 'arrow'; c.addDrawing({ id: uid(), kind: 'shape', shape, anchor: spot(c, line ? 160 : 180, line ? 60 : 100), name: name(c, shape === 'text' ? 'Text Box' : 'Shape'), ...(shape === 'text' ? { text: 'Text', fill: '#ffffff', stroke: '#b9c0c6' } : line ? { stroke: '#117a55', strokeWidth: 2 } : { fill: '#cfe8dc', stroke: '#117a55', strokeWidth: 1.5, text: '' }) }); },
+  insertShape: (c, shape: Extract<Drawing, { kind: 'shape' }>['shape'] = 'rect') => { if (!need(c, 'objects')) return; const line = shape === 'line' || shape === 'arrow'; c.addDrawing({ id: uid(), kind: 'shape', shape, anchor: spot(c, line ? 160 : 180, line ? 60 : 100), name: name(c, shape === 'text' ? 'Text Box' : 'Shape'), ...(shape === 'text' ? { text: 'Text', fill: 'theme:0', stroke: '#b9c0c6' } : line ? { stroke: accentRef(c), strokeWidth: 2 } : { fill: c.look.skin ? 'theme:4:0.8' : '#cfe8dc', stroke: accentRef(c), strokeWidth: 1.5, text: '' }) }); },
   symbol: (c) => c.openDialog('symbol'),
 
   // ---- objects
@@ -333,6 +335,11 @@ add({
       v?.scrollTo(x - s.colGeom.offset(to.c), y - s.rowGeom.offset(to.r)); // what is on screen stays where it is
     });
   },
+  design: (c) => { if (c.readOnly) return; c.togglePanel('design'); },
+  theme: (c, t: ThemeChoice | null) => { c.run(() => setTheme(c.wb, t)); },
+  decorate: (c, o: Decoration | null | ({ how: Decoration | null } & DecorateOptions)) => { const { how, ...x } = o && typeof o === 'object' ? o : { how: o }, g = blockOf(c); if (!c.guard([g]) || !c.allowed('formatCells')) return; c.run(() => decorate(c.sheet, g, how, x)); },
+  background: async (c, src?: string | null) => { if (c.readOnly) return; let u = src; if (u === undefined) { const [f] = await c.pickFiles('image/*', false); if (!f) return; try { u = (await c.toAttachment(f)).url; } catch (e) { c.toast(e instanceof Error ? e.message : 'That image could not be read.', 'error'); return; } } c.run(() => setBackground(c.sheet, u!, c.sheet.meta.background?.strength)); },
+  backgroundStrength: (c, k: number) => { const b = c.sheet.meta.background; if (b) c.run(() => setBackground(c.sheet, b.src, k)); },
   gridlines: (c) => c.run(() => c.wb.setMeta(c.sheet, 'gridlines', !c.sheet.meta.gridlines)), headings: (c) => c.run(() => c.wb.setMeta(c.sheet, 'headings', !c.sheet.meta.headings)), showZeros: (c) => c.run(() => c.wb.setMeta(c.sheet, 'showZeros', c.sheet.meta.showZeros === false ? undefined : false)),
   zoom: (c, z: number) => c.view?.setZoom(z), zoomToSelection: (c) => { const v = c.view; if (!v) return; const g = c.data, w = c.sheet.colGeom.offset(g.c2 + 1) - c.sheet.colGeom.offset(g.c1), h = c.sheet.rowGeom.offset(g.r2 + 1) - c.sheet.rowGeom.offset(g.r1); v.setZoom(Math.min((v.width - v.x0 - 20) / w, (v.height - v.y0 - 20) / h)); v.scrollTo(c.sheet.colGeom.offset(g.c1) - v.frozenW / v.zoom, c.sheet.rowGeom.offset(g.r1) - v.frozenH / v.zoom); },
   protect: (c) => c.openDialog('protect'), protectWorkbook: (c) => c.openDialog('protectWorkbook'), formatCells: (c, tab) => { if (need(c, 'formatCells')) c.openDialog('formatCells', { tab: tab ?? 'number' }); }, conditional: (c, rule) => { if (need(c, 'formatCells')) c.openDialog('cfRule', { rule }); }, manageRules: (c) => c.openDialog('cfManager'),
@@ -397,6 +404,8 @@ export function spot(c: Controller, w: number, h: number, beside?: Range) {
   return anchorAt(s, x, y, w, h);
 }
 export function anchorAt(s: Sheet, x: number, y: number, w: number, h: number) { const c = s.colGeom.indexAt(Math.max(0, x)), r = s.rowGeom.indexAt(Math.max(0, y)); return { r, c, dx: Math.max(0, x) - s.colGeom.offset(c), dy: Math.max(0, y) - s.rowGeom.offset(r), w, h }; }
+/** The cells to decorate: the selection, or the block around a single cell. */
+export const blockOf = (c: Controller): Range => { const { r, c: k } = c.sel.active; return c.single ? c.sheet.tableAt(r, k)?.ref ?? c.sheet.currentRegion(r, k) : E.clipToUsed(c.sheet, c.range); };
 const chartRange = (c: Controller): Range => { const { r, c: k } = c.sel.active; return c.single ? c.sheet.tableAt(r, k)?.ref ?? c.sheet.currentRegion(r, k) : c.data; };
 function insertChart(c: Controller, type?: ChartType) {
   if (!need(c, 'objects')) return; const s = c.sheet, g = chartRange(c);
@@ -406,6 +415,7 @@ function insertChart(c: Controller, type?: ChartType) {
 async function placeImage(c: Controller, f: File, p: Pos) {
   try { const a: Attachment = await c.toAttachment(f), w0 = a.width ?? 240, h0 = a.height ?? 180, k = Math.min(1, 480 / w0, 360 / h0); c.addDrawing({ id: uid(), kind: 'image', src: a.url, alt: f.name, anchor: { r: p.r, c: p.c, dx: 4, dy: 4, w: Math.max(16, w0 * k), h: Math.max(16, h0 * k) }, name: name(c, 'Picture') }); } catch (e) { c.toast(e instanceof Error ? e.message : 'That image could not be read.', 'error'); }
 }
+const accentRef = (c: Controller) => (c.look.skin ? 'theme:4' : '#117a55');
 let drawClip: Drawing | null = null;
 /** The PivotTable at the active cell. */
 export const pivotAt = (c: Controller) => c.sheet.meta.pivots.find((q) => q.extent && inRange(q.extent, c.sel.active.r, c.sel.active.c));

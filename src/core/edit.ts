@@ -312,7 +312,7 @@ export function setStyle(s: Sheet, ranges: Range[], patch: StylePatch, label?: s
   // rows without a set height grow with the font, as in Excel
   s.wb.transact(label ?? 'Format Cells', () => {
     go(); const h = Math.round(patch.size! * 1.7 + 1.5);
-    for (const g of ranges) if (!isFullCols(g)) for (let r = g.r1; r <= Math.min(g.r2, g.r1 + 2000); r++) { const d = s.rowInfo.get(r); if (!d?.fixed && (d?.size ?? 20) < h) s.wb.putDim(s, 'row', r, { size: h, fixed: undefined }); }
+    for (const g of ranges) if (!isFullCols(g)) for (let r = g.r1; r <= Math.min(g.r2, g.r1 + 2000); r++) { const d = s.rowInfo.get(r); if (!d?.fixed && (d?.size ?? s.meta.defaultRowHeight) < h) s.wb.putDim(s, 'row', r, { size: h, fixed: undefined }); }
   });
 }
 export type BorderKind = 'none' | 'all' | 'outer' | 'inside' | 'top' | 'bottom' | 'left' | 'right' | 'insideH' | 'insideV' | 'topBottom' | 'thickOuter' | 'doubleBottom' | 'thickBottom';

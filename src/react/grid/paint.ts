@@ -9,6 +9,8 @@ import type { Attachment, Cell, Sparkline } from '../../core/model.js';
 import type { Sheet } from '../../core/sheet.js';
 import { isFilterActive } from '../../core/sortfilter.js';
 import { partsOf } from '../../core/fields.js';
+import { shadeOf } from '../../core/tables.js';
+import { blendHex } from '../../core/themes.js';
 import { drawSparkline } from '../charts/sparkline.js';
 import type { Controller } from '../controller.js';
 import { ink, resolveColor } from './colors.js';
@@ -34,7 +36,8 @@ export class Painter {
   pane(p: PaneInfo, t: GridTheme) {
     const { c, v } = this, s = this.ctl.sheet, z = v.zoom;
     if (!p.rows.length || !p.cols.length) return;
-    c.save(); c.beginPath(); c.rect(p.x, p.y, p.w, p.h); c.clip();
+    const ex = t.cells && p.cols[0] === 0 && !v.scrollX ? 2 : 0, ey = t.cells && p.rows[0] === 0 && !v.scrollY ? 2 : 0; // the outer line of the first cells lies beside them
+    c.save(); c.beginPath(); c.rect(p.x - ex, p.y - ey, p.w + ex, p.h + ey); c.clip();
     const cfe = this.ctl.cf(s), items: Item[] = [], merges = new Map<Range, Item>();
     this.filters = [];
     if (s.meta.filter) this.filters.push({ f: s.meta.filter, r: s.meta.filter.ref.r1 });
@@ -69,13 +72,15 @@ export class Painter {
       probe(p.cols[p.cols.length - 1], 1);
     }
     // backgrounds
-    c.fillStyle = t.bg; c.fillRect(p.x, p.y, p.w, p.h);
-    if (s.meta.gridlines) {
+    this.pal = t.palette; c.fillStyle = t.bg; c.fillRect(p.x, p.y, p.w, p.h);
+    if (t.band && !covered.size) { c.fillStyle = t.band; const w = Math.min(p.x + p.w, xs[xs.length - 1] + ws[ws.length - 1]) - p.x; for (const r of p.rows) if (r & 1) c.fillRect(p.x, v.rowY(r), w, v.rowH(r)); }
+    this.background(p, t);
+    if (s.meta.gridlines && t.lines !== 'none') {
       c.fillStyle = t.grid;
       const y0 = Math.max(p.y, v.rowY(p.rows[0])), y1 = Math.min(p.y + p.h, v.rowY(p.rows[p.rows.length - 1]) + v.rowH(p.rows[p.rows.length - 1]));
       const x1 = Math.min(p.x + p.w, xs[xs.length - 1] + ws[ws.length - 1]);
       for (const r of p.rows) { const y = v.rowY(r) + v.rowH(r) - 1; if (y >= p.y) c.fillRect(p.x, y, x1 - p.x, 1); }
-      if (!covered.size) for (let j = 0; j < xs.length; j++) c.fillRect(xs[j] + ws[j] - 1, y0, 1, y1 - y0);
+      if (t.lines === 'rows') { /* no lines between columns */ } else if (!covered.size) for (let j = 0; j < xs.length; j++) c.fillRect(xs[j] + ws[j] - 1, y0, 1, y1 - y0);
       else for (const r of p.rows) { const y = v.rowY(r), h = v.rowH(r); for (let j = 0; j < xs.length; j++) if (!covered.has(r * KEY + p.cols[j])) c.fillRect(xs[j] + ws[j] - 1, y, 1, h); }
     }
     for (const it of all) {
@@ -89,7 +94,7 @@ export class Painter {
     for (const sp of s.meta.sparklines) {
       const it = all.find((x) => x.r === sp.r && x.c === sp.c); if (!it) continue;
       c.save(); c.beginPath(); c.rect(it.x, it.y, it.w - 1, it.h - 1); c.clip();
-      drawSparkline(c, sp, this.sparkValues(s, sp), it.x + 2, it.y + 2, it.w - 5, it.h - 5); c.restore();
+      drawSparkline(c, t.palette?.paper && !sp.color ? { ...sp, color: shadeOf(t.palette, 4, t.dark ? -0.1 : 0) } : sp, this.sparkValues(s, sp), it.x + 2, it.y + 2, it.w - 5, it.h - 5); c.restore();
     }
     for (const it of all) if (!edited(it.r, it.c)) this.content(it, t, z);
     for (const q of texts) this.text(q, t, z);
@@ -98,6 +103,13 @@ export class Painter {
     c.restore();
   }
 
+  /** Colours in effect while painting. */ private pal: GridTheme['palette'];
+  /** The picture behind the cells, repeated from the first cell on. */
+  private background(p: { x: number; y: number; w: number; h: number }, t: GridTheme) {
+    const b = this.ctl.sheet.meta.background; if (!b) return; if (/^https?:/i.test(b.src) && this.ctl.imageState(b.src) !== 'show') return; const i = this.img.get(b.src); if (!i) return;
+    const { c, v } = this, z = v.zoom, w = i.naturalWidth * z, h = i.naturalHeight * z, x0 = v.colX(0), y0 = v.rowY(0); if (w < 4 || h < 4) return; c.save(); c.globalAlpha = b.strength ?? 0.25; const w0 = Math.min(p.w, v.cellsX - p.x), h0 = Math.min(p.h, v.cellsY - p.y); c.beginPath(); c.rect(p.x, p.y, w0, h0); c.clip();
+    for (let y = y0 + Math.floor((p.y - y0) / h) * h; y < p.y + h0; y += h) for (let x = x0 + Math.floor((p.x - x0) / w) * w; x < p.x + w0; x += w) c.drawImage(i, x, y, w, h); c.restore(); void t;
+  }
   private sparks = new Map<string, { v: number; data: string; out: (number | null)[] }>();
   private sparkValues(s: Sheet, sp: Sparkline): (number | null)[] {
     const o = this.sparks.get(sp.id);
@@ -145,7 +157,7 @@ export class Painter {
     const s = this.ctl.sheet, cell = s.cell(r, c), it: Item = { r, c, x: 0, y: 0, w: w + 1, h: h + 1, cell, look, merge: null }, ty = look.field?.type, out: { under?: string; over?: string } = {}, sp = s.meta.sparklines.filter((q) => q.r === r && q.c === c), ic = look.cf?.icon, bar = look.cf?.bar;
     const draw = (fn: (p: Painter) => void): string | undefined => {
       for (const img of [this.img, { get: () => null, failed: () => false } as unknown as ImageCache]) { // pictures from other sites can't be copied: use the plain look then
-        const cv = document.createElement('canvas'), x = cv.getContext('2d'); if (!x) return undefined; cv.width = Math.ceil(w * 3); cv.height = Math.ceil(h * 3); x.scale(3, 3); try { fn(new Painter(this.v, x, this.ctl, img)); return cv.toDataURL(); } catch { /* next */ }
+        const cv = document.createElement('canvas'), x = cv.getContext('2d'); if (!x) return undefined; cv.width = Math.ceil(w * 3); cv.height = Math.ceil(h * 3); x.scale(3, 3); try { const pt = new Painter(this.v, x, this.ctl, img); pt.pal = t.palette; fn(pt); return cv.toDataURL(); } catch { /* next */ }
       } return undefined;
     };
     if (bar || sp.length || ic) out.under = draw((p) => { if (bar) p.bar(it, bar, t); for (const q of sp) drawSparkline(p.c, q, p.sparkValues(s, q), 2, 2, w - 4, h - 4); if (ic) { const sz = Math.min(13, h - 2); drawIcon(p.c, ic.set, ic.index, ic.count, 3, (h - sz) / 2, sz); } });
@@ -158,7 +170,7 @@ export class Painter {
   /** The picture an IMAGE formula shows here, unless the address is to be shown instead. */
   private picture(cell: Cell | undefined) { const im = this.ctl.sheet.meta.showFormulas ? null : cellImage(cell); return im && this.ctl.imageState(im.url) !== 'text' ? im : null; }
   /** A painter for printing: columns at their real width, whatever the zoom. */
-  static still(ctl: Controller, img: ImageCache) { useBase(); const x = document.createElement('canvas').getContext('2d')!; return new Painter({ colW: (k: number) => ctl.sheet.colGeom.size(k) } as unknown as GridView, x, ctl, img); }
+  static still(ctl: Controller, t: GridTheme, img: ImageCache) { useBase(t); const x = document.createElement('canvas').getContext('2d')!; return new Painter({ colW: (k: number) => ctl.sheet.colGeom.size(k) } as unknown as GridView, x, ctl, img); }
   layout(it: Item, t: GridTheme, z: number, covered: Set<number>): TextItem | null {
     const { cell, look } = it, s = this.ctl.sheet;
     if (!cell || cell.v === null || cell.v === '') { if (!(cell?.f && s.meta.showFormulas)) return null; }
@@ -260,7 +272,7 @@ export class Painter {
   }
   private run(run: { style?: any }, st: Style, color: string, z: number, x: number, y: number, text: string): number {
     const c = this.c, m: Style = { ...st, ...run.style }, f = fontOf(m, z), px = fontPx(m.size, z); c.font = f; c.textAlign = 'left';
-    c.fillStyle = run.style?.color ? resolveColor(run.style.color, this.ctl.wb.meta.theme)! : color;
+    c.fillStyle = run.style?.color ? resolveColor(run.style.color, this.pal ?? this.ctl.wb.meta.theme, true) ?? color : color;
     const yy = m.vertAlign === 'super' ? y - px * 0.35 : m.vertAlign === 'sub' ? y + px * 0.12 : y, w = measure(f, text);
     c.fillText(text, x, yy); if (m.underline) c.fillRect(x, yy + 2 * z, w, 1); if (m.strike) c.fillRect(x, yy - px * 0.28, w, 1);
     return x + w;
@@ -280,13 +292,13 @@ export class Painter {
   private bar(it: Item, b: NonNullable<NonNullable<Look['cf']>['bar']>, t: GridTheme) {
     const c = this.c, x0 = it.x + 2, w = it.w - 5, y = it.y + 2, h = it.h - 5, x = x0 + b.from * w, bw = Math.max(1, (b.to - b.from) * w);
     if (b.to <= b.from) return;
-    if (b.gradient) { const g = c.createLinearGradient(b.negative ? x + bw : x, 0, b.negative ? x : x + bw, 0); g.addColorStop(0, b.color); g.addColorStop(1, t.dark ? b.color + '40' : '#ffffff'); c.fillStyle = g; } else c.fillStyle = b.color;
+    if (b.gradient) { const g = c.createLinearGradient(b.negative ? x + bw : x, 0, b.negative ? x : x + bw, 0); g.addColorStop(0, b.color); g.addColorStop(1, t.dark ? b.color + '40' : t.bg); c.fillStyle = g; } else c.fillStyle = b.color;
     c.fillRect(x, y, bw, h);
     if (b.gradient) { c.strokeStyle = b.color; c.lineWidth = 1; c.strokeRect(x + 0.5, y + 0.5, bw - 1, h - 1); }
     if (b.axis > 0 && b.axis < 1) { c.strokeStyle = t.muted; c.setLineDash([2, 2]); c.beginPath(); c.moveTo(x0 + b.axis * w, it.y); c.lineTo(x0 + b.axis * w, it.y + it.h); c.stroke(); c.setLineDash([]); }
   }
   private pattern(it: Item, st: Style, t: GridTheme) {
-    const c = this.c, col = resolveColor(st.patternColor, this.ctl.wb.meta.theme) ?? t.fg, p = st.pattern!;
+    const c = this.c, col = resolveColor(st.patternColor, t.palette ?? this.ctl.wb.meta.theme) ?? t.fg, p = st.pattern!;
     c.save(); c.beginPath(); c.rect(it.x - 1, it.y - 1, it.w + 1, it.h + 1); c.clip(); c.strokeStyle = c.fillStyle = col; c.lineWidth = /^light/.test(p) ? 0.7 : 1.4;
     const g = { gray125: 0.125, gray0625: 0.0625, lightGray: 0.25, mediumGray: 0.5, darkGray: 0.75 }[p];
     if (g) { c.globalAlpha = g; c.fillRect(it.x - 1, it.y - 1, it.w + 1, it.h + 1); }
@@ -326,7 +338,7 @@ export class Painter {
       if (!tb.style) continue;
       const it = all.find((x) => x.look.table === tb), tc = it?.look.tc; if (!tc) continue;
       const b = v.box(tb.ref); if (b.x + b.w < p.x || b.y + b.h < p.y || b.x > p.x + p.w || b.y > p.y + p.h) continue;
-      const soften = (x: string) => (t.dark && x === '#ffffff' ? t.bg : x);
+      const soften = (x: string) => (t.dark && !t.palette?.paper && x === '#ffffff' ? t.bg : x);
       const y0 = Math.max(b.y, p.y - 2), y1 = Math.min(b.y + b.h, p.y + p.h + 2), x0 = Math.max(b.x, p.x - 2), x1 = Math.min(b.x + b.w, p.x + p.w + 2);
       if (tc.inner) { c.fillStyle = soften(tc.inner); for (const r of rows) if (r >= tb.ref.r1 && r < tb.ref.r2) c.fillRect(x0 - 1, v.rowY(r) + v.rowH(r) - 1, x1 - x0 + 1, 1); if (tc.inner !== tc.border || tc.inner === '#ffffff' || tc.border === '#000000') for (const k of cols) if (k >= tb.ref.c1 && k < tb.ref.c2) c.fillRect(v.colX(k) + v.colW(k) - 1, y0, 1, y1 - y0); }
       if (tc.border) { c.fillStyle = soften(tc.border); c.fillRect(x0 - 1, b.y - 1, x1 - x0 + 1, 1); c.fillRect(x0 - 1, b.y + b.h - 1, x1 - x0 + 1, 1); c.fillRect(b.x - 1, y0 - 1, 1, y1 - y0 + 1); c.fillRect(b.x + b.w - 1, y0 - 1, 1, y1 - y0 + 1); }
@@ -335,7 +347,7 @@ export class Painter {
       if (tb.header || !tc.border) { c.fillStyle = t.dark ? '#9aa3ab' : '#6b7780'; if (!this.ctl.readOnly && !t.cells && b.x + b.w <= p.x + p.w && b.y + b.h <= p.y + p.h) { c.fillRect(b.x + b.w - 5, b.y + b.h - 2, 4, 1); c.fillRect(b.x + b.w - 2, b.y + b.h - 5, 1, 4); } }
     }
   }
-  private bcolor(b: Border, t: GridTheme) { return b.color ? ink(resolveColor(b.color, this.ctl.wb.meta.theme), undefined, t) : t.dark ? '#d5d9dd' : '#000000'; }
+  private bcolor(b: Border, t: GridTheme) { return b.color ? /^theme:/.test(b.color) && t.palette?.paper ? resolveColor(b.color, t.palette)! : ink(resolveColor(b.color, t.palette ?? this.ctl.wb.meta.theme), undefined, t) : t.palette?.paper ? t.fg : t.dark ? '#d5d9dd' : '#000000'; }
   /** Draw a border along a 1px grid track starting at (x, y). */
   private edgeLine(b: Border, x: number, y: number, len: number, horiz: boolean, t: GridTheme, _z: number) {
     const c = this.c; c.fillStyle = this.bcolor(b, t);
@@ -361,8 +373,8 @@ export class Painter {
     if (it.cell && !it.look.field && (it.cell.v instanceof CellError ? !!it.cell.f : typeof it.cell.v === 'string' && !it.cell.f && it.look.st.nf !== '@' && it.cell.v.length < 24 && /^\s*[-+]?[$€£]?\d[\d,]*(\.\d+)?%?\s*$/.test(it.cell.v))) tri(it.x, it.y, 5.5 * z, '#1f8a4c');
     for (const q of this.filters) if (q.r === it.r && it.c >= q.f.ref.c1 && it.c <= q.f.ref.c2) {
       const k = it.c - q.f.ref.c1, on = !!q.f.cols[k], sort = q.f.sort?.find((o: any) => o.col === it.c), sz = Math.min(17 * z, it.h - 3), soft = !!t.cells, bx = right - sz - (soft ? 5 * z : 1), by = soft ? it.y + (it.h - sz) / 2 : it.y + it.h - 2 - sz;
-      if (!soft) { rr(c, bx + 0.5, by + 0.5, sz - 1, sz - 1, 2.5 * z); c.fillStyle = t.dark ? '#33383d' : '#ffffff'; c.fill(); c.strokeStyle = on ? t.accent : t.ctl; c.lineWidth = 1; c.stroke(); }
-      c.fillStyle = on || sort ? t.accent : soft ? t.ctl : t.dark ? '#c9ced3' : '#4b545c'; c.strokeStyle = c.fillStyle;
+      if (!soft) { rr(c, bx + 0.5, by + 0.5, sz - 1, sz - 1, 2.5 * z); c.fillStyle = t.palette?.paper ? t.bg : t.dark ? '#33383d' : '#ffffff'; c.fill(); c.strokeStyle = on ? t.accent : t.ctl; c.lineWidth = 1; c.stroke(); }
+      c.fillStyle = soft && t.palette?.paper ? blendHex(it.look.bg ?? t.bg, it.look.fg, on || sort ? 1 : 0.6) : on || sort ? t.accent : soft ? t.ctl : t.dark ? '#c9ced3' : '#4b545c'; c.strokeStyle = c.fillStyle;
       const mx = bx + sz / 2, my = by + sz / 2, u = sz / 17;
       if (on) { c.beginPath(); c.moveTo(mx - 5 * u, my - 4 * u); c.lineTo(mx + 5 * u, my - 4 * u); c.lineTo(mx + 1.4 * u, my + 0.3 * u); c.lineTo(mx + 1.4 * u, my + 5 * u); c.lineTo(mx - 1.4 * u, my + 3.4 * u); c.lineTo(mx - 1.4 * u, my + 0.3 * u); c.closePath(); c.fill(); }
       else if (sort) { const d = sort.desc ? 1 : -1; c.lineWidth = 1.4 * u; c.beginPath(); c.moveTo(mx, my - 4 * u); c.lineTo(mx, my + 4 * u); c.moveTo(mx - 3 * u, my + d * 1.2 * u); c.lineTo(mx, my + d * 4.2 * u); c.lineTo(mx + 3 * u, my + d * 1.2 * u); c.stroke(); }
@@ -373,9 +385,9 @@ export class Painter {
   }
 
   /** Row numbers and column letters without a frame, faded in while the cells are in use. */
+  frame(t: GridTheme) { const { c, v } = this; if (this.ctl.sheet.meta.gridlines && t.lines !== 'none') { c.fillStyle = t.grid; c.fillRect(v.x0 - 1, v.y0 - 1, v.cellsX - v.x0 + 1, 1); if (t.lines !== 'rows') c.fillRect(v.x0 - 1, v.y0 - 1, 1, v.cellsY - v.y0 + 1); } }
   names(t: GridTheme, cols: number[], rows: number[], show: number) {
     const { c, v } = this, s = this.ctl.sheet, { x0, y0, cellsX: X, cellsY: Y } = v, fw = v.frozenW, fh = v.frozenH;
-    if (s.meta.gridlines) { c.fillStyle = t.grid; c.fillRect(x0 - 1, y0 - 1, X - x0 + 1, 1); c.fillRect(x0 - 1, y0 - 1, 1, Y - y0 + 1); }
     if (show && v.hw > 2) {
       const sel = this.ctl.sel.ranges, live = this.ctl.focused || !!this.ctl.edit; c.save(); c.globalAlpha = show; c.textAlign = 'center'; c.textBaseline = 'middle';
       const put = (text: string, x: number, y: number, on: boolean) => { c.font = `${on ? '600 ' : ''}11px ${t.font}`; c.fillStyle = on ? t.accent : t.hdrFg; c.fillText(text, x, y); };
