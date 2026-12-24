@@ -88,11 +88,16 @@ export function bindRows(wb: Workbook, props: () => Props): RowBinding {
         list.forEach((n, q) => cols.forEach((c, k) => { const y = lineOf(c, rows[n], r + q, d.c1 + at[k], cells.get(n)?.[k]); if (y) wb.putCell(s, r + q, d.c1 + at[k], y); })); next.splice(i, 0, ...list.map((n) => rows[n])); mark.splice(i, 0, ...list.map(() => -1)); }
       for (let e = mark.length - 1; e >= 0; e--) { if (!drop.has(mark[e])) continue; let a = e; while (a > 0 && drop.has(mark[a - 1])) a--; const n = e - a + 1; put(d.r1 + a, -n); next.splice(a, n); mark.splice(a, n); e = a; }
     });
-    rebaseHistory(wb, l); track = next; order = track.filter((r) => r !== undefined); top = dataRange(table()!).r1; wb.announce(ops, 'Update', 'remote');
+    rebaseHistory(wb, l); tidy(); track = next; order = track.filter((r) => r !== undefined); top = dataRange(table()!).r1; wb.announce(ops, 'Update', 'remote');
     return order.length === rows.length && update(rows);
   };
   /** What calculated columns showed for records that came without them. It is no change by the user. */
   const first = new WeakMap<object, Record<string, unknown>>(), prime = () => { const l = cols.filter((c) => c.formula), t = l.length ? table() : null; if (!t) return; const d = dataRange(t), at = l.map((c) => t.columns.findIndex((x) => x.id === key.get(c.field))); track.forEach((r, i) => { if (!r || typeof r !== 'object' || first.has(r)) return; let o: Record<string, unknown> | undefined; l.forEach((c, k) => { if (r[c.field] === undefined && at[k] >= 0) { const x = t.sheet.cell(d.r1 + i, d.c1 + at[k]); (o ??= {})[c.field] = fromCell(x?.v ?? null, x?.x?.files, undefined, c.type); } }); if (o) first.set(r, o); }); };
+  /** Undoing a new record takes its row away again, also when other records came below it since and the table no longer ends there. */
+  const tidy = () => { for (const h of wb.undoStack) {
+    const run = h.undoWith; if (!run || h.ops.some((o) => o.t === 'splice') || !h.ops.some((o) => o.t === 'meta' && o.k === 'tables' && o.b?.find((x: Table) => x.id === id)?.ref.r2 > (o.a?.find((x: Table) => x.id === id)?.ref.r2 ?? Infinity))) continue;
+    h.undoWith = () => { run(); const t = table(); if (!t) return; const s = t.sheet; for (let i = track.length - 1; i >= 0; i--) { const d = dataRange(t), r = d.r1 + i; if (track[i] === undefined || born.get(track[i]) !== h || getRef().r2 - getRef().r1 < 2 || s.rows[r]?.some((x, c) => x && (c < d.c1 || c > d.c2 ? x.v !== null || x.f : x.v !== null && x.v !== false && !x.f))) continue; wb.spliceAxis(s, 'row', r, -1); } };
+  } };
   const tableNow = () => table()!, getRef = () => tableNow().ref;
   const write = (rows: readonly any[]) => {
     const was = new Map<unknown, (Cell | undefined)[]>(), gid = props().getRowId, idOf = (r: any) => (gid ? String(gid(r)) : r); { const t = table(); if (t) { const d = dataRange(t); track.forEach((r, i) => { if (r !== undefined) was.set(idOf(r), cols.map((c) => { const k = t.columns.findIndex((x) => x.id === key.get(c.field)); return k < 0 ? undefined : t.sheet.cell(d.r1 + i, d.c1 + k); })); }); } }

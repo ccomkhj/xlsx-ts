@@ -1,10 +1,10 @@
 import { contains, inRange, intersects, MAX_COLS, MAX_ROWS, rangeName, shiftRange, type Range } from './address.js';
 import { displayText } from './display.js';
 import { EditError, deleteAxis, moveRange, setFormula, setValue, shiftCells } from './edit.js';
-import { refRange, type Formula } from './formula/formula.js';
+import { refRange, walkAst, type Formula } from './formula/formula.js';
 import type { Scalar } from './formula/values.js';
 import { coerceField, isReadOnlyField, isTextField, linkKey, linkName, linksOf, nowSerial, relationFormula, setLinks, splitMulti, splitLinks, targetIndex } from './fields.js';
-import type { AutoFilter, FieldOptions, FieldType, Table, TableColumn, TableView } from './model.js';
+import type { AutoFilter, DefinedName, FieldOptions, FieldType, Table, TableColumn, TableView } from './model.js';
 import type { Sheet } from './sheet.js';
 import { uid, type Op, type Workbook } from './workbook.js';
 
@@ -75,6 +75,19 @@ export function renameTable(s: Sheet, id: string, name: string) {
     renameSrefs(s, t, (x) => (x.table.toLowerCase() === t.name.toLowerCase() ? { ...x, table: name } : x));
     for (const sh of s.wb.sheets) if (sh.meta.tables.some((q) => q.columns.some((c) => c.options?.table === t.name))) s.wb.setMeta(sh, 'tables', sh.meta.tables.map((q) => ({ ...q, columns: q.columns.map((c) => (c.options?.table === t.name ? { ...c, options: { ...c.options, table: name } } : c)) })));
     pivotNames(s.wb, t.name.toLowerCase(), name); updateTable(s, id, { name });
+  });
+}
+/** Replace a defined name by another definition; formulas, rules and charts that use it follow a new name. */
+export function updateName(wb: Workbook, old: DefinedName, now: DefinedName) {
+  const lo = old.name.toLowerCase(), esc = old.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), call = new RegExp(`"(?:[^"]|"")*"|(?<![\\w.\\\\])${esc}(?=\\s*\\()`, 'gi');
+  /** The name as seen from a sheet: one of its own comes before one of the workbook. */
+  const mine = (sheet: number) => (wb.meta.names.find((n) => n.name.toLowerCase() === lo && n.scope === sheet) ?? wb.meta.names.find((n) => n.name.toLowerCase() === lo && n.scope === undefined)) === old;
+  wb.transact('Edit Name', () => {
+    if (now.name !== old.name) mapAll(wb, (f, sh, r, c) => {
+      let g = f.mapOps((o) => (o.t === 'name' && o.name.toLowerCase() === lo && mine(o.sheet ?? sh.id) ? { ...o, name: now.name } : o)), used = false; walkAst(f.ast, (n) => { if (n.t === 'call' && n.name.toLowerCase() === lo) used = true; });
+      if (used && mine(sh.id)) g = wb.compile(g.text({ r, c, sheetName: wb.sheetNameOf }).replace(call, (m) => (m[0] === '"' ? m : now.name)), r, c).withCse(f.cse); return g;
+    });
+    const at = wb.meta.names.findIndex((n) => n.name.toLowerCase() === lo && n.scope === old.scope), ref = wb.meta.names[at]?.ref; if (at >= 0) wb.setWb('names', wb.meta.names.map((n, i) => (i === at ? { ...now, ref: now.ref === old.ref ? ref! : now.ref } : n)));
   });
 }
 type MapFormula = (f: Formula, sh: Sheet, r: number, c: number, /** Has a place on the sheet: a cell, a rule or a calculated column. */ cell: boolean) => Formula;

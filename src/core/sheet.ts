@@ -79,6 +79,7 @@ export class Sheet {
     const n = cell.node ?? cell.p;
     if (n && n.state !== CalcState.Clean) {
       if (n.state === CalcState.Dirty) this.wb.ensure(n);
+      else if (n.state === CalcState.Waiting && this.wb.early(n)) { /* it was only waiting for its inputs, this formula among them, and may not need them */ }
       else return this.wb.circular(n);
       return this.rows[r]?.[c]?.v ?? null;
     }

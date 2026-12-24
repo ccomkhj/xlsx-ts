@@ -581,7 +581,7 @@ class Writer {
       l.push(el('dataValidation', {
         type: v.type === 'any' ? undefined : v.type === 'length' ? 'textLength' : v.type, errorStyle: v.errorStyle && v.errorStyle !== 'stop' ? v.errorStyle : undefined,
         operator: v.op && v.op !== 'between' ? ({ gt: 'greaterThan', gte: 'greaterThanOrEqual', lt: 'lessThan', lte: 'lessThanOrEqual', eq: 'equal', ne: 'notEqual', notBetween: 'notBetween' } as const)[v.op] : undefined,
-        allowBlank: v.allowBlank || undefined, showDropDown: v.type === 'list' && v.dropdown === false ? 1 : undefined, showInputMessage: v.showPrompt || undefined, showErrorMessage: v.showError || undefined,
+        allowBlank: v.allowBlank || undefined, showDropDown: v.type === 'list' && v.dropdown === false ? 1 : undefined, showInputMessage: v.showPrompt !== false || undefined, showErrorMessage: v.showError !== false || undefined,
       }).slice(0, -2) + (v.errorTitle ? ` errorTitle="${escAttr(v.errorTitle.slice(0, 32))}"` : '') + (v.error ? ` error="${escAttr(v.error.slice(0, 255))}"` : '') + (v.promptTitle ? ` promptTitle="${escAttr(v.promptTitle.slice(0, 32))}"` : '') + (v.prompt ? ` prompt="${escAttr(v.prompt.slice(0, 255))}"` : '')
         + ` sqref="${sqref(v.ranges)}"${a === undefined ? '/>' : `><formula1>${esc(a)}</formula1>${b !== undefined ? `<formula2>${esc(b)}</formula2>` : ''}</dataValidation>`}`);
     });

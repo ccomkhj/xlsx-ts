@@ -8,15 +8,19 @@ import { GridView } from './grid/view.js';
 import { gridTheme } from './grid/theme.js';
 import { Btn, DropMenu, Icon, useCtl, useUi } from './ui.js';
 
+/** Follow a view. Outside the component, so that the view doesn't keep the render it was made in, and with it the view before. */
+function listen(v: GridView, bump: (fn: (n: number) => number) => void, setHover: (h: { r: number; c: number } | null) => void, overCard: { current: boolean }) {
+  let last = ''; v.onLayout = () => { const k = `${v.scrollX}|${v.scrollY}|${v.zoom}|${v.x0}|${v.y0}|${v.width}|${v.height}`; if (k !== last) { last = k; bump((n) => n + 1); } };
+  let t = 0; v.pointer.onHover = (h) => { clearTimeout(t); t = window.setTimeout(() => { if (!overCard.current) setHover(h); }, h ? 260 : 220); };
+  return () => { clearTimeout(t); v.dispose(); };
+}
 /** Canvas grid with its editor, objects and hover cards. */
 export function Grid() {
   const { ctl, dark, accent } = useUi(), root = useRef<HTMLDivElement>(null), base = useRef<HTMLCanvasElement>(null), over = useRef<HTMLCanvasElement>(null), ed = useRef<HTMLDivElement>(null), vb = useRef<HTMLDivElement>(null), hb = useRef<HTMLDivElement>(null), p0 = useRef<HTMLDivElement>(null), p1 = useRef<HTMLDivElement>(null), p2 = useRef<HTMLDivElement>(null), p3 = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<GridView | null>(null), [, bump] = useState(0), [hover, setHover] = useState<{ r: number; c: number } | null>(null), overCard = useRef(false);
   useLayoutEffect(() => {
     const v = new GridView(ctl, { root: root.current!, base: base.current!, over: over.current!, editor: ed.current, vbar: vb.current!, hbar: hb.current!, panes: [p0.current, p1.current, p2.current, p3.current] });
-    let last = ''; v.onLayout = () => { const k = `${v.scrollX}|${v.scrollY}|${v.zoom}|${v.x0}|${v.y0}|${v.width}|${v.height}`; if (k !== last) { last = k; bump((n) => n + 1); } };
-    let t = 0; v.pointer.onHover = (h) => { clearTimeout(t); t = window.setTimeout(() => { if (!overCard.current) setHover(h); }, h ? 260 : 220); };
-    setView(v); return () => { clearTimeout(t); v.dispose(); };
+    setView(v); return listen(v, bump, setHover, overCard);
   }, [ctl]);
   useLayoutEffect(() => { if (view) { view.theme = gridTheme(dark, accent); view.invalidate(); } }, [view, dark, accent]);
   const pane = (r: React.RefObject<HTMLDivElement | null>, i: number) => <div ref={r} className="xts-pane"><div>{view && <Drawings pane={i} />}</div></div>;

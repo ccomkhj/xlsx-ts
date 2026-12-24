@@ -3,7 +3,8 @@ import { fromJSON, toJSON } from '../core/io/json.js';
 import { readXlsx } from '../core/io/xlsxRead.js';
 import { writeXlsx } from '../core/io/xlsxWrite.js';
 import { resolveChart } from '../core/chartData.js';
-import { cellRange, rangeName, subtractRange } from '../core/address.js';
+import { cellRange, rangeName } from '../core/address.js';
+import { withoutRules } from '../core/edit.js';
 import { invalidCells } from '../core/validation.js';
 import { importWorkbook } from '../core/sheets.js';
 import { Workbook } from '../core/workbook.js';
@@ -28,7 +29,7 @@ Object.assign(COMMANDS, {
   toggleRibbon: (c) => { c.ribbonOpen = !c.ribbonOpen; c.notify(); }, toggleFormulaBar: (c) => { c.ui = { ...c.ui, bar: !c.ui.bar }; c.notify(); },
   ribbonTab: (c, t: string) => { c.ui = { ...c.ui, tab: t }; c.ribbonOpen = true; c.notify(); },
   openFile: async (c, o: { add?: boolean; file?: File } = {}) => {
-    if (c.readOnly) return; const f = o.file ?? (await c.pickFiles('.xlsx,.xlsm,.csv,.tsv,.txt,.json', false))[0]; if (!f) return;
+    if (c.readOnly) return; if (!o.add && c.options.openBlocked) { c.toast(c.options.openBlocked, 'error'); return; } const f = o.file ?? (await c.pickFiles('.xlsx,.xlsm,.csv,.tsv,.txt,.json', false))[0]; if (!f) return;
     try { const wb = await openWorkbook(f); if (o.add) importSheets(c, wb); else if (c.options.onOpen) { c.options.onOpen(wb, f.name); } } catch (e) { c.toast(e instanceof Error ? e.message : 'The file could not be opened.', 'error'); }
   },
   exportXlsx: (c) => c.run(() => { c.wb.meta.active = c.sheet.id; download(writeXlsx(c.wb) as BlobPart, `${base(c)}.xlsx`, XLSX_TYPE); }),
@@ -37,7 +38,7 @@ Object.assign(COMMANDS, {
   chartImage: async (c) => { const d = c.sheet.meta.drawings.find((x) => x.id === c.drawing); if (d?.kind !== 'chart') return; try { download(await chartToPng(resolveChart(c.wb, c.sheet, d.chart), d.chart, d.anchor.w, d.anchor.h, { scale: 2 }), `${d.name ?? 'Chart'}.png`, 'image/png'); } catch { c.toast('The chart image could not be created.', 'error'); } },
   quickName: (c, name: string) => c.run(() => { c.wb.setWb('names', [...c.wb.meta.names, { name, ref: `${c.sheet.name.match(/^\w+$/) ? c.sheet.name : `'${c.sheet.name.replace(/'/g, "''")}'`}!${rangeName(c.range, true)}` }]); }),
   addCf: (c, rule: any) => { if (c.allowed('formatCells')) c.run(() => c.wb.transact('Conditional Formatting', () => { const g = c.sel.ranges; c.wb.setMeta(c.sheet, 'cf', [{ ...rule, id: rule.id ?? Math.random().toString(36).slice(2), ranges: g }, ...c.sheet.meta.cf]); })); },
-  clearCf: (c, what: 'selection' | 'sheet') => { if (!c.allowed('formatCells')) return; c.run(() => c.wb.transact('Clear Rules', () => c.wb.setMeta(c.sheet, 'cf', what === 'sheet' ? [] : c.sheet.meta.cf.map((r) => ({ ...r, ranges: r.ranges.flatMap((g) => c.sel.ranges.reduce((a, s) => a.flatMap((x) => subtractRange(x, s)), [g])) })).filter((r) => r.ranges.length)))); },
+  clearCf: (c, what: 'selection' | 'sheet') => { if (!c.allowed('formatCells')) return; c.run(() => c.wb.transact('Clear Rules', () => c.wb.setMeta(c.sheet, 'cf', what === 'sheet' ? [] : withoutRules(c.wb, c.sheet.meta.cf, c.sel.ranges)))); },
   circleInvalid: (c) => { const l = invalidCells(c.sheet); if (l.length) { c.selectRanges(l.map((p) => cellRange(p.r, p.c))); c.toast(`${l.length} cell${l.length > 1 ? 's' : ''} don't match the validation rules.`); } else c.toast('All cells match the validation rules.', 'success'); },
 } as typeof COMMANDS);
 for (const k of ['toggleRibbon', 'ribbonTab', 'exportXlsx']) KEEP_EDIT.add(k); KEEP_EDIT.delete('exportXlsx');

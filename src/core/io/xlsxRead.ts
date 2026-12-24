@@ -466,7 +466,8 @@ const CELL_ATTRS = ['r', 's', 't', 'cm', 'vm'] as const;
 /** Formulas that differ only by where they stand have the same key. Limited to texts whose references are easy to spot. */
 function fillKey(t: string, r: number, c: number): string | undefined {
   if (t.length > 300 || /["'[\]!#]/.test(t)) return undefined;
-  return t.replace(/(?<![\w.\\$?])(\$?)([A-Z]{1,3})(\$?)(\d{1,7})(?![\w.(\\?])/g, (m, a: string, col: string, b: string, row: string) => (colIndex(col) >= MAX_COLS || +row > MAX_ROWS ? m : `{${a}${a ? col : colIndex(col) - c},${b}${b ? row : +row - 1 - r}}`));
+  const k = t.replace(/(?<![\w.\\$?])(\$?)([A-Z]{1,3})(\$?)(\d{1,7})(?![\w.(\\?])/g, (m, a: string, col: string, b: string, row: string) => (colIndex(col) >= MAX_COLS || +row > MAX_ROWS ? m : `{${a}${a ? col : colIndex(col) - c},${b}${b ? row : +row - 1 - r}}`));
+  return /(?<!\}):|:(?!\{)/.test(k) ? undefined : k; // whole columns and rows such as A:A move too, but hold no cell address
 }
 /** Tell the loader to calculate this cell although other cached values are trusted. */
 const DUE = { blocked: true } as unknown as Cell['node'];
@@ -622,7 +623,9 @@ class SheetReader {
     const z = v.num('zoomScale');
     if (z && z >= 10 && z <= 400 && z !== 100) wb.setMeta(s, 'zoom', z / 100);
     const p = v.c('pane');
-    if (p && /^frozen/.test(p.a('state') ?? '')) wb.setMeta(s, 'freeze', { r: Math.max(0, Math.min(MAX_ROWS - 1, Math.trunc(p.num('ySplit') ?? 0))), c: Math.max(0, Math.min(MAX_COLS - 1, Math.trunc(p.num('xSplit') ?? 0))) });
+    // frozen while scrolled down: the frozen lines start at the view's first cell; those before it are frozen as well, so that they can be reached
+    const top = parseRange(v.a('topLeftCell') ?? ''), split = (k: 'ySplit' | 'xSplit', at: number, max: number) => { const n = Math.max(0, Math.trunc(p!.num(k) ?? 0)); return Math.min(max - 1, n && at <= 20 ? n + at : n); };
+    if (p && /^frozen/.test(p.a('state') ?? '')) wb.setMeta(s, 'freeze', { r: split('ySplit', top?.r1 ?? 0, MAX_ROWS), c: split('xSplit', top?.c1 ?? 0, MAX_COLS) });
   }
   private merges() {
     const l = (this.one('mergeCells')?.all('mergeCell') ?? []).map((n) => parseRange(n.a('ref') ?? '')).filter((g): g is Range => !!g && (g.r1 !== g.r2 || g.c1 !== g.c2));
@@ -677,9 +680,9 @@ class SheetReader {
       if (b !== undefined) v.f2 = b;
       if (n.bool('allowBlank')) v.allowBlank = true;
       if (type === 'list') v.dropdown = !n.bool('showDropDown');
-      if (n.bool('showErrorMessage')) v.showError = true;
+      if (!n.bool('showErrorMessage')) v.showError = false; // on unless turned off, as in the dialog
       if (es === 'warning' || es === 'information') v.errorStyle = es;
-      if (n.bool('showInputMessage')) v.showPrompt = true;
+      if (!n.bool('showInputMessage')) v.showPrompt = false;
       for (const k of ['errorTitle', 'error', 'promptTitle', 'prompt'] as const) { const t = text(k); if (t) v[k] = t; }
       out.push(v);
     };

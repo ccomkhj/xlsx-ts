@@ -22,7 +22,7 @@ export function dump(wb: Workbook, s: Sheet, keepIds = false) {
     if (v !== null || f || c.s || c.x) cells[`R${r + 1}C${col + 1}`] = o;
   });
   const dims = (m: Map<number, any>) => Object.fromEntries([...m].map(([i, d]) => [i, { ...d, ...(d.s ? { s: style(wb.styles.get(d.s)) } : {}) }]));
-  const clean = (x: unknown): unknown => JSON.parse(JSON.stringify(x, (k, v) => (!keepIds && k === 'id' ? undefined : v)));
+  const clean = (x: unknown): unknown => JSON.parse(JSON.stringify(x, (k, v) => ((!keepIds && k === 'id') || (v === true && /^show(Error|Prompt)$/.test(k)) ? undefined : v)));
   if (!Object.keys(cells).length) throw new Error('nothing to compare');
   return clean({ cells, rows: dims(s.rowInfo), cols: dims(s.colInfo), meta: s.meta }) as { cells: Record<string, any>; rows: any; cols: any; meta: any };
 }

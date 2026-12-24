@@ -12,6 +12,12 @@ export const Ctx = createContext<UiContext>(null as unknown as UiContext);
 export const useUi = () => useContext(Ctx);
 /** Controller of the surrounding spreadsheet; re-renders on every change. */
 export function useCtl(): Controller { const { ctl } = useContext(Ctx); useSyncExternalStore(ctl.subscribe, () => ctl.tick, () => 0); return ctl; }
+/** Arrow keys, Home and End move through the rows of a list; Enter or Space presses the row, or does `enter`. */
+export const listKeys = (e: { key: string; target: EventTarget; currentTarget: HTMLElement; preventDefault(): void; stopPropagation(): void }, enter?: () => void) => {
+  const l = [...e.currentTarget.children].filter((x) => x.hasAttribute('tabindex')) as HTMLElement[], i = l.indexOf(e.target as HTMLElement); if (i < 0) return;
+  const to = e.key === 'ArrowDown' ? i + 1 : e.key === 'ArrowUp' ? i - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? l.length - 1 : -2; if (to === -2 && e.key !== 'Enter' && e.key !== ' ') return;
+  e.preventDefault(); e.stopPropagation(); if (to === -2) { if (enter && e.key === 'Enter') enter(); else l[i].click(); } else l[Math.max(0, Math.min(l.length - 1, to))].focus();
+};
 export const cx = (...a: (string | false | null | undefined)[]) => a.filter(Boolean).join(' ');
 
 export const Icon = ({ name, size = 16, className, style }: { name: IconName; size?: number; className?: string; style?: CSSProperties }) => (

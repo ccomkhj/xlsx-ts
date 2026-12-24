@@ -9,7 +9,7 @@ import type { Scope } from './formula/values.js';
 import { isMatrix, LambdaVal, RangeVal, UnionVal, type Matrix, type Scalar, type Value } from './formula/values.js';
 import { CalcState, type CalcNode } from './graph.js';
 import { EN, type Locale } from './locale.js';
-import type { Cell, DefinedName, DimInfo, SheetMeta, Table, WorkbookMeta } from './model.js';
+import type { Cell, DefinedName, DimInfo, SheetMeta, SortKey, Table, WorkbookMeta } from './model.js';
 import { useLocale } from './parseInput.js';
 import { Sheet } from './sheet.js';
 import { settleFilters } from './sortfilter.js';
@@ -329,6 +329,12 @@ export class Workbook {
     }
     if (!found) e.clean = this.epoch;
   }
+  private nested = 0;
+  /** @internal Calculate a formula that waits for the one being calculated: only a real circle leads back to it. */
+  early(n: CalcNode): boolean {
+    if (this.meta.calc.iterate || this.nested >= 200) return false;
+    this.nested++; n.state = CalcState.Running; try { this.run(n); } finally { n.state = CalcState.Clean; this.nested--; } return true;
+  }
   /** @internal A read hit a cell that is itself being calculated. */
   circular(n: CalcNode): Scalar {
     if (this.meta.calc.iterate) { (this.cycle ??= new Set()).add(n); return typeof n.cell.v === 'number' ? n.cell.v : 0; }
@@ -556,9 +562,9 @@ export class Workbook {
         const s = this.sheetById(op.sheet); if (!s) return false;
         s.meta = { ...s.meta, [op.k]: op.b };
         if (op.k === 'defaultRowHeight' || op.k === 'defaultColWidth') s.invalidateGeometry();
-        if (op.k === 'merges' && s.blocked.size) for (const n of [...s.blocked]) this.markNode(n);
+        if (op.k === 'merges') { if (s.blocked.size) for (const n of [...s.blocked]) this.markNode(n); this.markSpills(s, op.b ?? [], op.a ?? []); }
         if (op.k === 'name') { this.nameIx = null; if (this.meta.names.length) this.relinkSymbolic(); } // names are read again: they may use the sheet's name
-        if (op.k === 'tables') { this.relinkTables(s, op.a ?? [], op.b ?? []); if (s.blocked.size) for (const n of [...s.blocked]) this.markNode(n); }
+        if (op.k === 'tables') { this.relinkTables(s, op.a ?? [], op.b ?? []); this.markSpills(s, (op.b ?? []).map((t: Table) => t.ref), (op.a ?? []).map((t: Table) => t.ref)); if (s.blocked.size) for (const n of [...s.blocked]) this.markNode(n); }
         return false;
       }
       case 'wb':
@@ -605,6 +611,11 @@ export class Workbook {
   private markSubtotals(s: Sheet, ch: DimChange[]) {
     this.volatileDue = true;
     for (const [r] of ch) { const row = s.rows[r]; if (row) for (let c = 0; c < row.length; c++) if (row[c]) this.markDependents(s, r, c); }
+  }
+  /** Arrays that spill into places which became part of a merge or table must give way. */
+  private markSpills(s: Sheet, now: Range[], was: Range[]) {
+    if (this.txn?.structural || this.loading) return;
+    for (const g of now) if (!was.some((x) => x === g || contains(x, g))) s.each(g, (x) => { const n = x.p ?? (x.node?.spill ? x.node : undefined); if (n) this.markNode(n); });
   }
   private relinkSymbolic() {
     this.volatileDue = true;
@@ -762,11 +773,12 @@ export class Workbook {
     this.setMeta(s, 'cf', list(m.cf, (r, a, b) => cfText(r, a, b, s.id)));
     this.setMeta(s, 'dv', list(m.dv, (r, a, b) => cfText(r, a, b, s.id)));
     const criteria = (cols: Record<number, any>, ref: Range, g: Range) => { const o: Record<number, any> = {}; for (const k in cols) { const x = ref.c1 + +k, q = own({ r1: ref.r1, r2: ref.r2, c1: x, c2: x }); if (q) o[q.c1 - g.c1] = cols[k]; } return o; };
+    const sorted = (l: SortKey[] | undefined, ref: Range) => { const n = l?.flatMap((k) => { const q = own({ r1: ref.r1, r2: ref.r2, c1: k.col, c2: k.col }); return q ? [{ ...k, col: q.c1 }] : []; }); return n?.length ? { sort: n } : { sort: undefined }; };
     if (m.filter) {
       const g = own(m.filter.ref);
       if (!g) this.setMeta(s, 'filter', null);
       else if (g.c1 !== m.filter.ref.c1 || g.r1 !== m.filter.ref.r1 || g.r2 !== m.filter.ref.r2 || g.c2 !== m.filter.ref.c2) {
-        this.setMeta(s, 'filter', { ...m.filter, ref: g, cols: criteria(m.filter.cols, m.filter.ref, g) });
+        this.setMeta(s, 'filter', { ...m.filter, ref: g, cols: criteria(m.filter.cols, m.filter.ref, g), ...(m.filter.sort ? sorted(m.filter.sort, m.filter.ref) : {}) });
       }
     }
     const first = (t: { ref: Range; header: boolean }) => t.ref.r1 + (t.header ? 1 : 0);
@@ -786,7 +798,7 @@ export class Workbook {
         for (let i = 0; i < cols.length; i++) if (!cols[i]) { let k = 1; while (used.has(`column${k}`)) k++; used.add(`column${k}`); /* same id for everyone applying this insert */ let n = k; while (cols.some((x) => x?.id === `${t.id}-${n}`) || t.columns.some((x) => x.id === `${t.id}-${n}`)) n++; cols[i] = { id: `${t.id}-${n}`, name: `Column${k}` }; }
         const headerLost = t.header && !own({ ...t.ref, r2: t.ref.r1 });
         const totalsLost = t.totals && !own({ ...t.ref, r1: t.ref.r2 });
-        tables.push({ ...t, ref: g, columns: calc(cols, t, { ref: g, header: t.header && !headerLost }, s.id, true), header: t.header && !headerLost, totals: t.totals && !totalsLost, filter: t.filter && headerLost ? null : t.filter ? { ...t.filter, ref: g, cols: criteria(t.filter.cols, t.ref, g) } : t.filter });
+        tables.push({ ...t, ref: g, columns: calc(cols, t, { ref: g, header: t.header && !headerLost }, s.id, true), header: t.header && !headerLost, totals: t.totals && !totalsLost, filter: t.filter && headerLost ? null : t.filter ? { ...t.filter, ref: g, cols: criteria(t.filter.cols, t.ref, g), ...(t.filter.sort ? sorted(t.filter.sort, t.ref) : {}) } : t.filter });
       }
       if (ch) this.setMeta(s, 'tables', tables);
     }

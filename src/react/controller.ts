@@ -51,7 +51,7 @@ export interface ControllerOptions {
   /** Ctrl+S. */
   onSave?: () => void;
   /** File › Open replaced the workbook. */
-  onOpen?: (wb: Workbook, name: string) => void;
+  onOpen?: (wb: Workbook, name: string) => void; /** Why no file can be opened here, if so. */ openBlocked?: string;
   printTitle?: string; csv?: SheetCsvOptions;
 }
 const REF_BEFORE = /(^=|[-+*/^&=<>,;(:{@\s!])$/;
@@ -410,6 +410,7 @@ export class Controller {
   commit(how: 'normal' | 'fill' | 'array' = 'normal', force = false): boolean {
     let e = this.edit;
     if (!e) return true;
+    if (this.readOnly) { this.cancelEdit(); return true; } // locked while typing
     if (e.auto && e.text.toLowerCase() === e.auto.toLowerCase()) e = { ...e, text: e.auto }; // a completed entry is spelled like the one it repeats
     const { sheet: s, r, c, text } = e;
     if (e.text === e.original && how === 'normal' && !this.group.size && !rereads(s, r, c, text)) { this.edit = null; if (s !== this.sheet) this.activateQuiet(s); this.notify(); return true; }

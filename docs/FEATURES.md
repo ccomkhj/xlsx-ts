@@ -28,6 +28,7 @@ Where it deliberately differs from Excel:
 
 - Pasting, filling, formatting, clearing and deleting in a filtered list never touch the rows the filter hides. Excel overwrites hidden rows when you paste several rows.
 - Panes are not frozen when the frozen part would fill the window. Excel freezes it anyway and the rest cannot be scrolled.
+- A file whose panes were frozen while scrolled down opens with the rows above them frozen too. Excel keeps those rows out of reach.
 - Text that only looks like a formula, such as `- call back` or `+1-800-555-0100`, stays text.
 - Printing shrinks wide sheets to the width of the page unless you set a percentage. Excel prints the extra columns on further pages.
 - With several sheets selected, typing, pasting, filling, formatting, inserting, deleting and page setup change all of them, or none when one refuses. Printing prints all of them, and Replace all searches all of them. Sorting, filters, tables, charts, PivotTables, moving cells and other single-sheet commands ask you to ungroup first. Going to a sheet outside the group ends it.

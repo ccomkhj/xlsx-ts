@@ -43,7 +43,7 @@ export interface SpreadsheetProps<Row extends object = any> {
   onSelectionChange?: (e: { sheet: string; ranges: Range[]; active: { row: number; column: number } }) => void;
   /** Ctrl+S. Without it, Ctrl+S downloads the workbook as xlsx. */
   onSave?: (wb: Workbook) => void;
-  /** A file was opened from the File menu. The workbook is swapped in unless you pass `workbook` yourself. */
+  /** A file was opened from the File menu. The workbook is swapped in unless you pass `workbook` or `rows` yourself. */
   onOpen?: (wb: Workbook, fileName: string) => void;
   /** Store an attached file and return its URL. Without it, files are embedded as data URLs. */
   uploadFile?: (file: File) => Promise<{ url: string; thumbnail?: string } | string>; maxFileSize?: number;
@@ -88,6 +88,23 @@ export function toWorkbook(v: SpreadsheetProps['defaultValue']): Workbook {
 function startWorkbook(p: SpreadsheetProps): { wb: Workbook; error?: string } {
   try { return { wb: toWorkbook(p.defaultValue) }; } catch (e) { return { wb: new Workbook(), error: `The document could not be opened${e instanceof Error && e.message ? ': ' + e.message.replace(/\.$/, '') : ''}.` }; }
 }
+interface Mount { live: { current: SpreadsheetProps }; root: { current: HTMLDivElement | null }; binding: { current: RowBinding | null }; opened: { current: string }; fresh: { current: Workbook | null }; broken: { current: string }; told: { current: boolean }; own: Workbook | null; setOwn: (w: Workbook) => void; setCtl: (c: Controller | null | ((x: Controller | null) => Controller | null)) => void }
+/** Create the controller. It stands outside the component on purpose: a closure made during a render would keep that render, and through it the previous controller and workbook, in memory. */
+function mount({ live, root, binding, opened, fresh, broken, told, own, setOwn, setCtl }: Mount): () => void {
+  const P = () => live.current, first = () => { const { wb, error } = startWorkbook(P()); broken.current = error ?? ''; return wb; }, bound = () => !!(P().rows || P().columns) && !own;
+  const wb = P().workbook ?? P().collab?.workbook ?? own ?? (fresh.current ??= P().rows || P().columns ? new Workbook() : first());
+  const opts: ControllerOptions = {
+    get readOnly() { return P().readOnly; }, get uploadFile() { return P().uploadFile; }, get maxFileSize() { return P().maxFileSize; }, get extendLists() { return P().extendLists; }, get cellImages() { return P().cellImages; }, get printTitle() { return P().fileName; }, get csv() { return P().csv; },
+    onButton: (e) => P().onButton?.(e), onError: (m) => P().onError?.(m), get onSave() { return P().onSave ? () => P().onSave!(wb) : undefined; },
+    get openBlocked() { return bound() && !P().onOpen ? "This grid shows the app's own records, so a file can't take their place." : undefined; },
+    onOpen: (w, name) => { if (bound()) { P().onOpen?.(w, name); return; } opened.current = name.replace(/\.\w+$/, ''); P().onOpen?.(w, name); if (P().collab) importWorkbook(wb, w); else if (!P().workbook) setOwn(w); },
+  };
+  if (P().user) wb.user = P().user!; if (P().locale && P().locale !== wb.locale.id) { wb.locale = getLocale(P().locale!); wb.recalc(true); }
+  if (bound()) binding.current = bindRows(wb, () => live.current as any);
+  const c = new Controller(wb, opts); c.fileName = P().fileName ?? opened.current; const act = wb.meta.active !== undefined && wb.sheetById(wb.meta.active); if (act && !act.meta.hidden) c.sheet = act; if (binding.current) binding.current.home(c);
+  let last = c.sel, sheet = c.sheet; const offs = [wb.on('change', (e) => { if (e.ops.length || e.source !== 'load') P().onChange?.({ ...e, workbook: wb }); }), c.subscribe(() => { if (c.sel !== last || c.sheet !== sheet) { last = c.sel; sheet = c.sheet; P().onSelectionChange?.({ sheet: c.sheet.name, ranges: c.sel.ranges, active: { row: c.sel.active.r, column: c.sel.active.c } }); } })];
+  c.root = root.current; if (broken.current && wb === fresh.current) { c.failed = broken.current; if (!told.current) { told.current = true; P().onError?.(c.failed); } } setCtl(c); return () => { offs.forEach((f) => f()); binding.current?.dispose(); binding.current = null; c.dispose(); setCtl((x) => (x === c ? null : x)); };
+}
 /** Excel-grade spreadsheet with Airtable-style tables. Renders nothing but a placeholder on the server. */
 export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetProps, ref: Ref<SpreadsheetRef>) {
   const root = useRef<HTMLDivElement>(null), live = useRef(props); live.current = props;
@@ -96,22 +113,12 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
   useEffect(() => { if (props.theme !== 'auto') return; const m = matchMedia('(prefers-color-scheme: dark)'), f = () => setSysDark(m.matches); f(); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, [props.theme]);
   useLayoutEffect(() => { injectCss(root.current!, live.current.nonce); }, []);
   // one controller per workbook; made in an effect so StrictMode and SSR are safe
-  const fresh = useRef<Workbook | null>(null), broken = useRef(''), told = useRef(false), first = () => { const { wb, error } = startWorkbook(live.current); broken.current = error ?? ''; return wb; }, wbOf = () => live.current.workbook ?? live.current.collab?.workbook ?? own ?? (fresh.current ??= live.current.rows || live.current.columns ? new Workbook() : first());
-  useEffect(() => {
-    const wb = wbOf(), P = () => live.current, opts: ControllerOptions = {
-      get readOnly() { return P().readOnly; }, get uploadFile() { return P().uploadFile; }, get maxFileSize() { return P().maxFileSize; }, get extendLists() { return P().extendLists; }, get cellImages() { return P().cellImages; }, get printTitle() { return P().fileName; }, get csv() { return P().csv; },
-      onButton: (e) => P().onButton?.(e), onError: (m) => P().onError?.(m), get onSave() { return P().onSave ? () => P().onSave!(wb) : undefined; },
-      onOpen: (w, name) => { opened.current = name.replace(/\.\w+$/, ''); P().onOpen?.(w, name); if (P().collab) importWorkbook(wb, w); else if (!P().workbook) setOwn(w); },
-    };
-    if (props.user) wb.user = props.user; if (P().locale && P().locale !== wb.locale.id) { wb.locale = getLocale(P().locale!); wb.recalc(true); }
-    if ((P().rows || P().columns) && !own) binding.current = bindRows(wb, () => live.current as any);
-    const c = new Controller(wb, opts); c.fileName = P().fileName ?? opened.current; const act = wb.meta.active !== undefined && wb.sheetById(wb.meta.active); if (act && !act.meta.hidden) c.sheet = act; if (binding.current) binding.current.home(c);
-    let last = c.sel, sheet = c.sheet; const offs = [wb.on('change', (e) => { if (e.ops.length || e.source !== 'load') P().onChange?.({ ...e, workbook: wb }); }), c.subscribe(() => { if (c.sel !== last || c.sheet !== sheet) { last = c.sel; sheet = c.sheet; P().onSelectionChange?.({ sheet: c.sheet.name, ranges: c.sel.ranges, active: { row: c.sel.active.r, column: c.sel.active.c } }); } })];
-    c.root = root.current; if (broken.current && wb === fresh.current) { c.failed = broken.current; if (!told.current) { told.current = true; P().onError?.(c.failed); } } setCtl(c); return () => { offs.forEach((f) => f()); binding.current?.dispose(); binding.current = null; c.dispose(); setCtl((x) => (x === c ? null : x)); };
-  }, [props.workbook, props.collab, own, !!(props.rows || props.columns)]);
+  const fresh = useRef<Workbook | null>(null), broken = useRef(''), told = useRef(false);
+  useEffect(() => mount({ live, root, binding, opened, fresh, broken, told, own, setOwn, setCtl }), [props.workbook, props.collab, own, !!(props.rows || props.columns)]);
   useEffect(() => { const el = document.createElement('div'); const host = root.current!.getRootNode(); (host instanceof ShadowRoot ? host : document.body).appendChild(el); setPortal(el); return () => el.remove(); }, []);
   useLayoutEffect(() => { if (portal) { portal.className = cx('xts-root xts-portal', dark && 'xts-dark'); portal.style.setProperty('--xa', accent); } }, [portal, dark, accent]);
   useEffect(() => { const w = ctl?.wb; if (w && props.locale && w.locale.id !== props.locale) { w.locale = getLocale(props.locale); w.recalc(true); ctl.notify(); } }, [props.locale, ctl]);
+  useEffect(() => { if (props.readOnly && ctl?.edit) ctl.cancelEdit(); }, [props.readOnly, ctl]);
   useEffect(() => { binding.current?.sync(); }, [props.rows, props.columns, ctl]);
   useEffect(() => { if (ctl && !props.collab) { ctl.cursors = props.cursors ?? []; ctl.notify(); } }, [ctl, props.cursors, props.collab, props.readOnly]);
   useEffect(() => {

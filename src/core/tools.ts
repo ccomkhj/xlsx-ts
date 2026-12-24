@@ -5,6 +5,7 @@ import { CellError } from './errors.js';
 import type { Scalar } from './formula/values.js';
 import { parseInput } from './parseInput.js';
 import type { Sheet } from './sheet.js';
+import { isFilterActive, reapplyFilters } from './sortfilter.js';
 import { updateTable, dataRange } from './tables.js';
 import type { Workbook } from './workbook.js';
 
@@ -42,7 +43,7 @@ export function replaceIn(hits: FindHit[], q: string, rep: string, o: FindOption
       if (!x || x.p) continue;
       const src = editText(h.sheet, h.r, h.c);
       re.lastIndex = 0;
-      const t = o.regex ? src.replace(re, rep) : src.replace(re, () => rep);
+      let end = -1; const t = o.regex ? src.replace(re, rep) : src.replace(re, (m: string, at: number) => { if (!m && at === end) return ''; end = at + m.length; return rep; }); // `*` takes everything, and not the empty end once more
       if (t !== src) { try { setInput(h.sheet, h.r, h.c, t); n++; } catch (e) { if (hits.length === 1) throw e; } }
     }
   });
@@ -111,6 +112,7 @@ export function removeDuplicates(s: Sheet, g: Range, cols: number[], header: boo
     const snap = keep.map((r) => { const row = []; for (let c = g.c1; c <= g.c2; c++) { const x = s.cell(r, c); row.push(x && { v: x.p ? null : x.v, f: x.f, s: x.s, x: x.x }); } return row; });
     for (let i = 0; i < r2 - r1 + 1; i++) for (let c = g.c1; c <= g.c2; c++) { const x = snap[i]?.[c - g.c1]; if (x || s.cell(r1 + i, c)) s.wb.putCell(s, r1 + i, c, x); }
     if (t && t.ref.r2 === r2 && !t.totals) updateTable(s, t.id, { ref: { ...t.ref, r2: Math.max(dataRange(t).r1, r2 - removed) } });
+    if ((isFilterActive(s.meta.filter) && intersects(s.meta.filter!.ref, g)) || s.meta.tables.some((x) => isFilterActive(x.filter) && intersects(x.ref, g))) reapplyFilters(s);
   });
   return { removed, kept };
 }
