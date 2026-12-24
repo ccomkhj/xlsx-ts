@@ -44,7 +44,7 @@ export function comfort(wb: Workbook, h: HostLook, all = false) {
   wb.load(() => {
     for (const s of wb.sheets) {
       if (!all && [...s.rowInfo.values(), ...s.colInfo.values()].some((d) => d.size !== undefined)) continue;
-      if (s.meta.defaultRowHeight === 20) wb.setMeta(s, 'defaultRowHeight', row); if (s.meta.defaultColWidth === 64) wb.setMeta(s, 'defaultColWidth', 110);
+      if (s.meta.defaultRowHeight === 20) wb.setMeta(s, 'defaultRowHeight', row); if (s.meta.defaultColWidth === 64) wb.setMeta(s, 'defaultColWidth', 110); s.invalidateGeometry();
       const n = Math.min(s.rowCount, 300); for (let c = 0; c < Math.min(s.colCount, 60); c++) { if (s.colInfo.get(c)?.size !== undefined) continue; let w = 0; for (let r = 0; r < n; r++) { const t = displayText(s, r, c); if (t) w = Math.max(w, measure(fontOf(s.style(r, c), 1), t) + 26); } if (w > s.meta.defaultColWidth) wb.putDim(s, 'col', c, { size: Math.min(360, Math.ceil(w)) }); }
     }
   }, true);

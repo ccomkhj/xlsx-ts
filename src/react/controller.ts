@@ -2,6 +2,7 @@ import { cellImage, imageHost } from './grid/cellImage.js';
 import type { SheetCsvOptions } from '../core/io/csv.js';
 import { cellRange, colName, contains, inRange, intersects, MAX_COLS, MAX_ROWS, normRange, parseRange, quoteSheet, rangeName, sameRange, shiftRange, type Axis, type Range } from '../core/address.js';
 import type { Collab } from '../core/collab.js';
+import type { StoreSession } from '../core/store.js';
 import { clipFromHtml, clipToHtml, clipToText, copy as copyClip, parseTsv, paste as pasteClip, pasteArea, pasteText, type Clip, type PasteOptions } from '../core/clipboard.js';
 import { CfEngine } from '../core/cf.js';
 import { cellFormat, displayText, editText, fieldAt } from '../core/display.js';
@@ -89,7 +90,7 @@ export class Controller {
   traces: { from: { sheet: Sheet; g: Range }; to: { sheet: Sheet; g: Range } }[] = [];
   extend: 'off' | 'extend' | 'add' = 'off';
   endMode = false;
-  cursors: RemoteCursor[] = []; collab: Collab | null = null;
+  cursors: RemoteCursor[] = []; collab: Collab | null = null; store: StoreSession | null = null;
   /** Table views chosen per sheet: null shows the spreadsheet grid. */
   viewOf = new Map<number, { table: string; view: string } | null>();
   viewer: { files: Attachment[]; index: number } | null = null;

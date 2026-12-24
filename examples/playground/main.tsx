@@ -29,8 +29,13 @@ function InPage() {
   const [{ key, ...p }, setP] = useState<any>({}), [data] = useState([['Item', 'Qty', 'Price'], ['Desk', 2, 200], ['Chair', 4, 90], ['Total', null, '=SUM(C2:C3)']]); (window as any).setProps = setP;
   return <div id="page" style={{ height: '100%', overflow: 'auto', background: 'rgb(250, 246, 240)', color: 'rgb(40, 30, 20)', font: '15px Georgia, serif' }}><div style={{ width: 700, margin: '60px auto 900px' }}><Spreadsheet key={key} chrome="cells" defaultValue={data as any} {...p} ref={(r: SpreadsheetRef | null) => { (window as any).sheet = r; }} /><button id="after">After</button></div></div>;
 }
+/** Two views of one store in memory. `fail` makes it answer with that error. */
+function Kept() {
+  const [o] = useState(() => { const w = window as any, m: ReturnType<typeof api.memoryStore> = (w.mem ??= api.memoryStore()); w.fail = null; const bad = () => { if (w.fail) throw Object.assign(new Error(w.fail.text), w.fail); }; return { load: (r?: string) => { bad(); return m.load(r); }, save: (d: api.StoreChange) => { bad(); return m.save!(d); }, subscribe: m.subscribe, key: 'x' } as api.Store; });
+  const [p, setP] = useState<any>({}); (window as any).setProps = setP; return <div style={{ display: 'grid', gridTemplateRows: '1fr 1fr', height: '100%', gap: 6 }}>{[0, 1].map((i) => <div key={i} style={{ minHeight: 0, overflow: 'auto' }}><Spreadsheet store={{ ...o }} chrome={i ? 'cells' : 'compact'} defaultValue={[['Item', 'Qty'], ['Desk', 2], ['Total', '=SUM(B2:B2)']]} {...p} ref={(r: SpreadsheetRef | null) => { (window as any)['sheet' + (i || '')] = r; }} /></div>)}</div>;
+}
 /** For tests: `setProps` replaces the props. */
 function Lab() { const [p, setP] = useState<any>({}); (window as any).setProps = setP; return p.two ? <>{[0, 1].map((i) => (p.two > i ? <div key={i} style={{ height: '50%' }}><Spreadsheet {...p} two={undefined} /></div> : null))}</> : <Spreadsheet {...p} ref={(r: SpreadsheetRef | null) => { (window as any).sheet = r; }} />; }
 (window as any).api = api;
 (window as any).fieldLabel = (t: string) => FIELD_TYPES.find((f) => f.type === t)?.label;
-createRoot(document.getElementById('root')!).render(<StrictMode>{q.has('dialog') ? <InDialog /> : q.has('lab') ? <Lab /> : q.has('cells') ? <InPage /> : q.has('pair') ? <Pair /> : q.has('rows') ? <Bound /> : <App />}</StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode>{q.has('dialog') ? <InDialog /> : q.has('lab') ? <Lab /> : q.has('store') ? <Kept /> : q.has('cells') ? <InPage /> : q.has('pair') ? <Pair /> : q.has('rows') ? <Bound /> : <App />}</StrictMode>);

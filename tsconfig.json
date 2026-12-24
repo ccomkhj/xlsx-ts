@@ -5,5 +5,5 @@
     "noUnusedLocals": false, "noFallthroughCasesInSwitch": false, "skipLibCheck": true,
     "isolatedModules": true, "esModuleInterop": true, "types": ["node"], "noEmit": true
   },
-  "include": ["src", "tests", "examples/playground", "examples/embedded"]
+  "include": ["src", "tests", "examples/playground", "examples/embedded", "examples/database"]
 }

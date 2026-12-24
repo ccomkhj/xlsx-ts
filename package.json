@@ -50,6 +50,7 @@
   ],
   "scripts": {
     "dev": "vite --config examples/playground/vite.config.ts",
+    "database": "vite --config examples/database/vite.config.ts",
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

@@ -5,6 +5,7 @@ import type { Range } from '../core/address.js';
 import type { Scalar } from '../core/formula/values.js';
 import { sheetToCsv, type SheetCsvOptions } from '../core/io/csv.js';
 import type { Collab } from '../core/collab.js';
+import { openStore, type Store, type StoreSession, type StoreStatus } from '../core/store.js';
 import { fromJSON, toJSON, type WorkbookJSON } from '../core/io/json.js';
 import { readXlsx } from '../core/io/xlsxRead.js';
 import { getLocale } from '../core/locale.js';
@@ -62,6 +63,8 @@ export interface SpreadsheetProps<Row extends object = any> {
   /** `full` shows everything, `compact` drops the ribbon, `minimal` shows the grid alone. `cells` shows only the cells, as a part of your page: they take over its font and colours, are as high as their content and as wide as their container, and formatting is on a small bar at the selection. */
   chrome?: 'full' | 'compact' | 'minimal' | 'cells'; /** With `chrome="cells"`: height at which the cells start to scroll. */ maxHeight?: number | string; /** With `chrome="cells"`: `false` leaves out the row numbers and column letters that appear while the cells are in use. */ headings?: boolean; ribbon?: boolean; formulaBar?: boolean; sheetTabs?: boolean; statusBar?: boolean;
   toolbarLeft?: ReactNode; toolbarRight?: ReactNode; menuItems?: (m: MenuState, c: Controller) => Items;
+  /** Where the content lives, cell by cell: `httpStore('/api/sheets/budget')` for a database behind a route, or a store of your own. Edits save themselves, changes by others come in, and `defaultValue` fills a store that is still empty. Not together with `workbook`, `rows` or `collab`. */
+  store?: Store; /** Whether everything is saved. */ onStoreStatus?: (s: { status: StoreStatus; unsaved: boolean; error: Error | null }) => void;
   /** Real-time editing: a `Collab` or the result of `connectCollab`. Its workbook is shown, with other people's selections. */
   collab?: Collab;
   /** Selections of other people, drawn in the grid. Filled in for you with `collab`. */
@@ -71,7 +74,7 @@ export interface SpreadsheetProps<Row extends object = any> {
   fileName?: string; autoFocus?: boolean; className?: string; style?: CSSProperties; height?: number | string; width?: number | string;
 }
 export interface SpreadsheetRef {
-  readonly workbook: Workbook; readonly controller: Controller; readonly sheet: Sheet;
+  readonly workbook: Workbook; readonly controller: Controller; readonly sheet: Sheet; /** With `store`: e.g. `await ref.store.flush()`. */ readonly store: StoreSession | null;
   toJSON(): WorkbookJSON; toXlsx(): Uint8Array; toCsv(sheet?: string, options?: SheetCsvOptions): string;
   /** Replace the content. */ load(data: WorkbookJSON | ArrayBuffer | Uint8Array | Workbook): void;
   /** Go to and select e.g. `B2:C5`, `Sheet2!A1` or a defined name. */ select(ref: string): boolean;
@@ -95,27 +98,27 @@ function startWorkbook(p: SpreadsheetProps): { wb: Workbook; error?: string } {
 const plainContent = (v: SpreadsheetProps['defaultValue']) => !v || Array.isArray(v);
 /** Height to keep free until the cells are drawn, so that the page doesn't jump. */
 const guessHeight = (p: SpreadsheetProps) => { const v = p.defaultValue, n = p.rows ? p.rows.length + 1 : Array.isArray(v) ? (Array.isArray(v[0]) || !v.length ? v.length : (v[0] as SheetInput).data.length) : 6; return Math.min(n || 5, 40) * 35 + 46; };
-interface Mount { live: { current: SpreadsheetProps }; root: { current: HTMLDivElement | null }; binding: { current: RowBinding | null }; opened: { current: string }; fresh: { current: Workbook | null }; broken: { current: string }; told: { current: boolean }; own: Workbook | null; setOwn: (w: Workbook) => void; setCtl: (c: Controller | null | ((x: Controller | null) => Controller | null)) => void }
+type BaseProps = SpreadsheetProps & { session?: StoreSession };
+interface Mount { live: { current: BaseProps }; root: { current: HTMLDivElement | null }; binding: { current: RowBinding | null }; opened: { current: string }; fresh: { current: Workbook | null }; broken: { current: string }; told: { current: boolean }; own: Workbook | null; setOwn: (w: Workbook) => void; setCtl: (c: Controller | null | ((x: Controller | null) => Controller | null)) => void }
 /** Create the controller. It stands outside the component on purpose: a closure made during a render would keep that render, and through it the previous controller and workbook, in memory. */
 function mount({ live, root, binding, opened, fresh, broken, told, own, setOwn, setCtl }: Mount): () => void {
   const P = () => live.current, first = () => { const { wb, error } = startWorkbook(P()); broken.current = error ?? ''; return wb; }, bound = () => !!(P().rows || P().columns);
-  const wb = P().workbook ?? P().collab?.workbook ?? (bound() ? null : own) ?? (fresh.current ??= P().rows || P().columns ? new Workbook() : first());
+  const wb = P().session?.workbook ?? P().workbook ?? P().collab?.workbook ?? (bound() ? null : own) ?? (fresh.current ??= P().rows || P().columns ? new Workbook() : first());
   const opts: ControllerOptions = {
-    get readOnly() { return P().readOnly; }, get uploadFile() { return P().uploadFile; }, get maxFileSize() { return P().maxFileSize; }, get extendLists() { return P().extendLists; }, get cellImages() { return P().cellImages; }, get printTitle() { return P().fileName; }, get csv() { return P().csv; },
-    onButton: (e) => P().onButton?.(e), onError: (m) => P().onError?.(m), get onSave() { return P().onSave ? () => P().onSave!(wb) : undefined; },
+    get readOnly() { return P().readOnly || P().session?.readOnly; }, get uploadFile() { return P().uploadFile; }, get maxFileSize() { return P().maxFileSize; }, get extendLists() { return P().extendLists; }, get cellImages() { return P().cellImages; }, get printTitle() { return P().fileName; }, get csv() { return P().csv; },
+    onButton: (e) => P().onButton?.(e), onError: (m) => P().onError?.(m), get onSave() { const s = P().session; return P().onSave ? () => P().onSave!(wb) : s ? () => { s.flush().then(() => { if (!s.readOnly) c.toast('Saved.'); }, () => {}); } : undefined; },
     get cells() { return P().chrome === 'cells'; }, get headings() { return P().headings; }, get fixedColumns() { return bound(); },
     get openBlocked() { return bound() && !P().onOpen ? "This grid shows the app's own records, so a file can't take their place." : undefined; },
-    onOpen: (w, name) => { if (bound()) { P().onOpen?.(w, name); return; } opened.current = name.replace(/\.\w+$/, ''); P().onOpen?.(w, name); if (P().collab) importWorkbook(wb, w); else if (!P().workbook) setOwn(w); },
+    onOpen: (w, name) => { if (bound()) { P().onOpen?.(w, name); return; } opened.current = name.replace(/\.\w+$/, ''); P().onOpen?.(w, name); if (P().collab || P().session) importWorkbook(wb, w); else if (!P().workbook) setOwn(w); },
   };
   if (P().user) wb.user = P().user!; if (P().locale && P().locale !== wb.locale.id) { wb.locale = getLocale(P().locale!); wb.recalc(true); }
   if (bound()) binding.current = bindRows(wb, () => live.current as any);
-  if (P().chrome === 'cells' && root.current && !P().collab) comfort(wb, hostLook(root.current), !P().workbook && (bound() || plainContent(P().defaultValue)));
+  if (P().chrome === 'cells' && root.current && !P().collab) { const el = root.current, s = P().session; if (s) s.onlyHere(() => comfort(wb, hostLook(el))); else comfort(wb, hostLook(el), !P().workbook && (bound() || plainContent(P().defaultValue))); }
   const c = new Controller(wb, opts); c.fileName = P().fileName ?? opened.current; const act = wb.meta.active !== undefined && wb.sheetById(wb.meta.active); if (act && !act.meta.hidden) c.sheet = act; if (binding.current) binding.current.home(c);
   let last = c.sel, sheet = c.sheet; const offs = [wb.on('change', (e) => { if (e.ops.length || e.source !== 'load') P().onChange?.({ ...e, workbook: wb }); }), c.subscribe(() => { if (c.sel !== last || c.sheet !== sheet) { last = c.sel; sheet = c.sheet; P().onSelectionChange?.({ sheet: c.sheet.name, ranges: c.sel.ranges, active: { row: c.sel.active.r, column: c.sel.active.c } }); } })];
   c.root = root.current; if (broken.current && wb === fresh.current) { c.failed = broken.current; if (!told.current) { told.current = true; P().onError?.(c.failed); } } setCtl(c); return () => { offs.forEach((f) => f()); binding.current?.dispose(); binding.current = null; c.dispose(); setCtl((x) => (x === c ? null : x)); };
 }
-/** Excel-grade spreadsheet with Airtable-style tables. Renders nothing but a placeholder on the server. */
-export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetProps, ref: Ref<SpreadsheetRef>) {
+const Base = forwardRef(function Spreadsheet(props: BaseProps, ref: Ref<SpreadsheetRef>) {
   const root = useRef<HTMLDivElement>(null), live = useRef(props); live.current = props;
   const [own, setOwn] = useState<Workbook | null>(null), [ctl, setCtl] = useState<Controller | null>(null), [portal, setPortal] = useState<HTMLElement | null>(null), [sysDark, setSysDark] = useState(false), binding = useRef<RowBinding | null>(null), opened = useRef('');
   const cells = props.chrome === 'cells', [look, setLook] = useState<HostLook | null>(null), dark = props.theme === 'dark' || (props.theme === 'auto' && sysDark) || (cells && !props.theme && !!look?.dark), host = useMemo(() => (!cells || !look ? null : look.dark === dark ? look : { ...look, dark, bg: dark ? '#1b1d1f' : '#ffffff', fg: dark ? '#e8eaed' : '#1b1f23' }) /* a theme the app asks for wins over the page */, [cells, look, dark]), accent = /^#[0-9a-f]{6}$/i.test(props.accent ?? '') ? props.accent! : dark ? '#2f9e73' : '#117a55';
@@ -126,7 +129,7 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
   }, [cells]);
   // one controller per workbook; made in an effect so StrictMode and SSR are safe
   const fresh = useRef<Workbook | null>(null), broken = useRef(''), told = useRef(false);
-  useEffect(() => mount({ live, root, binding, opened, fresh, broken, told, own, setOwn, setCtl }), [props.workbook, props.collab, own, !!(props.rows || props.columns)]);
+  useEffect(() => mount({ live, root, binding, opened, fresh, broken, told, own, setOwn, setCtl }), [props.workbook, props.collab, props.session, own, !!(props.rows || props.columns)]);
   useEffect(() => { const p = openPortal(root.current!); setPortal(p.el); return p.close; }, []);
   // a click or focus elsewhere on the page keeps what was being typed
   useEffect(() => {
@@ -149,15 +152,24 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
     const sel = () => { if (ctl.sel === last && ctl.sheet === at) return; last = ctl.sel; at = ctl.sheet; k.select(ctl.sheet.id, ctl.sel.ranges); };
     const offs = [k.subscribe(peers), ctl.subscribe(sel)]; peers(); sel(); return () => { offs.forEach((f) => f()); ctl.collab = null; ctl.cursors = []; };
   }, [ctl, props.collab]);
+  useEffect(() => {
+    const k = props.session; if (!ctl || !k) return; ctl.store = k; let was = k.status;
+    const f = () => {
+      live.current.onStoreStatus?.({ status: k.status, unsaved: k.unsaved, error: k.error }); ctl.notify(); if (k.status === was || k.status === 'saving') return; const back = was === 'offline' || was === 'refused'; was = k.status;
+      if (was === 'offline') ctl.toast('Your changes are not saved yet. Trying again…', 'error'); else if (was === 'refused') ctl.toast(`Your changes are not saved. ${k.error?.message ?? ''}`.trim(), 'error', { label: 'Try again', run: () => void k.flush().catch(() => {}) }); else if (back) ctl.toast('Your changes are saved.');
+    };
+    const ask = (e: BeforeUnloadEvent) => { if (!k.unsaved || k.readOnly) return; e.preventDefault(); void k.flush().catch(() => {}); /* asks, and saves meanwhile */ }; window.addEventListener('beforeunload', ask); live.current.onStoreStatus?.({ status: k.status, unsaved: k.unsaved, error: k.error }); ctl.notify();
+    const off = k.subscribe(f); return () => { off(); window.removeEventListener('beforeunload', ask); ctl.store = null; };
+  }, [ctl, props.session]);
   useEffect(() => { const u = props.users; if (!ctl || !u || props.collab?.status === 'online') return; const now = ctl.wb.meta.users; if (JSON.stringify(now) !== JSON.stringify(u)) { ctl.wb.meta = { ...ctl.wb.meta, users: u }; ctl.notify(); } }, [ctl, props.users]);
   useEffect(() => { if (ctl && props.user) ctl.wb.user = props.user; if (ctl && props.fileName) ctl.fileName = props.fileName; }, [ctl, props.user, props.fileName]);
   useEffect(() => { if (ctl && props.autoFocus) ctl.focus(); }, [ctl, portal]);
   const api = useMemo(() => {
     const c = ctl!; if (!c) return null as unknown as SpreadsheetRef;
     const at = (t: string) => { const v = c.wb.evaluate(t, c.sheet, 0, 0); if (!v || typeof v !== 'object' || !('r1' in v) || !('sheet' in v)) throw new Error(`${t} is not a cell reference.`); return v as Range & { sheet: Sheet }; };
-    return { get workbook() { return c.wb; }, get controller() { return c; }, get sheet() { return c.sheet; }, toJSON: () => toJSON(c.wb), toXlsx: () => writeXlsx(c.wb), toCsv: (s, o) => { const q = s === undefined ? c.sheet : c.wb.sheet(s); if (!q) throw new Error(`There is no sheet named "${s}".`); return sheetToCsv(q, o); }, load: (d) => {
+    return { get workbook() { return c.wb; }, get controller() { return c; }, get sheet() { return c.sheet; }, get store() { return live.current.session ?? null; }, toJSON: () => toJSON(c.wb), toXlsx: () => writeXlsx(c.wb), toCsv: (s, o) => { const q = s === undefined ? c.sheet : c.wb.sheet(s); if (!q) throw new Error(`There is no sheet named "${s}".`); return sheetToCsv(q, o); }, load: (d) => {
       const p = live.current; if (p.rows || p.columns) throw new Error('load() would replace the table bound to `rows`. Pass new `rows` instead.'); const w = d instanceof Workbook ? d : toWorkbook(d);
-      if (p.collab) { const was = c.wb.sheets.slice(); c.wb.transact('Open', () => { importWorkbook(c.wb, w); for (const s of was) c.wb.removeSheet(s); }); } else if (p.workbook) fromJSON(JSON.parse(JSON.stringify(toJSON(w))), c.wb); else setOwn(w);
+      if (p.collab || p.session) { const was = c.wb.sheets.slice(); c.wb.transact('Open', () => { importWorkbook(c.wb, w); for (const s of was) c.wb.removeSheet(s); }); } else if (p.workbook) fromJSON(JSON.parse(JSON.stringify(toJSON(w))), c.wb); else setOwn(w);
     }, select: (t) => c.goTo(t), get: (t) => { const g = at(t); return g.sheet.value(g.r1, g.c1); }, set: (t, v) => { const g = at(t); c.wb.transact('Set Cells', () => (Array.isArray(v) ? v : [[v]]).forEach((l, i) => l.forEach((x, j) => { if (typeof x === 'string') setInput(g.sheet, g.r1 + i, g.c1 + j, x); else c.wb.setRange(g.sheet, g.r1 + i, g.c1 + j, [[x]]); }))); }, exec: (n, a) => c.exec(n, a), undo: () => c.exec('undo'), redo: () => c.exec('redo'), focus: () => c.focus() } as SpreadsheetRef;
   }, [ctl]);
   useImperativeHandle(ref, () => api, [api]); useEffect(() => { if (api) live.current.onReady?.(api); }, [api]);
@@ -167,7 +179,28 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
       {ui && portal && <Boundary><Ctx.Provider value={ui}><Shell p={props} /></Ctx.Provider></Boundary>}
     </div>
   );
-}) as <Row extends object = any>(p: SpreadsheetProps<Row> & { ref?: Ref<SpreadsheetRef> }) => ReactNode;
+});
+
+/** Opens the store, and shows the spreadsheet when the cells are there. */
+const Stored = forwardRef(function Stored(p: SpreadsheetProps, ref: Ref<SpreadsheetRef>) {
+  const live = useRef(p); live.current = p; const [s, setS] = useState<{ session?: StoreSession; error?: string }>({}), [turn, setTurn] = useState(0), id = p.store!.key ?? p.store, root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let off = false, open: StoreSession | null = null; const st = live.current.store!, now = () => live.current.store ?? st; setS({});
+    // the latest store is asked, so that its headers may change from render to render
+    const proxy: Store = { load: (r) => now().load(r), save: st.save && ((d) => now().save!(d)), subscribe: st.subscribe && ((f) => st.subscribe!(f)), poll: st.poll };
+    openStore(proxy, { seed: () => toWorkbook(live.current.defaultValue) }).then((x) => { if (off) { void x.close().catch(() => {}); return; } open = x; setS({ session: x }); }, (e) => { if (off) return; const m = `The document could not be opened${e instanceof Error && e.message ? ': ' + e.message.replace(/\.$/, '') : ''}.`; setS({ error: m }); live.current.onError?.(m); });
+    return () => { off = true; void open?.close().catch(() => {}); };
+  }, [id, turn]);
+  useLayoutEffect(() => { if (!s.session && root.current) injectCss(root.current, live.current.nonce); }, [s.session]);
+  if (s.session) return <Base {...p} key={turn} session={s.session} ref={ref} />;
+  const cells = p.chrome === 'cells'; return (
+    <div ref={root} className={cx('xts-root xts-app', cells && 'xts-cells', p.theme === 'dark' && 'xts-dark', p.className)} style={{ height: p.height ?? (cells ? undefined : '100%'), width: p.width, ...(cells && p.height === undefined ? { minHeight: s.error ? undefined : guessHeight(p), maxHeight: p.maxHeight } : null), ...p.style }} data-testid="spreadsheet" aria-busy={!s.error}>
+      {s.error ? <div role="alert" style={{ padding: 24, display: 'grid', gap: 10, justifyItems: 'start' }}><b>{s.error}</b><Btn label="Try again" title="Try again" onClick={() => setTurn((n) => n + 1)} /></div> : <span className="xts-sr" role="status">Loading…</span>}
+    </div>
+  );
+});
+/** Excel-grade spreadsheet with Airtable-style tables. Renders nothing but a placeholder on the server. */
+export const Spreadsheet = forwardRef(function Spreadsheet(p: SpreadsheetProps, ref: Ref<SpreadsheetRef>) { return p.store && !p.workbook && !p.collab && !p.rows && !p.columns ? <Stored {...p} ref={ref} /> : <Base {...p} ref={ref} />; }) as <Row extends object = any>(p: SpreadsheetProps<Row> & { ref?: Ref<SpreadsheetRef> }) => ReactNode;
 
 function Shell({ p }: { p: SpreadsheetProps }) {
   const c = useCtl(), full = (p.chrome ?? 'full') === 'full', cells = p.chrome === 'cells', min = p.chrome === 'minimal' || cells, { portal } = useUi(), v = viewOf(c), grid = !v;

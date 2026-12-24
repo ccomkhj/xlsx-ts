@@ -32,3 +32,6 @@ export { parseCsv, toCsv, sheetToCsv, csvToSheet, type CsvOptions, type CsvParse
 export { toJSON, fromJSON, type WorkbookJSON } from './io/json.js';
 export { filePasswordHash, verifyFilePassword } from './io/password.js';
 export { Collab, CollabHost, connectCollab, type CollabOptions, type Peer } from './collab.js';
+export { openStore, StoreSession, memoryStore, httpStore, storeHandler, checkStoreChange, toRecords, fromRecords, type Store, type StoreState, type StoreChange, type StoreStatus, type OpenStoreOptions, type HttpStoreOptions, type CellRecord, type CellKey, type PartRecord } from './store.js';
+export { sqlStore, sqlSchema, postgresStore, sqliteStore, type SqlOptions, type SqlStatement } from './storeSql.js';
+export { toText, fromText, textStore } from './io/text.js';

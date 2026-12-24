@@ -97,6 +97,12 @@ Use `toJSON` for your own storage. It keeps everything.
 
 Edits are ordered by one host per document, and every copy ends up the same; a test makes random conflicting edits from three people and compares the results. When two people change the same cell or the same setting at once, the edit that reaches the host last wins. Values, formats and comments of one cell count separately. An edit made while someone else sorts, inserts or deletes stays with its record. PivotTables and filters that two people changed at once are worked out again from the merged settings, and formulas follow a name, table or column that was renamed at the same moment. If the host starts anew from a saved document, edits made offline find their rows by content. If a table has other content beside it, two people who add a row at the same moment write into the same row; give shared tables their own sheet.
 
+### Cells in a database
+
+With `store`, every cell is a row of its own in Postgres, SQLite or a store you write. Saves happen about 0.3 seconds after an edit and hold only what changed; 100,000 cells take under 2 seconds to save the first time in Postgres and half a second to open. Two people's edits are merged by the same rules as above, and a test makes random simultaneous edits, with lost answers in between, and compares the results. Inserting or deleting rows near the top of a large sheet rewrites the rows below. When the server can't be reached, editing goes on and is saved later; edits are lost if the page is closed before that, and the browser asks first. Other people's selections are only shown with `collab`.
+
+The text for Git leaves out results of formulas, which are calculated on opening. Two branches that both insert rows in the same place give an ordinary Git conflict; `fromText` names the line. References in formulas don't follow rows that the other branch inserted.
+
 ## Performance
 
 Measured in this repository on a cloud container, so treat them as rough:

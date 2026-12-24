@@ -42,6 +42,7 @@ React 18 or newer. One small dependency (`fflate`, for zip files).
 - **Formatting and analysis.** Number formats, conditional formatting, validation, tables, sort and filter, PivotTables, 28 chart types, sparklines, goal seek, comments, protection, print.
 - **Airtable's tables.** 30 field types, attachments, linked records with lookups and rollups, seven ways to view a table, an expanded record editor and comments on records.
 - **Files.** Reads and writes `.xlsx` with styles, charts, tables, validation and conditional formats; CSV; a JSON snapshot for your database.
+- **Your database.** Every cell can be a row in Postgres or SQLite that you query and change with SQL, or a line in a text file that Git can merge.
 - **Collaboration.** Live editing with other people's selections and per-person undo, over any connection.
 - **Size.** A million filled cells scroll at full frame rate. The headless engine runs in Node, route handlers and workers.
 
@@ -63,6 +64,59 @@ The [feature list](docs/FEATURES.md) goes through all of it and says what is mis
 Everything Excel users do by habit still works: shortcuts, copy and paste, the fill handle, formulas typed or pointed at, undo, the right-click menu. Row numbers and column letters appear while the pointer or the keyboard is in the cells. A small bar at the selection has number formats, colours, sum and average. Enter below the last row starts a new one, Tab in the last column goes on to the next line, and the **+** buttons add a row or a column.
 
 `maxHeight` makes long content scroll inside, `headings={false}` leaves the numbers and letters out, and `rows` with `columns` works in the same way. [examples/embedded](examples/embedded) is a small app with two such screens; run it with `npx vite --config examples/embedded/vite.config.ts`.
+
+## Every cell in your database
+
+Give the spreadsheet a `store`, and each cell is a row in your database. An edit saves only the cells it changed. What others change, in the sheet or with plain SQL, shows up a few seconds later and is merged with what you are typing. A route in Next.js, here with Postgres and [`pg`](https://www.npmjs.com/package/pg):
+
+```ts
+// app/api/sheets/[id]/route.ts
+import { Pool } from 'pg';
+import { postgresStore, storeHandler } from '@ccomkhj/xlsx-ts/core';
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+type Context = { params: Promise<{ id: string }> };
+
+export const { GET, POST } = storeHandler<Context>(async (req, { params }) => {
+  const { id } = await params;
+  return (await mayEdit(req, id)) ? postgresStore(pool, id) : null; // mayEdit is yours; null refuses
+});
+```
+
+```tsx
+'use client';
+import { httpStore, Spreadsheet } from '@ccomkhj/xlsx-ts';
+
+export const Budget = () => <Spreadsheet chrome="cells" store={httpStore('/api/sheets/budget')} defaultValue={[['Item', 'Cost']]} />;
+```
+
+The tables are made on first use, and `defaultValue` fills a new document. Then the cells are ordinary data:
+
+```sql
+select sheet, address, number from sheet_values where doc = 'budget' and number > 500;
+update sheet_cells set value = '12' where doc = 'budget' and sheet_id = 1 and address = 'B3';
+```
+
+![Cells in an app and the same cells as database rows](docs/images/database.png)
+
+- `sheet_cells` has `address`, `row_num`, `col_num`, `type`, `value`, `number`, `formula` and the format of each cell. A formula also has its last result in `value`; an open sheet brings the results up to date after a change with SQL. To replace a formula by a value, set `formula` to null as well.
+- Dates are numbers of days, as in Excel. In Postgres: `date '1899-12-30' + number::int`.
+- `sqliteStore(db, 'budget')` takes a database from `better-sqlite3` or `node:sqlite`. `sqlStore` takes any driver that can run statements in a transaction. `sqlSchema('postgres')` returns the tables for your own migrations. For another kind of database, write a `Store` with `load` and `save`.
+- For someone who may only look, return `{ ...postgresStore(pool, id), save: undefined }`.
+- On a server or in a job, `openStore(postgresStore(pool, 'budget'))` gives you the workbook; `await session.flush()` saves.
+- Everyone's edits go through one revision number per document. That suits a team; for many people typing in the same sheet at once, use a [`CollabHost`](#work-together) and give its workbook a store on the server.
+
+### In a Git repository
+
+`toText(workbook)` writes a line per row, so a commit shows which rows changed and Git merges edits of different rows by itself. `fromText` reads it back, and `textStore` makes such a file a store.
+
+```
+{"sheet":1,"name":"Rota"}
+["Day","Opens","Closes"]
+["Monday","Ana","Jonas"]
+```
+
+`npm run database` in this repository starts a small app with both: the cells beside their rows in SQLite, and beside a text file with its `git diff`. It needs Node 22.5 or newer and nothing else.
 
 ## Use it as a data grid
 
@@ -248,6 +302,7 @@ new WebSocketServer({ port: 4000 }).on('connection', async (ws, req) => {
 |---|---|
 | `defaultValue`, `workbook` | Initial content, or a `Workbook` you own |
 | `rows`, `columns`, `onRowsChange`, `getRowId` | Bind an array of records; return `false` from `onRowsChange` to refuse an edit. The function may be `async`, but only a `false` returned directly refuses |
+| `store`, `onStoreStatus` | Cells in a database or a file, and whether everything is saved |
 | `collab`, `cursors` | Live editing, or only other people's selections |
 | `onChange`, `onSelectionChange`, `onSave`, `onOpen`, `onError`, `onButton`, `onReady` | Events |
 | `uploadFile`, `maxFileSize` | Attachment storage |
@@ -268,6 +323,7 @@ Every prop is documented in the type declarations.
 ```bash
 npm install
 npm run dev        # playground at http://127.0.0.1:5199
+npm run database   # cells in SQLite and in Git, at http://127.0.0.1:5197
 npm test           # engine tests
 npm run e2e        # browser tests
 npm run build      # dist/
