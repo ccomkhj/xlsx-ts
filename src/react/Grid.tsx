@@ -5,7 +5,9 @@ import { validationAt } from '../core/validation.js';
 import { Drawings } from './Drawings.js';
 import { CellEditor } from './Editor.js';
 import { GridView } from './grid/view.js';
+import { cellsTheme } from './grid/embed.js';
 import { gridTheme } from './grid/theme.js';
+import { CellsBar } from './CellsBar.js';
 import { Btn, DropMenu, Icon, useCtl, useUi } from './ui.js';
 
 /** Follow a view. Outside the component, so that the view doesn't keep the render it was made in, and with it the view before. */
@@ -16,20 +18,22 @@ function listen(v: GridView, bump: (fn: (n: number) => number) => void, setHover
 }
 /** Canvas grid with its editor, objects and hover cards. */
 export function Grid() {
-  const { ctl, dark, accent } = useUi(), root = useRef<HTMLDivElement>(null), base = useRef<HTMLCanvasElement>(null), over = useRef<HTMLCanvasElement>(null), ed = useRef<HTMLDivElement>(null), vb = useRef<HTMLDivElement>(null), hb = useRef<HTMLDivElement>(null), p0 = useRef<HTMLDivElement>(null), p1 = useRef<HTMLDivElement>(null), p2 = useRef<HTMLDivElement>(null), p3 = useRef<HTMLDivElement>(null);
+  const { ctl, dark, accent, host } = useUi(), addR = useRef<HTMLButtonElement>(null), addC = useRef<HTMLButtonElement>(null), root = useRef<HTMLDivElement>(null), base = useRef<HTMLCanvasElement>(null), over = useRef<HTMLCanvasElement>(null), ed = useRef<HTMLDivElement>(null), vb = useRef<HTMLDivElement>(null), hb = useRef<HTMLDivElement>(null), p0 = useRef<HTMLDivElement>(null), p1 = useRef<HTMLDivElement>(null), p2 = useRef<HTMLDivElement>(null), p3 = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<GridView | null>(null), [, bump] = useState(0), [hover, setHover] = useState<{ r: number; c: number } | null>(null), overCard = useRef(false);
   useLayoutEffect(() => {
-    const v = new GridView(ctl, { root: root.current!, base: base.current!, over: over.current!, editor: ed.current, vbar: vb.current!, hbar: hb.current!, panes: [p0.current, p1.current, p2.current, p3.current] });
+    const v = new GridView(ctl, { root: root.current!, base: base.current!, over: over.current!, editor: ed.current, vbar: vb.current!, hbar: hb.current!, panes: [p0.current, p1.current, p2.current, p3.current], adds: { row: addR.current, col: addC.current } });
     setView(v); return listen(v, bump, setHover, overCard);
   }, [ctl]);
-  useLayoutEffect(() => { if (view) { view.theme = gridTheme(dark, accent); view.invalidate(); } }, [view, dark, accent]);
+  useLayoutEffect(() => { if (view) { view.theme = host ? cellsTheme(host, accent) : gridTheme(dark, accent); view.invalidate(); } }, [view, dark, accent, host]);
   const pane = (r: React.RefObject<HTMLDivElement | null>, i: number) => <div ref={r} className="xts-pane"><div>{view && <Drawings pane={i} />}</div></div>;
   return (
-    <div ref={root} className="xts-grid" dir="ltr">
+    <div ref={root} className="xts-grid" dir="ltr" onPointerEnter={() => { if (view) { view.near = true; view.invalidate(); } }} onPointerLeave={() => { if (view) { view.near = false; view.invalidate(); } }}>
       <canvas ref={base} aria-hidden="true" /><canvas ref={over} className="xts-over" aria-hidden="true" />
       {pane(p0, 0)}{pane(p1, 1)}{pane(p2, 2)}{pane(p3, 3)}
       <div ref={vb} className="xts-sbar xts-v" aria-hidden="true"><div /></div><div ref={hb} className="xts-sbar xts-hz" aria-hidden="true"><div /></div>
       {view && <><CellEditor box={ed} /><Smart /><Cards hover={hover} setOver={(on) => { overCard.current = on; if (!on) setHover(null); }} /></>}
+      {ctl.cells && !ctl.readOnly && <><button ref={addR} type="button" className="xts-add xts-add-row" title="Add a row" aria-label="Add a row" onMouseDown={(e) => e.preventDefault()} onClick={() => ctl.addLine('row')}><Icon name="plus" size={14} /></button>{ctl.canAddColumns && <button ref={addC} type="button" className="xts-add xts-add-col" title="Add a column" aria-label="Add a column" onMouseDown={(e) => e.preventDefault()} onClick={() => ctl.addLine('col')}><Icon name="plus" size={14} /></button>}</>}
+      {ctl.cells && view && <CellsBar />}
       <Live />
     </div>
   );

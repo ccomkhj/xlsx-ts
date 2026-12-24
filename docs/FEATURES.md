@@ -41,6 +41,10 @@ Where it deliberately differs from Excel:
 - Find looks at both what a cell shows and what was typed.
 - Cutting cells in one spreadsheet and pasting them into another one on the same page copies them.
 
+### Only the cells, inside your app
+
+`chrome="cells"` shows no ribbon, formula bar, tabs or status bar. Font, text size and colours come from the element around the component and follow it when the page changes to dark mode. The grid ends where the content ends, fills the width, and grows as rows and columns are added. Row numbers and column letters appear while the cells are in use. A bar at the selection has formats, colours, alignment, sum and average; a formula shows at its cell and opens for editing when clicked. The page keeps scrolling when the pointer is over the cells. Commands without a button are in the right-click menu and on their usual shortcuts. Sheet tabs are hidden; pass `sheetTabs` to show them.
+
 ## Formulas
 
 Over 500 functions: math, statistics, text, dates, lookup, logic, finance, engineering, database and array functions, including `LET`, `LAMBDA`, `MAP`, `REDUCE`, `SCAN`, `FILTER`, `SORTBY`, `UNIQUE`, `XLOOKUP`, `TEXTSPLIT`, `GROUPBY` and `PIVOTBY`. Results spill, `#` and `@` work, and iterative calculation can be switched on for circular references.

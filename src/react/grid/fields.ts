@@ -52,7 +52,7 @@ export interface FieldHit { box: Box; kind: 'check' | 'rating' | 'image' | 'file
 
 /** Paint a typed cell. Returns true when it handled the content; `hits` collects clickable zones. */
 export function paintField(c: CanvasRenderingContext2D, col: TableColumn, v: Scalar, text: string, files: Attachment[] | undefined, b: Box, t: GridTheme, z: number, img: ImageCache, font: string, active: boolean, hits?: FieldHit[], names?: string[]): boolean {
-  const pad = 4 * z, mid = b.y + b.h / 2;
+  const pad = (t.cells?.pad ?? 4) * z, mid = b.y + b.h / 2;
   switch (col.type) {
     case 'checkbox': { const q = checkbox(c, b, v === true, t, z); hits?.push({ box: q, kind: 'check', index: 0 }); return true; }
     case 'rating': {

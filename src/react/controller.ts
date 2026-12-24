@@ -42,6 +42,8 @@ export interface RemoteCursor { id: string; name: string; color: string; sheet: 
 
 export interface ControllerOptions {
   readOnly?: boolean;
+  /** Only the cells are shown, inside another page. */
+  cells?: boolean; headings?: boolean; /** The columns are the app's own. */ fixedColumns?: boolean;
   /** Store an uploaded file and return where it can be fetched. Defaults to an in-memory data URL. */
   uploadFile?: (file: File) => Promise<{ url: string; thumbnail?: string } | string>;
   maxFileSize?: number;
@@ -235,6 +237,30 @@ export class Controller {
   }
   nextSheet(d: 1 | -1) { const v = this.wb.sheets.filter((s) => !s.meta.hidden), i = v.indexOf(this.sheet) + d; if (v[i]) this.activate(v[i]); }
 
+  // ---- only the cells, inside another page ----
+  get cells() { return !!this.options.cells; }
+  get canAddColumns() { return !this.options.fixedColumns; }
+  /** The user has been in the cells. */ touched = false;
+  /** In use: the cells, or something that belongs to them, have the keyboard. */
+  get busy() { return this.focused || !!this.edit || !!this.menu || !!this.dialog || !!this.painter; }
+  private more = new WeakMap<Sheet, Pos>(); private used: { s: Sheet; v: number; at: Pos } | null = null;
+  /** Last row and column with content, or that the user asked for. */
+  private content(): Pos {
+    const s = this.sheet; if (this.used?.s !== s || this.used.v !== this.wb.version) {
+      const u = s.usedRange(), at = u ? { r: u.r2, c: u.c2 } : { r: 4, c: 3 }; for (const g of [...s.meta.tables.map((t) => t.ref), ...s.meta.merges]) { at.r = Math.max(at.r, g.r2); at.c = Math.max(at.c, g.c2); } for (const p of s.meta.sparklines) { at.r = Math.max(at.r, p.r); at.c = Math.max(at.c, p.c); }
+      this.used = { s, v: this.wb.version, at };
+    }
+    const m = this.more.get(s), { at } = this.used!; return m ? { r: Math.max(at.r, m.r), c: Math.max(at.c, m.c) } : at;
+  }
+  /** Last row and column to show: the content, and the cell the user went to beside it. */
+  cellsEnd(): Pos {
+    const e = { ...this.content() }, add = (r: number, c: number) => { if (r < MAX_ROWS - 1) e.r = Math.max(e.r, r); if (c < MAX_COLS - 1) e.c = Math.max(e.c, c); };
+    for (const g of this.sel.ranges) add(g.r2, g.c2); add(this.sel.active.r, this.sel.active.c); if (this.edit?.sheet === this.sheet) add(this.edit.r, this.edit.c); return e;
+  }
+  /** One empty row or column more, with the cursor in it. */
+  addLine(axis: 'row' | 'col') {
+    if (this.edit && !this.commit()) return; const e = this.content(), n = axis === 'row' ? { r: e.r + 1, c: e.c } : { r: e.r, c: e.c + 1 }; this.more.set(this.sheet, n); this.selectCell(axis === 'row' ? n.r : 0, axis === 'row' ? 0 : n.c); this.focus();
+  }
   // ---- selection ---------------------------------------------------------------------------------------------
   get range(): Range { return this.sel.ranges[this.sel.ranges.length - 1]; }
   /** Selection clipped to populated cells for whole rows/columns. */
@@ -254,6 +280,7 @@ export class Controller {
   }
   reveal(p: Pos) { this.view?.scrollIntoView(p.r, p.c); }
   selectCell(r: number, c: number, scroll = true) {
+    if (this.cells) { const e = this.content(); r = Math.min(r, e.r + 1); c = Math.min(c, e.c + 1); }
     r = Math.max(0, Math.min(MAX_ROWS - 1, r)); c = Math.max(0, Math.min(MAX_COLS - 1, c));
     const m = this.sheet.mergeAt(r, c);
     const g = m ?? cellRange(r, c), a = m ? { r: m.r1, c: m.c1 } : { r, c };
@@ -268,6 +295,7 @@ export class Controller {
   selectRanges(ranges: Range[]) { if (ranges.length) this.setSel({ ranges, active: { r: ranges[0].r1, c: ranges[0].c1 }, anchor: { r: ranges[0].r1, c: ranges[0].c1 } }, { r: ranges[0].r1, c: ranges[0].c1 }); }
   /** Extend the last range from its anchor to a cell (Shift+click, Shift+arrows, drag). */
   extendTo(r: number, c: number, scroll = true) {
+    if (this.cells) { const e = this.content(); r = Math.min(r, e.r + 1); c = Math.min(c, e.c + 1); }
     this.adding = false;
     const { anchor, ranges, active } = this.sel, last = this.range;
     let g: Range;
@@ -312,7 +340,7 @@ export class Controller {
   /** Ctrl+arrow target: edge of the data region, skipping hidden rows/columns. */
   edge(p: Pos, dr: number, dc: number): Pos {
     const s = this.sheet, full = (r: number, c: number) => { const v = s.value(r, c); return v !== null || !!s.cell(r, c)?.f; };
-    const geom = dr ? s.rowGeom : s.colGeom, d = (dr || dc) > 0 ? 1 : -1, last = dr ? MAX_ROWS - 1 : MAX_COLS - 1;
+    const geom = dr ? s.rowGeom : s.colGeom, d = (dr || dc) > 0 ? 1 : -1, last = this.cells ? (dr ? this.content().r : this.content().c) : dr ? MAX_ROWS - 1 : MAX_COLS - 1;
     let i = dr ? p.r : p.c;
     const at = (k: number) => (dr ? full(k, p.c) : full(p.r, k)), used = dr ? s.rowCount - 1 : s.colCount - 1;
     const next = (k: number) => geom.step(k, d);
@@ -357,6 +385,7 @@ export class Controller {
         if (a.r >= t.ref.r1 && a.r < d.r2) { this.selectCell(a.r + 1, t.ref.c1); return; }
         if (a.r === d.r2) { this.exec('addRecord', { table: t.id }); return; }
       }
+      if (this.cells && !p && dc > 0 && a.c >= this.content().c) { this.selectCell(a.r + 1, this.sheet.colGeom.step(-1, 1)); return; } // on to the next line, as in any table of a page
       const n = p ?? this.step(this.sel.active, 0, dc);
       this.selectCell(n.r, n.c); this.tabStart = start; return;
     }

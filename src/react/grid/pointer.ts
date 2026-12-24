@@ -79,7 +79,7 @@ export class Pointer {
       if (y < ry + Math.min(tol, h / 4) && r > 0) return { t: 'resizeRow', i: r - 1 };
       return { t: 'row', i: r };
     }
-    const ctl = v.ctl;
+    const ctl = v.ctl; if (v.end && (x > v.cellsX + 6 || y > v.cellsY + 6)) return { t: 'none' };
     if (touch && ctl.edit === null) { const hs = this.touchHandles(); for (let i = 0; i < hs.length; i++) if (Math.hypot(hs[i].x - x, hs[i].y - y) < 18) return { t: 'touch', end: i as 0 | 1 }; }
     if (!ctl.edit && !ctl.drawing) {
       const h = this.handle(); if (h && !touch && inBox({ x: h.x - 2, y: h.y - 2, w: h.w + 5, h: h.h + 5 }, x, y)) return { t: 'fill' };
@@ -213,7 +213,7 @@ export class Pointer {
     if (d.t === 'pan') {
       if (!d.moved && Math.hypot(x - d.x, y - d.y) < 8) return;
       if (!d.moved) { d.moved = true; clearTimeout(this.hold); }
-      const now = performance.now(), dt = Math.max(1, now - d.lt!), z = v.zoom, ox = v.scrollX, oy = v.scrollY; v.scrollTo(d.sx! - (x - d.x) / z, d.sy! - (y - d.y) / z);
+      const now = performance.now(), dt = Math.max(1, now - d.lt!), z = v.zoom, ox = v.scrollX, oy = v.scrollY; v.scrollTo(d.sx! - (x - d.x) / v.zx, d.sy! - (y - d.y) / z);
       d.vx = 0.7 * ((v.scrollX - ox) / dt) + 0.3 * d.vx!; d.vy = 0.7 * ((v.scrollY - oy) / dt) + 0.3 * d.vy!; d.lt = now; return;
     }
     if (!d.moved && Math.hypot(x - d.x, y - d.y) < 3) return;
@@ -221,12 +221,12 @@ export class Pointer {
   }
   private track(shift = this.drag?.t === 'move' && !!this.drag.add) {
     const d = this.drag!, v = this.v, ctl = v.ctl, s = v.sheet, z = v.zoom, { x, y } = this.at;
-    const cx = Math.max(v.x0, Math.min(v.width - 2, x)), cy = Math.max(v.y0, Math.min(v.height - 2, y)), p = v.cellAt(cx, cy);
+    const grow = !!v.end && (d.t === 'fill' || d.t === 'move'), e = v.end && grow ? v.extent() : null, cx = Math.max(v.x0, e && e.w <= e.vw + 0.5 ? x : Math.min(v.x1 - 2, x)), cy = Math.max(v.y0, e && e.h <= e.vh + 0.5 ? y : Math.min(v.y1 - 2, y)), p = v.cellAt(cx, cy, grow);
     switch (d.t) {
       case 'sel': if (d.id === 'pick') { const st = d.start; const g = st.r < 0 ? normRange(0, st.c, MAX_ROWS - 1, p.c) : st.c < 0 ? normRange(st.r, 0, p.r, MAX_COLS - 1) : E.expandToMerges(s, normRange(st.r, st.c, p.r, p.c)); ctl.dialog?.pick?.(g, false); return; } { const f = ctl.focusCell; if (f.r !== p.r || f.c !== p.c) ctl.extendTo(p.r, p.c, false); } return;
       case 'col': ctl.extendTo(-1, p.c, false); return; case 'row': ctl.extendTo(p.r, -1, false); return;
       case 'point': ctl.pointAt(d.start, d.start.r < 0 ? { r: -1, c: p.c } : d.start.c < 0 ? { r: p.r, c: -1 } : p); return;
-      case 'resize': { const n = Math.max(0, d.axis === 'col' ? d.size! + (x - d.x) / z : d.size! + (y - d.y) / z), g = d.axis === 'col' ? v.colX(d.i!) : v.rowY(d.i!); d.vx = Math.round(Math.min(d.axis === 'col' ? 1790 : 546, n)); v.resizeLine = { axis: d.axis!, at: g + d.vx * z }; v.invalidate(); this.tip(d.axis === 'col' ? `Width: ${d.vx} px` : `Height: ${d.vx} px`); return; }
+      case 'resize': { const n = Math.max(0, d.axis === 'col' ? d.size! + (x - d.x) / v.zx : d.size! + (y - d.y) / z), g = d.axis === 'col' ? v.colX(d.i!) : v.rowY(d.i!); d.vx = Math.round(Math.min(d.axis === 'col' ? 1790 : 546, n)); v.resizeLine = { axis: d.axis!, at: g + d.vx * (d.axis === 'col' ? v.zx : z) }; v.invalidate(); this.tip(d.axis === 'col' ? `Width: ${d.vx} px` : `Height: ${d.vx} px`); return; }
       case 'fill': {
         const g = d.src!; if (inRange(g, p.r, p.c)) { d.dst = shrink(g, p, d.start); v.fillPreview = d.dst ?? null; v.invalidate(); return; }
         const dr = p.r > g.r2 ? p.r - g.r2 : p.r < g.r1 ? p.r - g.r1 : 0, dc = p.c > g.c2 ? p.c - g.c2 : p.c < g.c1 ? p.c - g.c1 : 0, b = v.box(g);
@@ -253,7 +253,7 @@ export class Pointer {
     const go = () => {
       this.auto = 0; const d = this.drag, v = this.v; if (!d || d.t === 'resize' || d.t === 'pan') return;
       const { x, y } = this.at, left = v.x0 + (d.start.c >= v.freeze.c ? v.frozenW : 0), top = v.y0 + (d.start.r >= v.freeze.r ? v.frozenH : 0), sp = (o: number) => Math.sign(o) * Math.min(60, 4 + Math.abs(o) * 0.45);
-      const dx = d.t === 'row' ? 0 : x < left ? sp(x - left) : x > v.width - 16 ? sp(x - v.width + 16) : 0, dy = d.t === 'col' ? 0 : y < top ? sp(y - top) : y > v.height - 16 ? sp(y - v.height + 16) : 0;
+      const dx = d.t === 'row' ? 0 : x < left ? sp(x - left) : x > v.x1 - 16 && !(v.end && v.extent().w <= v.extent().vw + 0.5) ? sp(x - v.x1 + 16) : 0, dy = d.t === 'col' ? 0 : y < top ? sp(y - top) : y > v.y1 - 16 && !(v.end && v.extent().h <= v.extent().vh + 0.5) ? sp(y - v.y1 + 16) : 0;
       if (!dx && !dy) return; const ox = v.scrollX, oy = v.scrollY; v.scrollBy(dx, dy); if (ox !== v.scrollX || oy !== v.scrollY) this.track(); this.auto = requestAnimationFrame(go);
     };
     this.auto = requestAnimationFrame(go);
@@ -319,7 +319,12 @@ export class Pointer {
   }
   private setHover(h: Pointer['hover']) { const o = this.hover; this.hover = h; if (o?.r !== h?.r || o?.c !== h?.c) this.onHover?.(h); }
   private wheel(e: WheelEvent) {
-    const v = this.v; if ((e.target as HTMLElement).closest?.('[data-own-scroll]')) return; e.preventDefault();
+    const v = this.v; if ((e.target as HTMLElement).closest?.('[data-own-scroll]')) return;
+    if (v.end) { // the page goes on scrolling where the cells have nothing more to show
+      if (e.ctrlKey || e.metaKey) return; const n = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? v.height : 1, a = v.extent(), side = e.shiftKey && !e.deltaX, dx = ((side ? e.deltaY : e.deltaX) * n) / v.zx, dy = side ? 0 : (e.deltaY * n) / v.zoom, can = (p: number, q: number, max: number) => (q < 0 ? p > 0.5 : q > 0 && p < max - 0.5);
+      if (Math.abs(dx) > Math.abs(dy) ? !can(v.scrollX, dx, a.w - a.vw) : !can(v.scrollY, dy, a.h - a.vh)) return; e.preventDefault(); if (v.ctl.menu) v.ctl.closeMenu(); v.scrollBy(dx, dy); if (this.drag && this.drag.t !== 'resize') this.track(); return;
+    }
+    e.preventDefault();
     if (e.ctrlKey || e.metaKey) { const p = this.pos(e); v.setZoom(v.zoom * (Math.abs(e.deltaY) < 40 ? Math.exp(-e.deltaY / 100) : e.deltaY < 0 ? 1.1 : 1 / 1.1), p); return; }
     const k = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? v.height : 1, z = v.zoom; let dx = (e.deltaX * k) / z, dy = (e.deltaY * k) / z; if (e.shiftKey && !dx) { dx = dy; dy = 0; }
     if (this.v.ctl.menu) this.v.ctl.closeMenu(); v.scrollBy(dx, dy); if (this.drag && this.drag.t !== 'resize') this.track();

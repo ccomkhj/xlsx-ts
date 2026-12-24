@@ -47,6 +47,23 @@ React 18 or newer. One small dependency (`fflate`, for zip files).
 
 The [feature list](docs/FEATURES.md) goes through all of it and says what is missing or different from Excel.
 
+## Put only the cells in your app
+
+`chrome="cells"` leaves out everything that looks like a separate program. The cells take the font, text size, background and text colour from the element around them, dark mode included; they are as wide as their container and as high as their content.
+
+![Line items inside a quoting app](docs/images/embedded.png)
+
+```tsx
+<section className="card">
+  <h2>Items</h2>
+  <Spreadsheet chrome="cells" accent="#1f6f5c" defaultValue={items} onChange={save} />
+</section>
+```
+
+Everything Excel users do by habit still works: shortcuts, copy and paste, the fill handle, formulas typed or pointed at, undo, the right-click menu. Row numbers and column letters appear while the pointer or the keyboard is in the cells. A small bar at the selection has number formats, colours, sum and average. Enter below the last row starts a new one, Tab in the last column goes on to the next line, and the **+** buttons add a row or a column.
+
+`maxHeight` makes long content scroll inside, `headings={false}` leaves the numbers and letters out, and `rows` with `columns` works in the same way. [examples/embedded](examples/embedded) is a small app with two such screens; run it with `npx vite --config examples/embedded/vite.config.ts`.
+
 ## Use it as a data grid
 
 Pass `rows` and `columns` and handle `onRowsChange`. Records keep their shape: dates stay `Date` or ISO text, and fields without a column are left alone.
@@ -240,7 +257,7 @@ new WebSocketServer({ port: 4000 }).on('connection', async (ws, req) => {
 | `nonce` | For a Content Security Policy without `'unsafe-inline'` styles; a `<meta property="csp-nonce">` tag works too |
 | `locale` | Number and date entry and display, such as `de-DE` or `pt-BR` |
 | `theme` (`light`, `dark`, `auto`), `accent` | Look |
-| `chrome` (`full`, `compact`, `minimal`), `ribbon`, `formulaBar`, `sheetTabs`, `statusBar` | How much of the interface to show |
+| `chrome` (`full`, `compact`, `minimal`, `cells`), `ribbon`, `formulaBar`, `sheetTabs`, `statusBar` | How much of the interface to show |
 | `toolbarLeft`, `toolbarRight`, `menuItems` | Add your own controls and menu entries |
 | `height`, `width`, `style`, `className`, `autoFocus`, `fileName`, `csv` | Placement and file options |
 

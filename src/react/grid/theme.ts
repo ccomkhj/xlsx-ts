@@ -2,6 +2,8 @@
 export interface GridTheme {
   dark: boolean; bg: string; fg: string; grid: string; freeze: string; hdrBg: string; hdrFg: string; hdrLine: string; hdrSel: string; hdrSelFg: string; hdrFull: string; hdrFullFg: string;
   accent: string; selFill: string; link: string; muted: string; error: string; ctl: string; chipFg: string; font: string;
+  /** Set when only the cells are shown, inside another page: text size in points, room beside text, and the header row of tables. */
+  cells?: { size: number; pad: number; headBg: string; headFg: string };
 }
 export const DEFAULT_FONT = 'Aptos, Calibri, Carlito, "Segoe UI", "Helvetica Neue", Arial, sans-serif';
 export const DEFAULT_SIZE = 11;

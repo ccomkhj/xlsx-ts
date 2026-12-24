@@ -7,7 +7,7 @@ import type { GridView } from './view.js';
 
 /** Selection, handles and other transient marks. Drawn once per pane so frozen parts clip correctly. */
 export function paintOverlay(c: CanvasRenderingContext2D, v: GridView, ctl: Controller, t: GridTheme) {
-  const { x0, y0, frozenW: fw, frozenH: fh, width: W, height: H } = v, f = v.freeze;
+  const { x0, y0, frozenW: fw, frozenH: fh, x1: W, y1: H } = v, f = v.freeze;
   const panes: { x: number; y: number; w: number; h: number; g: Range }[] = [
     { x: x0 + fw, y: y0 + fh, w: W - x0 - fw, h: H - y0 - fh, g: { r1: f.r, c1: f.c, r2: MAX_ROWS - 1, c2: MAX_COLS - 1 } },
   ];
@@ -24,6 +24,7 @@ function layer(c: CanvasRenderingContext2D, v: GridView, ctl: Controller, t: Gri
   const s = v.sheet, sel = ctl.sel, edit = ctl.edit;
   /** Box of the part of a range in this pane, clamped near the viewport to keep paths small. */
   const part = (g: Range): (Box & { l: boolean; r: boolean; t: boolean; b: boolean }) | null => {
+    if (v.end) g = { r1: g.r1, c1: g.c1, r2: g.r2 >= MAX_ROWS - 1 ? v.end.r : g.r2, c2: g.c2 >= MAX_COLS - 1 ? v.end.c : g.c2 };
     const q = intersect(g, pane); if (!q) return null;
     const b = v.box(q); if (b.x > clip.x + clip.w || b.y > clip.y + clip.h || b.x + b.w < clip.x || b.y + b.h < clip.y) return null;
     const x1 = Math.max(b.x, clip.x - 20), y1 = Math.max(b.y, clip.y - 20), x2 = Math.min(b.x + b.w, clip.x + clip.w + 20), y2 = Math.min(b.y + b.h, clip.y + clip.h + 20);
@@ -41,7 +42,9 @@ function layer(c: CanvasRenderingContext2D, v: GridView, ctl: Controller, t: Gri
   // spill outline of the active cell
   if (!edit) { const sp = s.spillAt(sel.active.r, sel.active.c); if (sp) { c.save(); c.shadowColor = 'rgba(31,111,235,.55)'; c.shadowBlur = 4; frame(sp, '#1f6feb', 1); c.restore(); } }
   // selection
-  if (!ctl.drawing) {
+  const quiet = !!v.end && !ctl.busy; // in a page, a selection the user has left is only hinted at
+  if (quiet && ctl.touched && !ctl.drawing) for (const g of sel.ranges) frame(g, t.ctl, 1);
+  if (!ctl.drawing && !quiet) {
     const act = s.mergeAt(sel.active.r, sel.active.c) ?? { r1: sel.active.r, c1: sel.active.c, r2: sel.active.r, c2: sel.active.c }, multi = sel.ranges.length > 1;
     if (!edit || !pointing) {
       const ab = part(act);
@@ -56,7 +59,7 @@ function layer(c: CanvasRenderingContext2D, v: GridView, ctl: Controller, t: Gri
   }
   // list drop-down button next to the active cell
   const lb = v.pointer.listButton();
-  if (lb && inside(lb, clip) && !edit) { c.fillStyle = t.dark ? '#33383d' : '#fff'; c.strokeStyle = t.ctl; c.lineWidth = 1; c.beginPath(); c.rect(lb.x + 0.5, lb.y + 0.5, lb.w - 1, lb.h - 1); c.fill(); c.stroke(); const mx = lb.x + lb.w / 2, my = lb.y + lb.h / 2; c.fillStyle = t.fg; c.beginPath(); c.moveTo(mx - 4, my - 2); c.lineTo(mx + 4, my - 2); c.lineTo(mx, my + 3); c.closePath(); c.fill(); }
+  if (lb && inside(lb, clip) && !edit && !quiet) { c.fillStyle = t.dark ? '#33383d' : '#fff'; c.strokeStyle = t.ctl; c.lineWidth = 1; c.beginPath(); c.rect(lb.x + 0.5, lb.y + 0.5, lb.w - 1, lb.h - 1); c.fill(); c.stroke(); const mx = lb.x + lb.w / 2, my = lb.y + lb.h / 2; c.fillStyle = t.fg; c.beginPath(); c.moveTo(mx - 4, my - 2); c.lineTo(mx + 4, my - 2); c.lineTo(mx, my + 3); c.closePath(); c.fill(); }
   // clipboard
   if (ctl.ants && ctl.ants.sheet === s && !edit) for (const g of ctl.ants.ranges) { frame(g, t.bg, 2); frame(g, t.accent, 2, [5, 3], -(Math.floor(performance.now() / 90) % 8)); }
   // references of the formula being edited

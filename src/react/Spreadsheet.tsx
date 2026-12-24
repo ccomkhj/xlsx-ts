@@ -1,5 +1,6 @@
 import { openPortal } from './portal.js';
 import { Component, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
+import { createPortal } from 'react-dom';
 import type { Range } from '../core/address.js';
 import type { Scalar } from '../core/formula/values.js';
 import { sheetToCsv, type SheetCsvOptions } from '../core/io/csv.js';
@@ -19,6 +20,7 @@ import { Controller, type ControllerOptions, type MenuState, type RemoteCursor }
 import { Dialogs } from './Dialogs.js';
 import './files.js';
 import { FormulaBar } from './FormulaBar.js';
+import { comfort, hostLook, hostVars, NO_VARS, watchLook, type HostLook } from './grid/embed.js';
 import { Grid } from './Grid.js';
 import { viewOf } from './commands.js';
 import { Menus } from './Menus.js';
@@ -26,7 +28,7 @@ import { Panels } from './Panels.js';
 import { Ribbon } from './Ribbon.js';
 import { injectCss } from './styles.js';
 import { SheetTabs, StatusBar } from './Tabs.js';
-import { Btn, Ctx, cx, Icon, useCtl, type Items } from './ui.js';
+import { Btn, Ctx, cx, Icon, useCtl, useUi, type Items } from './ui.js';
 import { FileViewer, RecordDialog, ViewArea, ViewBar } from './views/index.js';
 
 export type CellInput = Scalar | Date;
@@ -57,8 +59,8 @@ export interface SpreadsheetProps<Row extends object = any> {
   user?: string; users?: UserInfo[];
   /** How numbers and dates are typed and shown, e.g. `de-DE`. Without it, the workbook's own setting is used (English for new and opened files). */ locale?: string;
   readOnly?: boolean; theme?: 'light' | 'dark' | 'auto'; /** Accent colour as #rrggbb. */ accent?: string;
-  /** `full` shows everything, `compact` drops the ribbon, `minimal` shows the grid alone. */
-  chrome?: 'full' | 'compact' | 'minimal'; ribbon?: boolean; formulaBar?: boolean; sheetTabs?: boolean; statusBar?: boolean;
+  /** `full` shows everything, `compact` drops the ribbon, `minimal` shows the grid alone. `cells` shows only the cells, as a part of your page: they take over its font and colours, are as high as their content and as wide as their container, and formatting is on a small bar at the selection. */
+  chrome?: 'full' | 'compact' | 'minimal' | 'cells'; /** With `chrome="cells"`: height at which the cells start to scroll. */ maxHeight?: number | string; /** With `chrome="cells"`: `false` leaves out the row numbers and column letters that appear while the cells are in use. */ headings?: boolean; ribbon?: boolean; formulaBar?: boolean; sheetTabs?: boolean; statusBar?: boolean;
   toolbarLeft?: ReactNode; toolbarRight?: ReactNode; menuItems?: (m: MenuState, c: Controller) => Items;
   /** Real-time editing: a `Collab` or the result of `connectCollab`. Its workbook is shown, with other people's selections. */
   collab?: Collab;
@@ -89,6 +91,10 @@ export function toWorkbook(v: SpreadsheetProps['defaultValue']): Workbook {
 function startWorkbook(p: SpreadsheetProps): { wb: Workbook; error?: string } {
   try { return { wb: toWorkbook(p.defaultValue) }; } catch (e) { return { wb: new Workbook(), error: `The document could not be opened${e instanceof Error && e.message ? ': ' + e.message.replace(/\.$/, '') : ''}.` }; }
 }
+/** Values alone, which bring no sizes or formats of their own. */
+const plainContent = (v: SpreadsheetProps['defaultValue']) => !v || Array.isArray(v);
+/** Height to keep free until the cells are drawn, so that the page doesn't jump. */
+const guessHeight = (p: SpreadsheetProps) => { const v = p.defaultValue, n = p.rows ? p.rows.length + 1 : Array.isArray(v) ? (Array.isArray(v[0]) || !v.length ? v.length : (v[0] as SheetInput).data.length) : 6; return Math.min(n || 5, 40) * 35 + 46; };
 interface Mount { live: { current: SpreadsheetProps }; root: { current: HTMLDivElement | null }; binding: { current: RowBinding | null }; opened: { current: string }; fresh: { current: Workbook | null }; broken: { current: string }; told: { current: boolean }; own: Workbook | null; setOwn: (w: Workbook) => void; setCtl: (c: Controller | null | ((x: Controller | null) => Controller | null)) => void }
 /** Create the controller. It stands outside the component on purpose: a closure made during a render would keep that render, and through it the previous controller and workbook, in memory. */
 function mount({ live, root, binding, opened, fresh, broken, told, own, setOwn, setCtl }: Mount): () => void {
@@ -97,11 +103,13 @@ function mount({ live, root, binding, opened, fresh, broken, told, own, setOwn, 
   const opts: ControllerOptions = {
     get readOnly() { return P().readOnly; }, get uploadFile() { return P().uploadFile; }, get maxFileSize() { return P().maxFileSize; }, get extendLists() { return P().extendLists; }, get cellImages() { return P().cellImages; }, get printTitle() { return P().fileName; }, get csv() { return P().csv; },
     onButton: (e) => P().onButton?.(e), onError: (m) => P().onError?.(m), get onSave() { return P().onSave ? () => P().onSave!(wb) : undefined; },
+    get cells() { return P().chrome === 'cells'; }, get headings() { return P().headings; }, get fixedColumns() { return bound(); },
     get openBlocked() { return bound() && !P().onOpen ? "This grid shows the app's own records, so a file can't take their place." : undefined; },
     onOpen: (w, name) => { if (bound()) { P().onOpen?.(w, name); return; } opened.current = name.replace(/\.\w+$/, ''); P().onOpen?.(w, name); if (P().collab) importWorkbook(wb, w); else if (!P().workbook) setOwn(w); },
   };
   if (P().user) wb.user = P().user!; if (P().locale && P().locale !== wb.locale.id) { wb.locale = getLocale(P().locale!); wb.recalc(true); }
   if (bound()) binding.current = bindRows(wb, () => live.current as any);
+  if (P().chrome === 'cells' && root.current && !P().collab) comfort(wb, hostLook(root.current), !P().workbook && (bound() || plainContent(P().defaultValue)));
   const c = new Controller(wb, opts); c.fileName = P().fileName ?? opened.current; const act = wb.meta.active !== undefined && wb.sheetById(wb.meta.active); if (act && !act.meta.hidden) c.sheet = act; if (binding.current) binding.current.home(c);
   let last = c.sel, sheet = c.sheet; const offs = [wb.on('change', (e) => { if (e.ops.length || e.source !== 'load') P().onChange?.({ ...e, workbook: wb }); }), c.subscribe(() => { if (c.sel !== last || c.sheet !== sheet) { last = c.sel; sheet = c.sheet; P().onSelectionChange?.({ sheet: c.sheet.name, ranges: c.sel.ranges, active: { row: c.sel.active.r, column: c.sel.active.c } }); } })];
   c.root = root.current; if (broken.current && wb === fresh.current) { c.failed = broken.current; if (!told.current) { told.current = true; P().onError?.(c.failed); } } setCtl(c); return () => { offs.forEach((f) => f()); binding.current?.dispose(); binding.current = null; c.dispose(); setCtl((x) => (x === c ? null : x)); };
@@ -110,9 +118,12 @@ function mount({ live, root, binding, opened, fresh, broken, told, own, setOwn, 
 export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetProps, ref: Ref<SpreadsheetRef>) {
   const root = useRef<HTMLDivElement>(null), live = useRef(props); live.current = props;
   const [own, setOwn] = useState<Workbook | null>(null), [ctl, setCtl] = useState<Controller | null>(null), [portal, setPortal] = useState<HTMLElement | null>(null), [sysDark, setSysDark] = useState(false), binding = useRef<RowBinding | null>(null), opened = useRef('');
-  const dark = props.theme === 'dark' || (props.theme === 'auto' && sysDark), accent = /^#[0-9a-f]{6}$/i.test(props.accent ?? '') ? props.accent! : dark ? '#2f9e73' : '#117a55';
+  const cells = props.chrome === 'cells', [look, setLook] = useState<HostLook | null>(null), dark = props.theme === 'dark' || (props.theme === 'auto' && sysDark) || (cells && !props.theme && !!look?.dark), host = useMemo(() => (!cells || !look ? null : look.dark === dark ? look : { ...look, dark, bg: dark ? '#1b1d1f' : '#ffffff', fg: dark ? '#e8eaed' : '#1b1f23' }) /* a theme the app asks for wins over the page */, [cells, look, dark]), accent = /^#[0-9a-f]{6}$/i.test(props.accent ?? '') ? props.accent! : dark ? '#2f9e73' : '#117a55';
   useEffect(() => { if (props.theme !== 'auto') return; const m = matchMedia('(prefers-color-scheme: dark)'), f = () => setSysDark(m.matches); f(); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, [props.theme]);
   useLayoutEffect(() => { injectCss(root.current!, live.current.nonce); }, []);
+  useLayoutEffect(() => {
+    if (!cells) return; const el = root.current!, read = () => { const n = hostLook(el); setLook((o) => (o && JSON.stringify(o) === JSON.stringify(n) ? o : n)); }; read(); return watchLook(el, read);
+  }, [cells]);
   // one controller per workbook; made in an effect so StrictMode and SSR are safe
   const fresh = useRef<Workbook | null>(null), broken = useRef(''), told = useRef(false);
   useEffect(() => mount({ live, root, binding, opened, fresh, broken, told, own, setOwn, setCtl }), [props.workbook, props.collab, own, !!(props.rows || props.columns)]);
@@ -127,7 +138,7 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
     if (!ctl || !portal) return; const f = (e: KeyboardEvent) => { const t = e.composedPath()[0] as Node | undefined; if (e.key !== 'Escape' || !t || !(root.current?.contains(t) || portal.contains(t))) return; const box = t instanceof HTMLElement && t.matches('input,textarea,select') && t.getAttribute('aria-roledescription') !== 'spreadsheet'; if (box || ctl.edit || ctl.menu || ctl.dialog || ctl.clip || ctl.record || ctl.viewer || ctl.painter || ctl.drawing || ctl.traces.length || ctl.panel?.type === 'find' || portal.childElementCount) e.preventDefault(); };
     window.addEventListener('keydown', f, true); return () => window.removeEventListener('keydown', f, true);
   }, [ctl, portal]);
-  useLayoutEffect(() => { if (portal) { portal.className = cx('xts-root xts-portal', dark && 'xts-dark'); portal.style.setProperty('--xa', accent); } }, [portal, dark, accent]);
+  useLayoutEffect(() => { if (portal) { portal.className = cx('xts-root xts-portal', dark && 'xts-dark'); portal.style.setProperty('--xa', accent); portal.style.fontFamily = host?.font ?? ''; for (const [k, v] of Object.entries(host ? hostVars(host) : NO_VARS)) portal.style.setProperty(k, v); } }, [portal, dark, accent, host]);
   const local = useRef(false); useEffect(() => { const w = ctl?.wb, to = props.locale ?? (local.current ? 'en-US' : undefined); local.current = !!props.locale; if (w && to && w.locale.id !== to) { w.locale = getLocale(to); w.recalc(true); ctl.notify(); } }, [props.locale, ctl]);
   useEffect(() => { if (props.readOnly && ctl?.edit) ctl.cancelEdit(); }, [props.readOnly, ctl]);
   useEffect(() => { binding.current?.sync(); }, [props.rows, props.columns, ctl]);
@@ -150,28 +161,28 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
     }, select: (t) => c.goTo(t), get: (t) => { const g = at(t); return g.sheet.value(g.r1, g.c1); }, set: (t, v) => { const g = at(t); c.wb.transact('Set Cells', () => (Array.isArray(v) ? v : [[v]]).forEach((l, i) => l.forEach((x, j) => { if (typeof x === 'string') setInput(g.sheet, g.r1 + i, g.c1 + j, x); else c.wb.setRange(g.sheet, g.r1 + i, g.c1 + j, [[x]]); }))); }, exec: (n, a) => c.exec(n, a), undo: () => c.exec('undo'), redo: () => c.exec('redo'), focus: () => c.focus() } as SpreadsheetRef;
   }, [ctl]);
   useImperativeHandle(ref, () => api, [api]); useEffect(() => { if (api) live.current.onReady?.(api); }, [api]);
-  const ui = useMemo(() => (ctl ? { ctl, dark, accent, portal } : null), [ctl, dark, accent, portal]);
+  const ui = useMemo(() => (ctl ? { ctl, dark, accent, portal, host } : null), [ctl, dark, accent, portal, host]);
   return (
-    <div ref={root} className={cx('xts-root xts-app', dark && 'xts-dark', props.className)} style={{ '--xa': accent, height: props.height ?? '100%', width: props.width, ...props.style } as CSSProperties} data-testid="spreadsheet">
+    <div ref={root} className={cx('xts-root xts-app', cells && 'xts-cells', dark && 'xts-dark', props.className)} style={{ '--xa': accent, height: props.height ?? (cells ? undefined : '100%'), width: props.width, ...(cells ? { maxHeight: props.maxHeight, minHeight: ctl ? undefined : props.height === undefined ? guessHeight(props) : undefined, ...(host ? { ...hostVars(host), fontFamily: host.font } : null) } : null), ...props.style } as CSSProperties} data-testid="spreadsheet">
       {ui && portal && <Boundary><Ctx.Provider value={ui}><Shell p={props} /></Ctx.Provider></Boundary>}
     </div>
   );
 }) as <Row extends object = any>(p: SpreadsheetProps<Row> & { ref?: Ref<SpreadsheetRef> }) => ReactNode;
 
 function Shell({ p }: { p: SpreadsheetProps }) {
-  const c = useCtl(), full = (p.chrome ?? 'full') === 'full', min = p.chrome === 'minimal', v = viewOf(c), grid = !v;
+  const c = useCtl(), full = (p.chrome ?? 'full') === 'full', cells = p.chrome === 'cells', min = p.chrome === 'minimal' || cells, { portal } = useUi(), v = viewOf(c), grid = !v;
   // little room: the ribbon folds to its tabs, then only the formula bar, cells and sheet tabs are left
   useEffect(() => {
-    const el = c.root; if (!el) return; let folded: { ribbon: boolean; viewRibbon: boolean } | null = null;
+    const el = c.root; if (!el || cells) return; let folded: { ribbon: boolean; viewRibbon: boolean } | null = null;
     const ro = new ResizeObserver(() => { const h = el.clientHeight; if (!h) return; el.classList.toggle('xts-tiny', h < 290); if (h < 430 && !folded) { folded = { ribbon: c.ui.ribbon, viewRibbon: c.ui.viewRibbon }; c.ui = { ...c.ui, ribbon: false, viewRibbon: false }; c.notify(); } else if (h >= 430 && folded) { c.ui = { ...c.ui, ribbon: c.ui.ribbon || folded.ribbon, viewRibbon: c.ui.viewRibbon || folded.viewRibbon }; folded = null; c.notify(); } });
     ro.observe(el); return () => ro.disconnect();
-  }, [c]);
+  }, [c, cells]);
   if (c.failed) return <div role="alert" style={{ padding: 24, display: 'grid', gap: 10, justifyItems: 'start' }}><b>{c.failed}</b><span className="xts-hint">The file may be damaged, or not a spreadsheet.</span><Btn label="Start with an empty workbook" title="Start with an empty workbook" onClick={() => { c.failed = ''; c.notify(); }} /></div>;
   return (<>
     {(p.ribbon ?? full) && <Ribbon left={p.toolbarLeft} right={p.toolbarRight} />}
     <ViewBar />
     {(p.formulaBar ?? !min) && c.ui.bar && grid && <FormulaBar />}
-    <div className="xts-main">{grid ? <Grid /> : <ViewArea />}<Panels /></div>
+    <div className="xts-main">{grid ? <Grid /> : <ViewArea />}{cells && portal ? createPortal(<Panels />, portal) : <Panels />}</div>
     {(p.sheetTabs ?? !min) && <SheetTabs />}
     {(p.statusBar ?? !min) && <StatusBar />}
     <Menus extra={p.menuItems} /><Dialogs /><RecordDialog /><FileViewer />

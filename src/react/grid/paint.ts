@@ -15,7 +15,7 @@ import { ink, resolveColor } from './colors.js';
 import { checkbox, paintField, paintFiles, rr, type Box, type FieldHit, type ImageCache } from './fields.js';
 import { drawIcon } from './iconset.js';
 import { lookAt, type Look } from './looks.js';
-import { ellipsis, fontOf, fontPx, lineHeight, measure, wrapLines } from './text.js';
+import { ellipsis, fontOf, fontPx, lineHeight, measure, useBase, wrapLines } from './text.js';
 import type { GridTheme } from './theme.js';
 import type { GridView } from './view.js';
 
@@ -158,7 +158,7 @@ export class Painter {
   /** The picture an IMAGE formula shows here, unless the address is to be shown instead. */
   private picture(cell: Cell | undefined) { const im = this.ctl.sheet.meta.showFormulas ? null : cellImage(cell); return im && this.ctl.imageState(im.url) !== 'text' ? im : null; }
   /** A painter for printing: columns at their real width, whatever the zoom. */
-  static still(ctl: Controller, img: ImageCache) { const x = document.createElement('canvas').getContext('2d')!; return new Painter({ colW: (k: number) => ctl.sheet.colGeom.size(k) } as unknown as GridView, x, ctl, img); }
+  static still(ctl: Controller, img: ImageCache) { useBase(); const x = document.createElement('canvas').getContext('2d')!; return new Painter({ colW: (k: number) => ctl.sheet.colGeom.size(k) } as unknown as GridView, x, ctl, img); }
   layout(it: Item, t: GridTheme, z: number, covered: Set<number>): TextItem | null {
     const { cell, look } = it, s = this.ctl.sheet;
     if (!cell || cell.v === null || cell.v === '') { if (!(cell?.f && s.meta.showFormulas)) return null; }
@@ -171,7 +171,7 @@ export class Painter {
     const formulas = s.meta.showFormulas && !!cell!.f, num = typeof v === 'number' && !formulas;
     let align: 'left' | 'center' | 'right' = st.align === 'center' || st.align === 'centerContinuous' || st.align === 'distributed' ? 'center' : st.align === 'right' ? 'right' : st.align === 'left' || st.align === 'fill' || st.align === 'justify' ? 'left' : num ? 'right' : (typeof v === 'boolean' || v instanceof CellError) && !formulas ? 'center' : 'left';
     if (look.field?.type === 'autoNumber') align = 'left';
-    const pad = 3 * z, ind = (st.indent ?? 0) * 9 * z, icon = look.cf?.icon ? 17 * z : 0;
+    const pad = (t.cells?.pad ?? 3) * z, ind = (st.indent ?? 0) * 9 * z, icon = look.cf?.icon ? 17 * z : 0;
     const btn = this.hasFilter(it.r, it.c) ? 18 * z : 0;
     let x = it.x + pad + (align === 'left' ? ind : 0) + (align === 'left' || align === 'center' ? icon : 0), w = it.w - 1 - pad * 2 - ind - icon - (align === 'right' && btn ? 0 : btn);
     let font = fontOf(st, z);
@@ -332,7 +332,7 @@ export class Painter {
       if (tc.border) { c.fillStyle = soften(tc.border); c.fillRect(x0 - 1, b.y - 1, x1 - x0 + 1, 1); c.fillRect(x0 - 1, b.y + b.h - 1, x1 - x0 + 1, 1); c.fillRect(b.x - 1, y0 - 1, 1, y1 - y0 + 1); c.fillRect(b.x + b.w - 1, y0 - 1, 1, y1 - y0 + 1); }
       if (tc.headerLine && tb.header) { c.fillStyle = tc.headerLine; const y = v.rowY(tb.ref.r1) + v.rowH(tb.ref.r1) - 1; c.fillRect(x0 - 1, y, x1 - x0 + 1, 1); }
       if (tc.totalBorder && tb.totals) { c.fillStyle = soften(tc.totalBorder); const y = v.rowY(tb.ref.r2) - 1; c.fillRect(x0 - 1, y - 1, x1 - x0 + 1, 1); c.fillRect(x0 - 1, y + 1, x1 - x0 + 1, 1); }
-      if (tb.header || !tc.border) { c.fillStyle = t.dark ? '#9aa3ab' : '#6b7780'; if (!this.ctl.readOnly && b.x + b.w <= p.x + p.w && b.y + b.h <= p.y + p.h) { c.fillRect(b.x + b.w - 5, b.y + b.h - 2, 4, 1); c.fillRect(b.x + b.w - 2, b.y + b.h - 5, 1, 4); } }
+      if (tb.header || !tc.border) { c.fillStyle = t.dark ? '#9aa3ab' : '#6b7780'; if (!this.ctl.readOnly && !t.cells && b.x + b.w <= p.x + p.w && b.y + b.h <= p.y + p.h) { c.fillRect(b.x + b.w - 5, b.y + b.h - 2, 4, 1); c.fillRect(b.x + b.w - 2, b.y + b.h - 5, 1, 4); } }
     }
   }
   private bcolor(b: Border, t: GridTheme) { return b.color ? ink(resolveColor(b.color, this.ctl.wb.meta.theme), undefined, t) : t.dark ? '#d5d9dd' : '#000000'; }
@@ -360,9 +360,9 @@ export class Painter {
     if (x?.thread) { const w = 8 * z, h = 7 * z; c.fillStyle = x.thread.resolved ? t.muted : '#8250df'; rr(c, right - w, it.y, w, h, 1.5 * z); c.fill(); }
     if (it.cell && !it.look.field && (it.cell.v instanceof CellError ? !!it.cell.f : typeof it.cell.v === 'string' && !it.cell.f && it.look.st.nf !== '@' && it.cell.v.length < 24 && /^\s*[-+]?[$€£]?\d[\d,]*(\.\d+)?%?\s*$/.test(it.cell.v))) tri(it.x, it.y, 5.5 * z, '#1f8a4c');
     for (const q of this.filters) if (q.r === it.r && it.c >= q.f.ref.c1 && it.c <= q.f.ref.c2) {
-      const k = it.c - q.f.ref.c1, on = !!q.f.cols[k], sort = q.f.sort?.find((o: any) => o.col === it.c), sz = Math.min(17 * z, it.h - 3), bx = right - sz - 1, by = it.y + it.h - 2 - sz;
-      rr(c, bx + 0.5, by + 0.5, sz - 1, sz - 1, 2.5 * z); c.fillStyle = t.dark ? '#33383d' : '#ffffff'; c.fill(); c.strokeStyle = on ? t.accent : t.ctl; c.lineWidth = 1; c.stroke();
-      c.fillStyle = on || sort ? t.accent : t.dark ? '#c9ced3' : '#4b545c'; c.strokeStyle = c.fillStyle;
+      const k = it.c - q.f.ref.c1, on = !!q.f.cols[k], sort = q.f.sort?.find((o: any) => o.col === it.c), sz = Math.min(17 * z, it.h - 3), soft = !!t.cells, bx = right - sz - (soft ? 5 * z : 1), by = soft ? it.y + (it.h - sz) / 2 : it.y + it.h - 2 - sz;
+      if (!soft) { rr(c, bx + 0.5, by + 0.5, sz - 1, sz - 1, 2.5 * z); c.fillStyle = t.dark ? '#33383d' : '#ffffff'; c.fill(); c.strokeStyle = on ? t.accent : t.ctl; c.lineWidth = 1; c.stroke(); }
+      c.fillStyle = on || sort ? t.accent : soft ? t.ctl : t.dark ? '#c9ced3' : '#4b545c'; c.strokeStyle = c.fillStyle;
       const mx = bx + sz / 2, my = by + sz / 2, u = sz / 17;
       if (on) { c.beginPath(); c.moveTo(mx - 5 * u, my - 4 * u); c.lineTo(mx + 5 * u, my - 4 * u); c.lineTo(mx + 1.4 * u, my + 0.3 * u); c.lineTo(mx + 1.4 * u, my + 5 * u); c.lineTo(mx - 1.4 * u, my + 3.4 * u); c.lineTo(mx - 1.4 * u, my + 0.3 * u); c.closePath(); c.fill(); }
       else if (sort) { const d = sort.desc ? 1 : -1; c.lineWidth = 1.4 * u; c.beginPath(); c.moveTo(mx, my - 4 * u); c.lineTo(mx, my + 4 * u); c.moveTo(mx - 3 * u, my + d * 1.2 * u); c.lineTo(mx, my + d * 4.2 * u); c.lineTo(mx + 3 * u, my + d * 1.2 * u); c.stroke(); }
@@ -372,6 +372,21 @@ export class Painter {
     }
   }
 
+  /** Row numbers and column letters without a frame, faded in while the cells are in use. */
+  names(t: GridTheme, cols: number[], rows: number[], show: number) {
+    const { c, v } = this, s = this.ctl.sheet, { x0, y0, cellsX: X, cellsY: Y } = v, fw = v.frozenW, fh = v.frozenH;
+    if (s.meta.gridlines) { c.fillStyle = t.grid; c.fillRect(x0 - 1, y0 - 1, X - x0 + 1, 1); c.fillRect(x0 - 1, y0 - 1, 1, Y - y0 + 1); }
+    if (show && v.hw > 2) {
+      const sel = this.ctl.sel.ranges, live = this.ctl.focused || !!this.ctl.edit; c.save(); c.globalAlpha = show; c.textAlign = 'center'; c.textBaseline = 'middle';
+      const put = (text: string, x: number, y: number, on: boolean) => { c.font = `${on ? '600 ' : ''}11px ${t.font}`; c.fillStyle = on ? t.accent : t.hdrFg; c.fillText(text, x, y); };
+      const part = (x: number, y: number, w: number, h: number, f: () => void) => { if (w <= 0 || h <= 0) return; c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip(); f(); c.restore(); };
+      const across = (l: number[]) => () => { for (const k of l) { const x = v.colX(k), w = v.colW(k), on = live && sel.some((g) => k >= g.c1 && k <= g.c2); if (on) { c.fillStyle = t.accent; c.fillRect(x - 1, y0 - 2, w, 2); } if (w > 8) put(colName(k), x + w / 2, y0 - 10, on); } };
+      const down = (l: number[]) => () => { for (const k of l) { const y = v.rowY(k), h = v.rowH(k), on = live && sel.some((g) => k >= g.r1 && k <= g.r2); if (on) { c.fillStyle = t.accent; c.fillRect(x0 - 2, y - 1, 2, h); } if (h > 8) put(String(k + 1), v.gx + (v.hw - 3) / 2, y + h / 2 + 0.5, on); } };
+      part(x0, 0, fw, y0, across(cols.filter((k) => k < v.freeze.c))); part(x0 + fw, 0, X - x0 - fw, y0, across(cols.filter((k) => k >= v.freeze.c)));
+      part(0, y0, x0, fh, down(rows.filter((k) => k < v.freeze.r))); part(0, y0 + fh, x0, Y - y0 - fh, down(rows.filter((k) => k >= v.freeze.r))); c.restore();
+    }
+    this.gutters(t, cols, rows);
+  }
   // ---- headers -------------------------------------------------------------------------------------------------
   headers(t: GridTheme, cols: number[], rows: number[]) {
     const { c, v } = this, s = this.ctl.sheet, z = v.zoom, W = v.width, H = v.height, { x0, y0, hw, hh } = v;

@@ -4,7 +4,7 @@ import { listItems, validationAt } from '../core/validation.js';
 import { clearDrawClip, hasDrawClip, pasteDrawing } from './commands.js';
 import type { Controller } from './controller.js';
 import { fnContext, paramsOf, suggest, type Suggestion } from './formulaHelp.js';
-import { fontOf, fontPx, lineHeight, measure } from './grid/text.js';
+import { fontOf, fontPx, lineHeight, measure, useBase } from './grid/text.js';
 import { lookAt } from './grid/looks.js';
 import { REF_COLORS } from './grid/theme.js';
 import { editKey, gridKey } from './keyboard.js';
@@ -77,13 +77,14 @@ export function CellEditor({ box }: { box: RefObject<HTMLDivElement | null> }) {
   });
   const v = c.view; let style: React.CSSProperties = { left: 0, top: 0, width: 1, height: 1 }, font: React.CSSProperties = {}, px = 0, py = 0;
   if (v) {
+    useBase(v.theme); const pad = v.theme.cells?.pad, in2 = pad ? 2 * (pad + 1) : 8;
     const p = e ?? c.sel.active, r = e ? e.r : c.sel.active.r, k = e ? e.c : c.sel.active.c; void p; const m = c.sheet.mergeAt(r, k) ?? cellRange(r, k), b = v.box(m), z = v.zoom;
     if (e && here) {
-      const look = lookAt(e.sheet, c.cf(e.sheet), r, k, v.theme), st = look.st, f = fontOf(st, z), lh = lineHeight(st, z), room = v.width - b.x - 18, lines = e.text.split('\n'), tw = Math.max(...lines.map((l) => measure(f, l))) + 14 * z;
-      const wrap = !!st.wrap || tw > room, w = Math.min(Math.max(room, b.w), wrap && st.wrap ? b.w : Math.max(b.w, tw)), n = wrap ? lines.reduce((q, l) => q + Math.max(1, Math.ceil((measure(f, l) + 2) / Math.max(10, w - 8 * z))), 0) : lines.length, h = Math.min(Math.max(b.h, n * lh + 4), Math.max(60, v.height - b.y - 16));
+      const look = lookAt(e.sheet, c.cf(e.sheet), r, k, v.theme), st = look.st, f = fontOf(st, z), lh = lineHeight(st, z), room = v.width - b.x - 18, lines = e.text.split('\n'), tw = Math.max(...lines.map((l) => measure(f, l))) + (in2 + 6) * z;
+      const wrap = !!st.wrap || tw > room, w = Math.min(Math.max(room, b.w), wrap && st.wrap ? b.w : Math.max(b.w, tw)), n = wrap ? lines.reduce((q, l) => q + Math.max(1, Math.ceil((measure(f, l) + 2) / Math.max(10, w - in2 * z))), 0) : lines.length, h = Math.min(Math.max(b.h, n * lh + 4), v.end ? 400 : Math.max(60, v.height - b.y - 16));
       style = { left: b.x - 1, top: b.y - 1, width: w + 1, height: h + 1, background: look.bg ?? v.theme.bg, color: look.fg };
       const vp = n * lh + 2 < b.h ? (st.valign === 'top' ? 0 : st.valign === 'middle' ? (b.h - n * lh) / 2 : b.h - n * lh - 2) : 0;
-      font = { font: f, fontSize: fontPx(st.size, z), lineHeight: lh + 'px', paddingTop: Math.max(0, vp), textAlign: e.text[0] === '=' ? 'left' : st.align === 'center' ? 'center' : st.align === 'right' ? 'right' : 'left', whiteSpace: wrap ? 'pre-wrap' : 'pre' }; px = b.x - 1; py = b.y + h + 2; if (py > v.height - 120 && b.y > 200) py = b.y - 4;
+      font = { font: f, fontSize: fontPx(st.size, z), lineHeight: lh + 'px', paddingTop: Math.max(0, vp), ...(pad ? { paddingLeft: (pad + 1) * z, paddingRight: (pad + 1) * z } : null), textAlign: e.text[0] === '=' ? 'left' : st.align === 'center' ? 'center' : st.align === 'right' ? 'right' : 'left', whiteSpace: wrap ? 'pre-wrap' : 'pre' }; px = b.x - 1; py = b.y + h + 2; if (!v.end && py > v.height - 120 && b.y > 200) py = b.y - 4;
     } else style = { left: Math.max(0, Math.min(v.width - 4, b.x)), top: Math.max(0, Math.min(v.height - 4, b.y)), width: 1, height: 1 };
   }
   const sel = () => { const t = ta.current!; return [t.selectionStart, t.selectionEnd] as const; };
@@ -105,7 +106,7 @@ export function CellEditor({ box }: { box: RefObject<HTMLDivElement | null> }) {
       <textarea ref={ta} style={font} spellCheck={false} autoComplete="off" autoCapitalize="off" autoCorrect="off" aria-label={e ? 'Cell editor' : 'Spreadsheet grid'} aria-describedby="xts-live" aria-roledescription="spreadsheet" data-gramm="false" className={cx(e?.text[0] === '=' && 'xts-formula')}
         onInput={input} onCompositionStart={() => { composing.current = true; if (!c.edit) { ta.current!.value = ''; c.startEdit({ text: '', mode: 'enter' }); } }} onCompositionEnd={() => { composing.current = false; input(); force((n) => n + 1); }}
         onSelect={() => { const cur = c.edit; if (!cur || composing.current || cur.where !== 'cell') return; const [s0, s1] = sel(); if (s0 !== Math.min(cur.caret, cur.selEnd) || s1 !== Math.max(cur.caret, cur.selEnd)) { c.edit = { ...cur, caret: s0, selEnd: s1, point: undefined }; c.notify(); } }}
-        onFocus={() => { if (c.edit && c.edit.where === 'bar') { c.edit = { ...c.edit, where: 'cell' }; c.notify(); } c.focused = true; c.notify(); }} onBlur={() => { c.focused = false; c.notify(); }}
+        onFocus={() => { if (c.edit && c.edit.where === 'bar') { c.edit = { ...c.edit, where: 'cell' }; c.notify(); } c.focused = c.touched = true; c.notify(); }} onBlur={() => { c.focused = false; c.notify(); }}
         onMouseDown={() => { if (c.edit && c.edit.mode === 'enter') { c.edit = { ...c.edit, mode: 'edit' }; } }}
         onKeyDown={(ev) => {
           if (composing.current || ev.nativeEvent.isComposing) return; if (ev.key.toLowerCase() === 'v' && (ev.ctrlKey || ev.metaKey) && !ev.altKey) { plain.current = ev.shiftKey; return; } if (/^(Control|Shift|Alt|Meta)$/.test(ev.key)) return;

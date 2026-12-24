@@ -1,0 +1,17 @@
+/* The look of the app around the cells. Nothing here is about the spreadsheet: it picks these colours and fonts up by itself. */
+:root { --page: #eef1ee; --card: #ffffff; --ink: #1d2a26; --soft: #66756f; --line: #dbe2dd; --brand: #1f6f5c; --brand-ink: #ffffff; --wash: #e3eeea; }
+:root.dark { --page: #101715; --card: #18211e; --ink: #e4ece8; --soft: #93a39c; --line: #2a3733; --brand: #5cc3a5; --brand-ink: #0c1512; --wash: #20312c; color-scheme: dark; }
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--page); color: var(--ink); font: 14px/1.5 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; transition: background .2s, color .2s; }
+.top { display: flex; align-items: center; gap: 26px; padding: 0 32px; height: 60px; background: var(--card); border-bottom: 1px solid var(--line); }
+.top b { white-space: nowrap; font-size: 16px; letter-spacing: -.01em; } .top a { color: var(--soft); text-decoration: none; } .top a[aria-current] { color: var(--ink); font-weight: 600; } .top button { margin-left: auto; }
+button { font: inherit; font-weight: 550; border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+button.main { background: var(--brand); color: var(--brand-ink); border-color: transparent; }
+main { max-width: 1180px; margin: 0 auto; padding: 32px 32px 64px; display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; }
+header.page { grid-column: 1 / -1; display: flex; align-items: end; gap: 10px; } header.page > div { flex: 1; } h1 { font-size: 26px; line-height: 1.25; letter-spacing: -.02em; text-wrap: balance; } header.page p { color: var(--soft); }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 14px; transition: background .2s; } section > h2, aside h2 { font-size: 15px; } section > h2 { padding: 18px 26px 2px; } section > p { padding: 0 26px 8px; color: var(--soft); }
+.cells { padding: 0 0 6px; } .cells.flush { padding-top: 10px; } main.wide > * { grid-column: 1 / -1; } .stack { display: grid; gap: 24px; min-width: 0; }
+aside { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; display: grid; gap: 12px; position: sticky; top: 20px; transition: background .2s; }
+dl { display: grid; gap: 8px; } dl div { display: flex; justify-content: space-between; } dt { color: var(--soft); } dd { margin: 0; font-variant-numeric: tabular-nums; } dl .total { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 4px; font-size: 19px; font-weight: 650; letter-spacing: -.01em; } dl .total dt { color: var(--ink); }
+.bar { height: 8px; border-radius: 4px; background: var(--wash); overflow: hidden; } .bar i { display: block; height: 100%; background: var(--brand); transition: width .25s; }
+@media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); padding: 20px 14px; } aside { position: static; } .top { padding: 0 16px; gap: 16px; } header.page { flex-wrap: wrap; } header.page > div { flex-basis: 100%; } }

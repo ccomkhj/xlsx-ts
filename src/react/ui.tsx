@@ -3,11 +3,12 @@ import { createPortal } from 'react-dom';
 import { rangeName, type Range } from '../core/address.js';
 import { THEME, tint } from '../core/tables.js';
 import { absRef } from './commands.js';
+import type { HostLook } from './grid/embed.js';
 import type { Controller } from './controller.js';
 import { ICONS, type IconName } from './icons.js';
 import { keyLabel } from './keyboard.js';
 
-export interface UiContext { ctl: Controller; dark: boolean; accent: string; portal: HTMLElement | null }
+export interface UiContext { ctl: Controller; dark: boolean; accent: string; portal: HTMLElement | null; /** Look of the page, when only the cells are shown. */ host?: HostLook | null }
 export const Ctx = createContext<UiContext>(null as unknown as UiContext);
 export const useUi = () => useContext(Ctx);
 /** Controller of the surrounding spreadsheet; re-renders on every change. */

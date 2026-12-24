@@ -1,12 +1,16 @@
 import type { Style } from '../../core/style.js';
 import { DEFAULT_FONT, DEFAULT_SIZE } from './theme.js';
 
+let FONT = DEFAULT_FONT, SIZE = DEFAULT_SIZE;
+/** Font of cells without one of their own. Spreadsheets on one page can differ, so each sets it before it measures or paints. */
+export const useBase = (t?: { font: string; cells?: { size: number } } | null) => { FONT = t?.cells ? t.font : DEFAULT_FONT; SIZE = t?.cells?.size ?? DEFAULT_SIZE; };
+
 const widths = new Map<string, Map<string, number>>();
 let cx: CanvasRenderingContext2D | null = null;
 const context = () => (cx ??= document.createElement('canvas').getContext('2d')!);
-export const fontPx = (size: number | undefined, z: number) => ((size ?? DEFAULT_SIZE) * 96 * z) / 72;
+export const fontPx = (size: number | undefined, z: number) => ((size ?? SIZE) * 96 * z) / 72;
 export function fontOf(s: Pick<Style, 'font' | 'size' | 'bold' | 'italic' | 'vertAlign'>, z: number): string {
-  const px = fontPx(s.size, z) * (s.vertAlign ? 0.65 : 1), fam = s.font ? (s.font.includes(',') ? s.font : `"${s.font.replace(/"/g, '')}", ${/^(Calibri|Aptos)/i.test(s.font) ? 'Carlito, ' : /^Cambria/i.test(s.font) ? 'Caladea, serif, ' : /^(Consolas|Courier)/i.test(s.font) ? 'monospace, ' : ''}${DEFAULT_FONT}`) : DEFAULT_FONT;
+  const px = fontPx(s.size, z) * (s.vertAlign ? 0.65 : 1), fam = s.font ? (s.font.includes(',') ? s.font : `"${s.font.replace(/"/g, '')}", ${/^(Calibri|Aptos)/i.test(s.font) ? 'Carlito, ' : /^Cambria/i.test(s.font) ? 'Caladea, serif, ' : /^(Consolas|Courier)/i.test(s.font) ? 'monospace, ' : ''}${DEFAULT_FONT}`) : FONT;
   return `${s.italic ? 'italic ' : ''}${s.bold ? '700 ' : ''}${Math.round(px * 100) / 100}px ${fam}`;
 }
 export function measure(font: string, text: string): number {

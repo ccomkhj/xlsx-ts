@@ -24,8 +24,13 @@ function Pair() {
   const [pair] = useState(() => { const host = new api.CollabHost(demo()); return ['Sam Rivera', 'Priya Nair'].map((name) => { let c!: api.Collab; const link = host.connect((m) => setTimeout(() => c.receive(m), 40)); c = new api.Collab(new Workbook(), { name, send: (m) => setTimeout(() => link.receive(m), 40) }); c.open(); return c; }); }); (window as any).pair = pair;
   return <div style={{ display: 'grid', gridTemplateRows: '1fr 1fr', height: '100%', gap: 6 }}>{pair.map((c, i) => <Spreadsheet key={i} collab={c} user={c.peer.name} chrome={i ? 'compact' : 'full'} ref={(r: SpreadsheetRef | null) => { (window as any)['sheet' + (i || '')] = r; }} />)}</div>;
 }
+/** Only the cells, as a part of a page with a look of its own. `setProps` replaces the props. */
+function InPage() {
+  const [{ key, ...p }, setP] = useState<any>({}), [data] = useState([['Item', 'Qty', 'Price'], ['Desk', 2, 200], ['Chair', 4, 90], ['Total', null, '=SUM(C2:C3)']]); (window as any).setProps = setP;
+  return <div id="page" style={{ height: '100%', overflow: 'auto', background: 'rgb(250, 246, 240)', color: 'rgb(40, 30, 20)', font: '15px Georgia, serif' }}><div style={{ width: 700, margin: '60px auto 900px' }}><Spreadsheet key={key} chrome="cells" defaultValue={data as any} {...p} ref={(r: SpreadsheetRef | null) => { (window as any).sheet = r; }} /><button id="after">After</button></div></div>;
+}
 /** For tests: `setProps` replaces the props. */
 function Lab() { const [p, setP] = useState<any>({}); (window as any).setProps = setP; return p.two ? <>{[0, 1].map((i) => (p.two > i ? <div key={i} style={{ height: '50%' }}><Spreadsheet {...p} two={undefined} /></div> : null))}</> : <Spreadsheet {...p} ref={(r: SpreadsheetRef | null) => { (window as any).sheet = r; }} />; }
 (window as any).api = api;
 (window as any).fieldLabel = (t: string) => FIELD_TYPES.find((f) => f.type === t)?.label;
-createRoot(document.getElementById('root')!).render(<StrictMode>{q.has('dialog') ? <InDialog /> : q.has('lab') ? <Lab /> : q.has('pair') ? <Pair /> : q.has('rows') ? <Bound /> : <App />}</StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode>{q.has('dialog') ? <InDialog /> : q.has('lab') ? <Lab /> : q.has('cells') ? <InPage /> : q.has('pair') ? <Pair /> : q.has('rows') ? <Bound /> : <App />}</StrictMode>);

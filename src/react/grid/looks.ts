@@ -25,7 +25,8 @@ export function lookAt(s: Sheet, cfe: CfEngine, r: number, c: number, t: GridThe
   const theme = s.wb.meta.theme;
   let st = s.style(r, c), bg = resolveColor(st.bg, theme), color = resolveColor(st.color, theme), table: Table | null = null, part: Look['part'] = null, tc: TableColors | undefined;
   if (s.meta.tables.length && (table = s.tableAt(r, c))) {
-    tc = colorsOf(table.style, theme);
+    const plain = t.cells && (!table.style || table.style === 'TableStyleMedium2'); // the style nobody chose: the page's own colours suit better
+    tc = plain ? { headerBg: t.cells!.headBg, headerFg: t.cells!.headFg } : colorsOf(table.style, theme);
     part = table.header && r === table.ref.r1 ? 'header' : table.totals && r === table.ref.r2 ? 'total' : 'body';
     if (part === 'header') { bg ??= tc.headerBg; color ??= tc.headerFg; if (!st.bold && table.style) st = { ...st, bold: true }; }
     else if (part === 'total') { bg ??= tc.totalBg; color ??= tc.totalBg ? '#ffffff' : tc.fg; if (!st.bold && table.style) st = { ...st, bold: true }; }
@@ -37,8 +38,10 @@ export function lookAt(s: Sheet, cfe: CfEngine, r: number, c: number, t: GridThe
       if (!st.valign && typed(table)) st = { ...st, valign: 'middle' }; // chips and text share a line
       if ((table.firstCol && c === table.ref.c1) || (table.lastCol && c === table.ref.c2)) st = { ...st, bold: true };
     }
+    if (plain && part === 'total') color = resolveColor(st.color, theme);
     if (t.dark && part === 'body' && st.bg === undefined && bg && tc.fg !== '#ffffff') bg = undefined;
   }
+  if (t.cells && !st.valign) st = { ...st, valign: 'middle' };
   const cf = cfe.at(r, c);
   if (cf?.style) { const { bg: b, color: k, ...rest } = cf.style; if (b) bg = resolveColor(b, theme); if (k) color = resolveColor(k, theme); if (Object.keys(rest).length) st = { ...st, ...(rest as Style) }; }
   return { st, bg, fg: ink(color, bg, t), cf, field: part === 'body' ? fieldAt(s, r, c) : null, table, part, tc, hasColor: color !== undefined };
