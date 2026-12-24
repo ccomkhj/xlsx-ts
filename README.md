@@ -8,6 +8,12 @@ A spreadsheet for React and Next.js that works the way Excel does, with the part
 npm install @ccomkhj/xlsx-ts
 ```
 
+Until it is published on npm, install it from the repository instead; npm builds it while installing:
+
+```bash
+npm install github:ccomkhj/xlsx-ts#claude/great-cori-5580e3
+```
+
 ```tsx
 import { Spreadsheet } from '@ccomkhj/xlsx-ts';
 

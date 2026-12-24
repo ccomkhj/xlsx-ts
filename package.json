@@ -55,7 +55,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "playwright test",
-    "prepack": "npm run build"
+    "prepare": "npm run build"
   },
   "dependencies": {
     "fflate": "^0.8.4"
