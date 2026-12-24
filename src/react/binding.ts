@@ -65,7 +65,7 @@ export function bindRows(wb: Workbook, props: () => Props): RowBinding {
     const ops = wb.capture(() => { const was = from.map((v) => Array.from({ length: d.c2 - d.c1 + 1 }, (_, k) => s.cell(d.r1 + v, d.c1 + k))); was.forEach((l, i) => { if (from[i] !== i) l.forEach((x, k) => { const o = s.cell(d.r1 + i, d.c1 + k); if (x || o) wb.putCell(s, d.r1 + i, d.c1 + k, x && { v: x.f ? null : x.v, f: x.f, s: x.s, x: x.x }); }); }); });
     for (const l of [wb.undoStack, wb.redoStack]) for (let i = l.length - 1; i >= 0; i--) {
       const h = l[i]; if (h.undoWith || h.redoWith || h.ops.some((o) => o.t === 'meta' ? o.sheet === s.id && (/^(cf|dv|merges|filter|sparklines|pivots)$/.test(o.k) || (o.k === 'tables' && JSON.stringify(o.a?.map((x: Table) => x.ref)) !== JSON.stringify(o.b?.map((x: Table) => x.ref)))) : o.t !== 'cells' && !(o.t === 'dims' && o.axis === 'col'))) { l.splice(0, i + 1); break; } // rows came or went here: older steps no longer fit
-      h.ops = h.ops.map((o) => (o.t !== 'cells' || o.sheet !== s.id ? o : { ...o, ch: o.ch.map((x) => (x[0] >= d.r1 && x[0] <= d.r2 && x[1] >= d.c1 && x[1] <= d.c2 ? [d.r1 + to[x[0] - d.r1], x[1], x[2], x[3]] : x)) }));
+      h.ops = h.ops.map((o) => (o.t !== 'cells' || o.sheet !== s.id ? o : { ...o, sorted: undefined, ch: o.ch.map((x) => (x[0] >= d.r1 && x[0] <= d.r2 && x[1] >= d.c1 && x[1] <= d.c2 ? [d.r1 + to[x[0] - d.r1], x[1], x[2], x[3]] : x)) }));
     }
     track = from.map((v) => track[v]); order = [...track]; wb.announce(ops, 'Update', 'remote'); return update(rows);
   };

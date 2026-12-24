@@ -521,13 +521,13 @@ const sameScalar = (a: Scalar, b: Scalar) => a === b || (a instanceof CellError 
  * Write a pivot table to its sheet and return it with the new extent (store that with `setMeta`, or use `savePivot`).
  * Everything is checked before the first write, so a failure leaves the sheet untouched. Unchanged cells are not rewritten.
  */
-export function renderPivot(wb: Workbook, sheet: Sheet, pivot: Pivot, opts: { /** Widen columns that are too narrow; on by default. */ autofit?: boolean } = {}): Pivot {
+export function renderPivot(wb: Workbook, sheet: Sheet, pivot: Pivot, opts: { /** Widen columns that are too narrow; on by default. */ autofit?: boolean; /** Other places it covered. */ over?: Range[] } = {}): Pivot {
   const res = computePivot(wb, pivot, sheet), old = pivot.extent;
   const g: Range = { r1: pivot.r, c1: pivot.c, r2: pivot.r + res.rows - 1, c2: pivot.c + res.cols - 1 };
   if (g.r2 >= MAX_ROWS || g.c2 >= MAX_COLS) throw new Error(`“${pivot.name}” does not fit on the sheet: it needs ${res.rows} rows and ${res.cols} columns.`);
   const src = pivotSource(wb, pivot.source, sheet), srcAll = { ...src.body, r1: Math.max(0, src.body.r1 - 1) };
   if (src.sheet === sheet && intersects(srcAll, g)) throw new Error(`“${pivot.name}” would overlap its source data (${rangeName(srcAll)}). Move it or place it on another sheet.`);
-  const inOld = (r: number, c: number) => !!old && inRange(old, r, c);
+  const olds = [...(old ? [old] : []), ...(opts.over ?? [])], inOld = (r: number, c: number) => olds.some((q) => inRange(q, r, c));
   let hit: Range | null = null;
   sheet.each(g, (x, r, c) => { if (!hit && !inOld(r, c) && (x.v !== null || x.f || x.x)) hit = cellRange(r, c); });
   const t = sheet.meta.tables.find((x) => intersects(x.ref, g)), m = sheet.meta.merges.find((x) => intersects(x, g)), other = sheet.meta.pivots.find((x) => x.id !== pivot.id && x.extent && intersects(x.extent, g));
@@ -536,7 +536,7 @@ export function renderPivot(wb: Workbook, sheet: Sheet, pivot: Pivot, opts: { /*
   if (hit) throw new Error(`“${pivot.name}” would overwrite data in ${rangeName(hit)} (it needs ${rangeName(g)}). Clear those cells or move the pivot table.`);
   if (m) throw new Error(`“${pivot.name}” would overlap merged cells (${rangeName(m)}). Unmerge them first.`);
   wb.transact('Refresh Pivot Table', () => {
-    if (old) {
+    for (const old of olds) {
       const gone: [number, number][] = [];
       sheet.each(old, (_, r, c) => { if (!inRange(g, r, c)) gone.push([r, c]); });
       for (const [r, c] of gone) wb.putCell(sheet, r, c, undefined);
@@ -581,6 +581,11 @@ export function savePivot(wb: Workbook, sheet: Sheet, pivot: Pivot): Pivot {
     return p;
   });
 }
+/** Write a pivot again after changes by two people came together. `over`: the places it covered with either of them. */
+export function mendPivot(wb: Workbook, s: Sheet, id: string, over: Range[]) {
+  const p = s.meta.pivots.find((x) => x.id === id); if (!p) return; try { const now = renderPivot(wb, s, p, { over: over.filter((g) => g.r1 === p.r && g.c1 === p.c) }); if (!sameRange(now.extent, p.extent)) wb.setMeta(s, 'pivots', s.meta.pivots.map((x) => (x.id === id ? now : x))); } catch { /* it keeps its cells, as when a refresh fails */ }
+}
+const sameRange = (a?: Range, b?: Range) => !!a && !!b && a.r1 === b.r1 && a.c1 === b.c1 && a.r2 === b.r2 && a.c2 === b.c2;
 /** The pivot with a value renamed, when `r, c` shows the caption of a value; null for other cells. An empty text brings the standard name back. */
 export function pivotCaption(sheet: Sheet, r: number, c: number, text: string): Pivot | null {
   const p = sheet.meta.pivots.find((x) => x.extent && inRange(x.extent, r, c)), was = sheet.value(r, c); if (!p || typeof was !== 'string') return null;

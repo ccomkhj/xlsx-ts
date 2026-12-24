@@ -22,7 +22,7 @@ interface Splice { cells: (Cell | undefined)[][]; info: [number, DimInfo][] }
 /** Primitive, invertible state change. A transaction is a list of these. */
 export type Op =
   /** `auto` marks changes that follow from another operation in the list (references rewritten by an insert or delete). */
-  | { t: 'cells'; sheet: number; ch: CellChange[]; auto?: boolean }
+  | { t: 'cells'; sheet: number; ch: CellChange[]; auto?: boolean; /** The cells were put in another order. */ sorted?: Sorted }
   | { t: 'dims'; sheet: number; axis: Axis; ch: DimChange[] }
   | { t: 'meta'; sheet: number; k: keyof SheetMeta; a: any; b: any; auto?: boolean; /** Inverse of an automatic change: holds positions from before the insert or delete that is taken back next. */ late?: boolean }
   | { t: 'wb'; k: keyof WorkbookMeta; a: any; b: any; auto?: boolean; /** Inverse of an automatic change: holds positions from before the insert or delete that is taken back next. */ late?: boolean }
@@ -32,6 +32,10 @@ export type Op =
   | { t: 'delSheet'; index: number; sheet: Sheet }
   | { t: 'moveSheet'; from: number; to: number; id?: number };
 
+/** Rows (or columns) `order` change places: `order[i]` goes to the i-th of these lines from the top. Only cells from column (row) `lo` to `hi` move. */
+export interface Sorted { sheet: number; axis: Axis; lo: number; hi: number; order: number[] }
+/** Where a line goes. */
+export const sortedTo = (p: Sorted): ((i: number) => number) => { const slots = p.order.slice().sort((a, b) => a - b), m = new Map(p.order.map((x, i) => [x, slots[i]])); return (i) => m.get(i) ?? i; };
 export type ChangeSource = 'user' | 'undo' | 'redo' | 'remote' | 'load';
 export interface ChangeEvent { ops: Op[]; label: string; source: ChangeSource }
 /** A cell followed through changes. `gone`: it was deleted. */
@@ -96,7 +100,7 @@ export class Workbook {
   private follow(ops: readonly Op[], moves: Move[] = []) {
     if (!this.places.size) return; let k = 0;
     const go = (sheet: number, to: Move['to']) => { for (const p of this.places) if (p.sheet.id === sheet && !p.gone) { const n = to(p.r, p.c); if (n) { p.r = n[0]; p.c = n[1]; } else p.gone = true; } };
-    ops.forEach((o, i) => { while (k < moves.length && moves[k].at <= i) { go(moves[k].sheet, moves[k].to); k++; } if (o.t === 'splice') { const at = (x: number) => (o.n > 0 ? (x >= o.at ? x + o.n : x) : x < o.at ? x : x < o.at - o.n ? -1 : x + o.n); go(o.sheet, (r, c) => { const n = at(o.axis === 'row' ? r : c); return n < 0 ? null : o.axis === 'row' ? [n, c] : [r, n]; }); } else if (o.t === 'delSheet') go(o.sheet.id, () => null); });
+    ops.forEach((o, i) => { while (k < moves.length && moves[k].at <= i) { go(moves[k].sheet, moves[k].to); k++; } if (o.t === 'splice') { const at = (x: number) => (o.n > 0 ? (x >= o.at ? x + o.n : x) : x < o.at ? x : x < o.at - o.n ? -1 : x + o.n); go(o.sheet, (r, c) => { const n = at(o.axis === 'row' ? r : c); return n < 0 ? null : o.axis === 'row' ? [n, c] : [r, n]; }); } else if (o.t === 'cells' && o.sorted) { const p = o.sorted, to = sortedTo(p), row = p.axis === 'row'; go(o.sheet, (r, c) => { const k = row ? c : r; return k < p.lo || k > p.hi ? [r, c] : row ? [to(r), c] : [r, to(c)]; }); } else if (o.t === 'delSheet') go(o.sheet.id, () => null); });
     for (; k < moves.length; k++) go(moves[k].sheet, moves[k].to);
   }
 
@@ -553,7 +557,7 @@ export class Workbook {
     if (!this.loading) {
       if (this.deriving && (op.t === 'cells' || op.t === 'meta' || op.t === 'wb')) op.auto = true;
       const last = this.txn.ops[this.txn.ops.length - 1];
-      if (op.t === 'cells' && last?.t === 'cells' && last.sheet === op.sheet && last.auto === op.auto) { for (const c of op.ch) last.ch.push(c); }
+      if (op.t === 'cells' && last?.t === 'cells' && !op.sorted && !last.sorted && last.sheet === op.sheet && last.auto === op.auto) { for (const c of op.ch) last.ch.push(c); }
       else if (op.t === 'dims' && last?.t === 'dims' && last.sheet === op.sheet && last.axis === op.axis) { for (const c of op.ch) last.ch.push(c); }
       else this.txn.ops.push(op);
     }
@@ -692,6 +696,16 @@ export class Workbook {
     if (now?.f) { const f = now.f.mapRefs((o) => (o.dead || refRange(o, r, c) ? o : { ...o, dead: true })); if (f !== now.f) now = { ...now, f }; } // pushed off the sheet by a copy or sort: #REF! for good
     const keep = old?.p ? (!idle(s, old, r, c) ? { v: null, s: old.s, x: old.x } : undefined) : old;
     this.push({ t: 'cells', sheet: s.id, ch: [[r, c, keep, now]] });
+  }
+  /** Put the cells of some lines in another order. Formulas keep their relative shape: references to their own row travel with them. */
+  permute(s: Sheet, p: Sorted) {
+    const row = p.axis === 'row', to = p.order.slice().sort((a, b) => a - b), hi = Math.min(p.hi, (row ? s.colCount : s.rowCount) - 1), at = (i: number, k: number) => (row ? [i, k] : [k, i]) as [number, number], ch: CellChange[] = []; let plain = false;
+    p.order.forEach((from, i) => { if (from !== to[i]) for (let k = p.lo; k <= hi; k++) {
+      const old = s.cell(...at(to[i], k)), x = s.cell(...at(from, k)), [r, c] = at(to[i], k); if (!x && !old) continue; let now: Cell | undefined = x && (x.p ? { v: null, s: x.s, x: x.x } : { v: x.v, f: x.f, s: x.s, x: x.x });
+      if (x?.p || old?.p) plain = true; if (now?.f) { const f = now.f.mapRefs((o) => (o.dead || refRange(o, r, c) ? o : { ...o, dead: true })); if (f !== now.f) { plain = true; now = { ...now, f }; } }
+      ch.push([r, c, old?.p ? (!idle(s, old, r, c) ? { v: null, s: old.s, x: old.x } : undefined) : old, now]);
+    } });
+    if (plain) { this.moved(s, (r, c) => { const k = row ? c : r; return k < p.lo || k > p.hi ? [r, c] : row ? [sortedTo(p)(r), c] : [r, sortedTo(p)(c)]; }); this.push({ t: 'cells', sheet: s.id, ch }); } else this.push({ t: 'cells', sheet: s.id, ch, sorted: p }); // what can't be moved back exactly is sent cell by cell
   }
   putDim(s: Sheet, axis: Axis, i: number, patch: Partial<DimInfo> | null) {
     const m = axis === 'row' ? s.rowInfo : s.colInfo, old = m.get(i);
@@ -972,7 +986,7 @@ function calledNames(f: Formula): string[] {
 }
 export function invert(op: Op): Op {
   switch (op.t) {
-    case 'cells': return { ...op, auto: undefined, ch: op.ch.slice().reverse().map(([r, c, a, b]) => [r, c, b, a] as CellChange) };
+    case 'cells': return { ...op, auto: undefined, ...(op.sorted ? { sorted: { ...op.sorted, order: op.sorted.order.map((x, i) => [x, i] as const).sort((a, b) => a[0] - b[0]).map((x, _, l) => l[x[1]][0]) } } : {}), ch: op.ch.slice().reverse().map(([r, c, a, b]) => [r, c, b, a] as CellChange) };
     case 'dims': return { ...op, ch: op.ch.slice().reverse().map(([i, a, b]) => [i, b, a] as DimChange) };
     case 'meta': return { ...op, auto: op.late, late: op.auto, a: op.b, b: op.a };
     case 'wb': return { ...op, auto: op.late, late: op.auto, a: op.b, b: op.a };

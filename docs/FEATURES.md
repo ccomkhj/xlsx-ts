@@ -35,6 +35,9 @@ Where it deliberately differs from Excel:
 - At most 50,000 rows are printed at once; a print area picks others.
 - Moving the last cells of a range further away makes the range longer, so a total keeps them. This happens only when the cells in between are empty; otherwise, and when they move closer, the range stays as it was.
 - When two array results want the same cells, one of them shows `#SPILL!`. An array entered with Ctrl+Shift+Enter always keeps its place.
+- Protecting or unprotecting a sheet or the workbook clears the undo history, so Undo cannot lift a protection.
+- On a protected sheet the "Edit objects", "Use PivotTables", "Sort" and "Use filters" permissions also cover slicers, charts, record views and the field list. Code that uses the workbook directly is not restricted.
+- A record added to a filtered view stays visible until you select another one.
 - Find looks at both what a cell shows and what was typed.
 - Cutting cells in one spreadsheet and pasting them into another one on the same page copies them.
 
@@ -88,7 +91,7 @@ Use `toJSON` for your own storage. It keeps everything.
 
 ## Collaboration
 
-Edits are ordered by one host per document, and every copy ends up the same; a test makes random conflicting edits from three people and compares the results. When two people change the same cell or the same setting at once, the edit that reaches the host last wins. Values, formats and comments of one cell count separately. If a table has other content beside it, two people who add a row at the same moment write into the same row; give shared tables their own sheet.
+Edits are ordered by one host per document, and every copy ends up the same; a test makes random conflicting edits from three people and compares the results. When two people change the same cell or the same setting at once, the edit that reaches the host last wins. Values, formats and comments of one cell count separately. An edit made while someone else sorts, inserts or deletes stays with its record. PivotTables and filters that two people changed at once are worked out again from the merged settings, and formulas follow a name, table or column that was renamed at the same moment. If the host starts anew from a saved document, edits made offline find their rows by content. If a table has other content beside it, two people who add a row at the same moment write into the same row; give shared tables their own sheet.
 
 ## Performance
 

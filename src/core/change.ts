@@ -5,22 +5,31 @@ import type { Cell, CellExtra, DimInfo, SheetMeta, Table, WorkbookMeta } from '.
 import { cleanExtra, cleanStyle, isChange, validSetting } from './shape.js';
 import type { Sheet } from './sheet.js';
 import type { Style } from './style.js';
-import { invert, type HistoryEntry, type Op, type Workbook } from './workbook.js';
+import { applyFilter, isFilterActive } from './sortfilter.js';
+import { dataRange, renameRefs } from './tables.js';
+import { mendPivot } from './pivot.js';
+import { invert, sortedTo, type HistoryEntry, type Op, type Sorted, type Workbook } from './workbook.js';
 
 /** Insert (n > 0) or delete (n < 0) of rows or columns. */
 export type Splice = [sheet: number, axis: Axis, at: number, n: number];
+/** Anything that moves cells: later edits made without knowing of it are moved along. */
+export type Shift = Splice | Sorted;
+const isSort = (m: Shift): m is Sorted => !Array.isArray(m), cuts = (l: Shift[]) => l.filter((m): m is Splice => !isSort(m));
+/** A name, table or table column that got another name. */
+export interface Renamed { k: 'name' | 'table' | 'field'; from: string; to: string; /** Table of a column. */ table?: string }
 type JV = string | number | boolean | null | { e: ErrorCode };
 /** Changed parts of a cell; 0 removes the cell. */
 type Part = 0 | { v?: JV; f?: string; cse?: { rows: number; cols: number }; /** Index into `styles`. */ s?: number; /** Changes to notes, comments, files... */ x?: Diff };
 type Diff = { r: unknown } | /** A range before and after: only the sides that moved are taken over. `cut`: the rows and columns it gave up at its end. */ { g: [Range, Range]; cut?: (Range | null)[] } | { o: Record<string, Diff>; x?: string[] } | { l: [id: string, d: Diff][]; add?: any[]; del?: string[]; ord?: string[] };
 type Step =
   | { t: 'splice'; s: Splice }
+  | { t: 'sort'; s: Sorted }
   | { t: 'dims'; sheet: number; axis: Axis; ch: [number, DimInfo | null][] }
   | { t: 'meta'; sheet: number | null; k: string; d: Diff }
   | { t: 'add'; id: number; name: string; index: number }
   | { t: 'move'; id: number; to: number };
 /** JSON form of an edit: what changed, without what was there before. It can be moved past other people's inserts and deletes. */
-export interface Change { steps: Step[]; cells: [sheet: number, ch: [number, number, Part][]][]; del?: number[]; styles: Style[]; /** Lines inserted into a table: they belong to it even when its last line went at the same moment. */ into?: [sheet: number, table: string, axis: Axis, at: number, n: number][] }
+export interface Change { steps: Step[]; cells: [sheet: number, ch: [number, number, Part][]][]; del?: number[]; styles: Style[]; /** Lines inserted into a table: they belong to it even when its last line went at the same moment. */ into?: [sheet: number, table: string, axis: Axis, at: number, n: number][]; names?: Renamed[] }
 
 /** `all`: references were rewritten in between, so the formula is sent even when it ends up as before. */
 interface Touch { old?: Cell; now?: Cell; all?: boolean }
@@ -79,7 +88,7 @@ export function encode(wb: Workbook, ops: readonly Op[], undo = false, now = tru
   let late: Extract<Op, { t: 'meta' | 'wb' }>[] = []; // settings restored after the splice they belong to
   const setting = (op: Extract<Op, { t: 'meta' | 'wb' }>, by?: Splice) => { const d = diff(by && op.t === 'meta' && op.sheet === by[0] ? along(op.a, by) : op.a, op.b); if (d) steps.push({ t: 'meta', sheet: op.t === 'meta' ? op.sheet : null, k: op.k, d }); };
   for (const op of ops) switch (op.t) {
-    case 'cells': { const m = of(op.sheet); for (const [r, c, a, b] of op.ch) { const k = r * W + c, e = m.get(k); if (e) { e.now = b; if (op.auto) e.all = true; } else if (!op.auto) m.set(k, { old: a, now: b }); } break; }
+    case 'cells': { const m = of(op.sheet); if (op.sorted) { const p = op.sorted, to = sortedTo(p), row = p.axis === 'row', next = new Map<number, Touch>(); steps.push({ t: 'sort', s: p }); for (const [k, e] of m) { const r = Math.floor(k / W), c = k % W, o = row ? c : r; next.set(o < p.lo || o > p.hi ? k : row ? to(r) * W + c : r * W + to(c), e); } cells.set(op.sheet, next); break; } for (const [r, c, a, b] of op.ch) { const k = r * W + c, e = m.get(k); if (e) { e.now = b; if (op.auto) e.all = true; } else if (!op.auto) m.set(k, { old: a, now: b }); } break; }
     case 'dims': steps.push({ t: 'dims', sheet: op.sheet, axis: op.axis, ch: op.ch.map(([i, , b]) => [i, dim(b)]) }); break;
     case 'meta': case 'wb': if (op.auto) break; if (op.late) { const i = late.findIndex((o) => o.t === op.t && o.k === op.k && (o as { sheet?: number }).sheet === (op as { sheet?: number }).sheet); if (i < 0) late.push(op); else late[i] = { ...late[i], b: op.b }; } else setting(op); break;
     case 'splice': {
@@ -97,7 +106,7 @@ export function encode(wb: Workbook, ops: readonly Op[], undo = false, now = tru
     case 'delSheet': del.push(op.sheet.id); break;
     case 'moveSheet': { const id = op.id ?? wb.sheets[op.to]?.id; if (id !== undefined) steps.push({ t: 'move', id, to: op.to }); break; }
   }
-  for (const o of late) setting(o); const out: Change = { steps, cells: [], styles }; if (del.length) out.del = del;
+  for (const o of late) setting(o); const out: Change = { steps, cells: [], styles }; if (del.length) out.del = del; const names = renames(ops); if (names.length) out.names = names;
   for (const [sheet, m] of cells) {
     if (del.includes(sheet)) continue; const ch: [number, number, Part][] = [];
     for (const [k, { old, now, all }] of m) {
@@ -115,6 +124,13 @@ export function encode(wb: Workbook, ops: readonly Op[], undo = false, now = tru
   return out;
 }
 
+function renames(ops: readonly Op[]): Renamed[] {
+  const out: Renamed[] = [];
+  for (const op of ops) if (op.t === 'wb' && op.k === 'names') { const a: WorkbookMeta['names'] = op.a ?? [], b: WorkbookMeta['names'] = op.b ?? []; if (a.length === b.length) { const d = a.flatMap((x, i) => (x.name === b[i].name ? [] : [i])); if (d.length === 1 && b[d[0]].scope === undefined && a[d[0]].scope === undefined) out.push({ k: 'name', from: a[d[0]].name, to: b[d[0]].name }); } }
+    else if (op.t === 'meta' && op.k === 'tables') for (const t of (op.b ?? []) as Table[]) { const o = ((op.a ?? []) as Table[]).find((x) => x.id === t.id); if (!o || (o.columns === t.columns && o.name === t.name)) continue; for (const c of t.columns) { const q = o.columns.find((x) => x.id === c.id); if (q && q.name !== c.name) out.push({ k: 'field', from: q.name, to: c.name, table: o.name }); } if (o.name !== t.name) out.push({ k: 'table', from: o.name, to: t.name }); }
+  return out;
+}
+
 /** Refuse a change that isn't well formed. */
 export function checkChange(ch: unknown): asserts ch is Change { if (!isChange(ch)) throw new Error('The edit is damaged.'); }
 /** Make a change to a workbook, inside a transaction or `capture`. */
@@ -122,6 +138,7 @@ export function applyChange(wb: Workbook, ch: Change) {
   const sm = ch.styles.map((s) => wb.styles.intern(cleanStyle(s))), dim = (d: DimInfo | null) => (d && d.s !== undefined ? { ...d, s: sm[d.s] ?? 0 } : d);
   for (const st of ch.steps) switch (st.t) {
     case 'splice': { const [id, axis, at, n] = st.s, s = wb.sheetById(id); if (s) wb.spliceAxis(s, axis, at, n); break; }
+    case 'sort': { const s = wb.sheetById(st.s.sheet); if (s) wb.permute(s, st.s); break; }
     case 'dims': { const s = wb.sheetById(st.sheet); if (s) for (const [i, d] of st.ch) { wb.putDim(s, st.axis, i, null); if (d) wb.putDim(s, st.axis, i, dim(d)); } break; }
     case 'add': if (!wb.sheetById(st.id)) wb.insertSheet(st.id, wb.uniqueSheetName(st.name === 'Sheet' ? 'Sheet1' : st.name), st.index); break;
     case 'move': { const i = wb.sheets.findIndex((s) => s.id === st.id); if (i >= 0) wb.moveSheet(i, Math.min(st.to, wb.sheets.length - 1)); break; }
@@ -186,17 +203,38 @@ function cross(a: Splice, b: Splice): [Splice[], Splice[]] {
   const ie = i - n, je = j - m, both = Math.max(0, Math.min(ie, je) - Math.max(i, j)), keepA = -n - both, keepB = -m - both, before = (x: number, s: number, e: number) => x - Math.max(0, Math.min(x, e) - s);
   return [keepA ? [S(before(i, j, je), -keepA)] : [], keepB ? [S(before(j, i, ie), -keepB)] : []];
 }
+const sorting = (p: Sorted, order: number[]): Shift[] => (order.some((x, i) => i > 0 && x < order[i - 1]) ? [{ ...p, order }] : []);
+/** A sort after an insert or delete. */
+const sortPast = (p: Sorted, [sheet, axis, at, n]: Splice): Shift[] => { if (sheet !== p.sheet) return [p];
+  if (axis === p.axis && n > 0) return sorting(p, p.order.map((x) => move(x, at, n)!));
+  if (axis === p.axis) { // whatever way round, every line ends in the same place
+    const to = sortedTo(p), after = splicePast([sheet, axis, at, n], p), end = (x: number) => { let k: number | null = to(x); for (const [, , i, m] of after) if (k !== null) k = move(k, i, m); return k; }, l: [number, number][] = []; let lo = Infinity, hi = -1; for (const x of p.order) { if (x < lo) lo = x; if (x > hi) hi = x; }
+    for (let x = lo; x <= hi; x++) { const a = move(x, at, n), b = end(x); if (a !== null && b !== null) l.push([b, a]); } return sorting(p, l.sort((x, y) => x[0] - y[0]).map((x) => x[1]));
+  }
+  const g = shiftRange({ r1: p.lo, r2: p.hi, c1: 0, c2: 0 }, 'row', at, n); return g ? [{ ...p, lo: g.r1, hi: g.r2 }] : []; };
+/** An insert or delete after a sort: deleted lines are the ones that held the same content. */
+const splicePast = (a: Splice, p: Sorted): Splice[] => {
+  const [sheet, axis, at, n] = a; if (sheet !== p.sheet || axis !== p.axis || n > 0) return [a]; const to = sortedTo(p), e = at - n, mine = p.order.filter((x) => x >= at && x < e); if (mine.every((x) => to(x) >= at && to(x) < e)) return [a];
+  const l: number[] = []; for (let i = at; i < e; i++) l.push(to(i)); l.sort((x, y) => y - x); const out: Splice[] = []; for (const i of l) { const z = out[out.length - 1]; if (z && z[2] === i + 1) { z[2] = i; z[3]--; } else out.push([sheet, axis, i, -1]); } return out;
+};
+function crossing(a: Shift, b: Shift): [Shift[], Shift[]] {
+  if (!isSort(a)) return isSort(b) ? [splicePast(a, b), sortPast(b, a)] : cross(a, b); if (!isSort(b)) return [sortPast(a, b), splicePast(b, a)];
+  if (a.sheet !== b.sheet || a.axis !== b.axis || a.hi < b.lo || a.lo > b.hi) return [[a], [b]];
+  // the later sort decides the order
+  const ta = sortedTo(a), tb = sortedTo(b), a1: Sorted = { ...a, order: a.order.map(tb) }, end = sortedTo(a1), all = [...new Set([...a.order, ...b.order])].sort((x, y) => x - y), at = new Map(all.map((x, i) => [x, i])), order = all.slice(); for (const x of all) order[at.get(end(tb(x)))!] = ta(x);
+  return [sorting(a, a1.order), sorting(b, order)];
+}
 /** `a` against a list that came first: `a` for after the list, and the list for after `a`. */
-function past(a: Splice, list: Splice[]): [Splice[], Splice[]] {
-  let as = [a]; const out: Splice[] = [];
+function past(a: Shift, list: Shift[]): [Shift[], Shift[]] {
+  let as = [a]; const out: Shift[] = [];
   for (const b of list) { // carry b through every piece of a
-    let bs = [b]; const next: Splice[] = [];
-    for (const x of as) { let xs = [x]; const nb: Splice[] = []; for (const y of bs) { const [p, q] = xs.length === 1 ? cross(xs[0], y) : many(xs, y); xs = p; nb.push(...q); } next.push(...xs); bs = nb; }
+    let bs = [b]; const next: Shift[] = [];
+    for (const x of as) { let xs = [x]; const nb: Shift[] = []; for (const y of bs) { const [p, q] = xs.length === 1 ? crossing(xs[0], y) : many(xs, y); xs = p; nb.push(...q); } next.push(...xs); bs = nb; }
     as = next; out.push(...bs);
   }
   return [as, out];
 }
-function many(xs: Splice[], y: Splice): [Splice[], Splice[]] { let ys = [y]; const out: Splice[] = []; for (const x of xs) { const [p, q] = ys.length === 1 ? cross(x, ys[0]) : past(x, ys); out.push(...p); ys = q; } return [out, ys]; }
+function many(xs: Shift[], y: Shift): [Shift[], Shift[]] { let ys = [y]; const out: Shift[] = []; for (const x of xs) { const [p, q] = ys.length === 1 ? crossing(x, ys[0]) : past(x, ys); out.push(...p); ys = q; } return [out, ys]; }
 
 const REFS = new Set(['source', 'values', 'categories', 'sizes', 'data', 'ref', 'f1', 'f2', 'formula']);
 /** Move positions inside settings. Returns undefined when the place no longer exists. */
@@ -225,30 +263,83 @@ function moveFormula(f: Formula, host: number, or: number, oc: number, r: number
   });
 }
 
-/** Move a change past inserts and deletes that happened first. Also returns those splices as they apply after the change. */
-export function transform(ch: Change, first: Splice[]): [Change, Splice[]] {
+/** Move a change past inserts, deletes and sorts that happened first. Also returns those as they apply after the change. */
+export function transform(ch: Change, first: Shift[]): [Change, Shift[]] {
   if (!first.length) return [ch, first]; let l = first; const steps: Step[] = [];
   for (const st of ch.steps) {
-    if (st.t === 'splice') { const [a, b] = past(st.s, l); for (const s of a) steps.push({ t: 'splice', s }); l = b; }
-    else if (st.t === 'dims') { const d = st.ch.flatMap(([i, x]) => { let k: number | null = i; for (const [s, ax, at, n] of l) if (k !== null && s === st.sheet && ax === st.axis) k = move(k, at, n); return k === null ? [] : [[k, x] as [number, DimInfo | null]]; }); if (d.length) steps.push({ ...st, ch: d }); }
-    else if (st.t === 'meta' && st.sheet !== null) { const d = shiftDiff(st.d, st.sheet, l); if (d) steps.push({ ...st, d }); }
+    if (st.t === 'splice' || st.t === 'sort') { const [a, b] = past(st.s, l); for (const s of a) steps.push(isSort(s) ? { t: 'sort', s } : { t: 'splice', s }); l = b; }
+    else if (st.t === 'dims') { const d = st.ch.flatMap(([i, x]) => { let k: number | null = i; for (const [s, ax, at, n] of cuts(l)) if (k !== null && s === st.sheet && ax === st.axis) k = move(k, at, n); return k === null ? [] : [[k, x] as [number, DimInfo | null]]; }); if (d.length) steps.push({ ...st, ch: d }); }
+    else if (st.t === 'meta' && st.sheet !== null) { const d = shiftDiff(st.d, st.sheet, cuts(l)); if (d) steps.push({ ...st, d }); }
     else steps.push(st);
   }
+  if (l.some(isSort)) { // the content moved: whatever was typed goes with it
+    let cells = ch.cells; const by = l.map((m) => (isSort(m) ? { m, to: sortedTo(m) } : { m, to: null }));
+    cells = cells.map(([sheet, list]) => [sheet, list.flatMap(([r0, c0, p]) => {
+      let r: number | null = r0, c: number | null = c0, f: Formula | null = null; if (p !== 0 && p.f !== undefined) try { f = read(p.f, r0, c0); } catch { /* sent as it is */ }
+      for (const { m, to } of by) { const a: number = r, b: number = c; if (to) { const q = m as Sorted; if (q.sheet !== sheet) continue; if (q.axis === 'row') { if (c >= q.lo && c <= q.hi) r = to(r); } else if (r >= q.lo && r <= q.hi) c = to(c); } else { const q = m as Splice; if (q[0] === sheet) { if (q[1] === 'row') r = move(r, q[2], q[3]); else c = move(c, q[2], q[3]); } if (r === null || c === null) return []; if (f) f = moveFormula(f, sheet, a, b, r, c, [q]); } }
+      return [[r, c, f && p !== 0 ? { ...p, f: print(f, r, c) } : p] as [number, number, Part]];
+    })]);
+    return [{ ...ch, steps, cells, ...(ch.into ? { into: moveInto(ch.into, cuts(l)) } : {}) }, l];
+  }
   const cells = ch.cells.map(([sheet, list]): Change['cells'][number] => [sheet, list.flatMap(([r0, c0, p]) => {
-    let r: number | null = r0, c: number | null = c0; for (const [s, ax, at, n] of l) if (s === sheet) { if (ax === 'row' && r !== null) r = move(r, at, n); else if (ax === 'col' && c !== null) c = move(c, at, n); } if (r === null || c === null) return [];
-    if (p === 0 || p.f === undefined) return [[r, c, p] as [number, number, Part]]; try { return [[r, c, { ...p, f: print(moveFormula(read(p.f, r0, c0), sheet, r0, c0, r, c, l), r, c) }] as [number, number, Part]]; } catch { return [[r, c, p] as [number, number, Part]]; }
+    let r: number | null = r0, c: number | null = c0; for (const [s, ax, at, n] of cuts(l)) if (s === sheet) { if (ax === 'row' && r !== null) r = move(r, at, n); else if (ax === 'col' && c !== null) c = move(c, at, n); } if (r === null || c === null) return [];
+    if (p === 0 || p.f === undefined) return [[r, c, p] as [number, number, Part]]; try { return [[r, c, { ...p, f: print(moveFormula(read(p.f, r0, c0), sheet, r0, c0, r, c, cuts(l)), r, c) }] as [number, number, Part]]; } catch { return [[r, c, p] as [number, number, Part]]; }
   })]);
-  const into = ch.into?.flatMap(([sh, t, ax, at, n]): NonNullable<Change['into']> => { let k: number | null = at; for (const [s, x, a, m] of l) if (k !== null && s === sh && x === ax) k = move(k, a, m); return k === null ? [] : [[sh, t, ax, k, n]]; });
-  return [{ ...ch, steps, cells, ...(into ? { into } : {}) }, l];
+  return [{ ...ch, steps, cells, ...(ch.into ? { into: moveInto(ch.into, cuts(l)) } : {}) }, l];
 }
-export const splicesOf = (ch: Change): Splice[] => ch.steps.flatMap((s) => (s.t === 'splice' ? [s.s] : []));
+const moveInto = (into: NonNullable<Change['into']>, l: Splice[]) => into.flatMap(([sh, t, ax, at, n]): NonNullable<Change['into']> => { let k: number | null = at; for (const [s, x, a, m] of l) if (k !== null && s === sh && x === ax) k = move(k, a, m); return k === null ? [] : [[sh, t, ax, k, n]]; });
+export const splicesOf = (ch: Change): Shift[] => ch.steps.flatMap((s): Shift[] => (s.t === 'splice' || s.t === 'sort' ? [s.s] : []));
+
+/** What a change did that can't be put together cell by cell with someone else's. */
+interface Whole { pivots: Map<string, number>; extents: Range[]; filters: Set<number> }
+function whole(wb: Workbook, ch: Change): Whole {
+  const pivots = new Map<string, number>(), extents: Range[] = [], filters = new Set<number>();
+  for (const st of ch.steps) {
+    if (st.t !== 'meta' || st.sheet === null) continue; const d = st.d, sheet = st.sheet;
+    if (st.k === 'filter') filters.add(sheet); else if (st.k === 'tables') { if ('l' in d && d.l.some(([, q]) => 'o' in q && ('filter' in q.o || q.x?.includes('filter')))) filters.add(sheet); }
+    else if (st.k === 'pivots') { const add = (p: any) => { if (obj(p) && typeof p.id === 'string') { pivots.set(p.id, sheet); if (rect(p.extent)) extents.push(p.extent); } }; if ('l' in d) { for (const [id, q] of d.l) { pivots.set(id, sheet); const e = 'o' in q ? q.o.extent : undefined; if (e && 'g' in e) extents.push(...e.g.filter(rect)); else if (e && 'r' in e && rect(e.r)) extents.push(e.r); } d.add?.forEach(add); } else if ('r' in d && Array.isArray(d.r)) d.r.forEach(add); }
+  }
+  for (const [id, l] of ch.cells) for (const p of wb.sheetById(id)?.meta.pivots ?? []) { const g = p.extent; if (g && !pivots.has(p.id) && l.some(([r, c]) => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2)) pivots.set(p.id, id); }
+  return { pivots, extents, filters };
+}
+/**
+ * After two people's changes came together, or one was taken back among others: PivotTables are written again, filters hide what they should,
+ * and formulas use the present names. Runs once, with the author of the later change; the result is an ordinary edit for everyone.
+ */
+export function mend(wb: Workbook, mine: Change, theirs?: Change[]) {
+  const a = whole(wb, mine), b = theirs?.map((c) => whole(wb, c)), names = [...(mine.names ?? []), ...(theirs ?? []).flatMap((c) => c.names ?? [])];
+  for (const r of names) renameRefs(wb, r);
+  const extents = [a, ...(b ?? [])].flatMap((x) => x.extents); for (const [id, sheet] of a.pivots) { const s = wb.sheetById(sheet); if (s && (!b || b.some((x) => x.pivots.has(id)))) mendPivot(wb, s, id, extents); }
+  for (const id of a.filters) { const s = wb.sheetById(id); if (!s || (b && !b.some((x) => x.filters.has(id)))) continue; const f = s.meta.filter; if (isFilterActive(f)) applyFilter(s, f!, { ...f!.ref, r1: f!.ref.r1 + 1 }); for (const t of s.meta.tables) if (isFilterActive(t.filter)) applyFilter(s, { ...t.filter!, ref: t.ref }, dataRange(t)); for (const [r, d] of [...s.rowInfo]) if (d.filtered && !(isFilterActive(f) && r > f!.ref.r1 && r <= f!.ref.r2) && !s.meta.tables.some((t) => isFilterActive(t.filter) && r > t.ref.r1 && r <= t.ref.r2)) wb.putDim(s, 'row', r, { filtered: undefined }); }
+}
+
+/** Contents of the lines of each sheet, to find them again in another copy. */
+export type Lines = Map<number, { key: string; first: string }[]>;
+export function linesOf(wb: Workbook): Lines {
+  const out: Lines = new Map(); for (const s of wb.sheets) { const l: { key: string; first: string }[] = Array.from({ length: s.rowCount }, () => ({ key: '', first: '' })); s.each({ r1: 0, c1: 0, r2: MAX_ROWS, c2: MAX_COLS }, (x, r) => { if (x.p || (x.v === null && !x.f)) return; const t = x.f ? '=' : typeof x.v + String(x.v); l[r].key += '\u0001' + t; l[r].first ||= x.f ? '' : t; }); out.set(s.id, l); } return out;
+}
+/** Inserts, deletes and moves of rows that lead from one state to the other, as far as the contents tell. */
+export function between(was: Lines, now: Lines): Shift[] {
+  const out: Shift[] = [], cut = (sheet: number, at: number, n: 1 | -1) => { const z = out[out.length - 1]; if (z && !isSort(z) && z[0] === sheet && (n < 0 ? z[3] < 0 && z[2] === at + 1 : z[3] > 0 && z[2] + z[3] === at)) { if (n < 0) z[2]--; z[3] += n; } else out.push([sheet, 'row', at, n]); };
+  for (const [sheet, a] of was) {
+    const b = now.get(sheet); if (!b) continue; let i = 0, x = a.length, y = b.length; while (i < x && i < y && a[i].key === b[i].key) i++; while (x > i && y > i && a[x - 1].key === b[y - 1].key) { x--; y--; } if (i >= x && i >= y) continue;
+    const to = new Map<number, number>(), from = new Set<number>(), pair = (r: number, q: number) => { to.set(r, q); from.add(q); };
+    for (const k of ['key', 'first'] as const) { const free = new Map<string, number[]>(); for (let q = i; q < y; q++) if (!from.has(q) && b[q][k]) { const l = free.get(b[q][k]); if (l) l.push(q); else free.set(b[q][k], [q]); } const left = new Map<string, number>(); for (let r = i; r < x; r++) if (!to.has(r) && a[r][k]) left.set(a[r][k], (left.get(a[r][k]) ?? 0) + 1); for (let r = i; r < x; r++) if (!to.has(r) && a[r][k]) { const l = free.get(a[r][k]); if (l?.length && (k === 'key' || (l.length === 1 && left.get(a[r][k]) === 1))) pair(r, l.shift()!); } }
+    const next = (r: number, d: 1 | -1) => { const n = r - d, q = n < i ? i - 1 : n >= x ? y : to.get(n); if (q === undefined) return; const k = q + d; if (k >= i && k < y && !from.has(k)) pair(r, k); }; // a line that changed is known by its neighbours
+    for (let r = i; r < x; r++) if (!to.has(r)) next(r, 1); for (let r = x - 1; r >= i; r--) if (!to.has(r)) next(r, -1);
+    const kept: number[] = []; for (let r = i; r < x; r++) if (to.has(r)) kept.push(r); for (let r = x - 1; r >= i; r--) if (!to.has(r)) cut(sheet, r, -1);
+    const at = new Map<number, number>(); { let n = 0; for (let q = i; q < y; q++) if (from.has(q)) at.set(kept[n++], q); else cut(sheet, q, 1); } // where the kept lines stand once the new ones are in
+    const back = new Map(kept.map((r) => [to.get(r)!, r])), order: number[] = []; for (let q = i; q < y; q++) if (from.has(q)) order.push(at.get(back.get(q)!)!); out.push(...sorting({ sheet, axis: 'row', lo: 0, hi: MAX_COLS - 1, order }, order));
+  }
+  return out;
+}
 
 const steps = new WeakMap<HistoryEntry, { ops: Op[]; len: number; c: Change }>();
 /** Rewrite undo steps after lines were inserted or deleted from outside, so they only take back their own changes, at the place they are now. */
-export function rebaseHistory(wb: Workbook, l: Splice[]) {
-  const step = (h: HistoryEntry, undo: boolean, l: Splice[]): Splice[] => {
+export function rebaseHistory(wb: Workbook, l: Shift[]) {
+  const step = (h: HistoryEntry, undo: boolean, l: Shift[]): Shift[] => {
     const known = steps.get(h), c0 = (h.undoWith || h.redoWith) && known && known.ops === h.ops && known.len === h.ops.length ? known.c : encode(wb, h.ops, undo, false), [c, k] = transform(c0, l);
-    steps.set(h, { ops: h.ops, len: h.ops.length, c }); const run = () => applyChange(wb, c); if (undo) h.undoWith = run; else h.redoWith = run; return k;
+    steps.set(h, { ops: h.ops, len: h.ops.length, c }); const run = () => { applyChange(wb, c); mend(wb, c); }; if (undo) h.undoWith = run; else h.redoWith = run; return k;
   };
   let k = l; for (const h of wb.undoStack.slice().reverse()) k = step(h, true, k); k = l; for (const h of wb.redoStack.slice().reverse()) k = step(h, false, k);
   const some = (h: HistoryEntry) => { const c = steps.get(h)?.c; return !c || c.steps.length > 0 || c.cells.some(([, l]) => l.length > 0) || !!c.del?.length; }; for (const l of [wb.undoStack, wb.redoStack]) if (!l.every(some)) { const left = l.filter(some); l.length = 0; l.push(...left); } // steps with nothing left to take back

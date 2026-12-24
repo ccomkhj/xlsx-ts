@@ -103,7 +103,7 @@ add({
   autofit: (c, axis: Axis) => { const v = c.view; if (!v || !need(c, axis === 'row' ? 'formatRows' : 'formatCols')) return; const s = c.sheet, d = c.data; c.run(() => s.wb.transact('AutoFit', () => { if (axis === 'row') for (const g of c.sel.ranges) { const q = E.clipToUsed(s, g); v.autoRowHeight(s, q.r1, q.r2, true); } else for (const g of c.sel.ranges) { const q = E.clipToUsed(s, g); for (let k = q.c1; k <= q.c2; k++) { const w = v.neededWidth(s, k, E.isFullCols(g) ? 0 : q.r1, E.isFullCols(g) ? undefined : q.r2); if (w) E.setSize(s, 'col', [[k, k]], w); } } })); void d; },
   group: (c, axis?: Axis) => { const a = axis ?? (E.isFullCols(c.range) ? 'col' : 'row'); if (need(c, a === 'row' ? 'formatRows' : 'formatCols')) c.run(() => E.groupAxis(c.sheet, a, spans(c, a), 1)); },
   ungroup: (c, axis?: Axis) => { const a = axis ?? (E.isFullCols(c.range) ? 'col' : 'row'); if (need(c, a === 'row' ? 'formatRows' : 'formatCols')) c.run(() => E.groupAxis(c.sheet, a, spans(c, a), -1)); },
-  outline: (c, show: boolean) => c.run(() => { for (const axis of ['row', 'col'] as const) { const m = axis === 'row' ? c.sheet.rowInfo : c.sheet.colInfo; if ([...m.values()].some((d) => d.level)) E.showOutlineLevel(c.sheet, axis, show ? 8 : 1); } }),
+  outline: (c, show: boolean) => { if (c.sheet.meta.protection && !(need(c, 'formatRows') && need(c, 'formatCols'))) return; c.run(() => { for (const axis of ['row', 'col'] as const) { const m = axis === 'row' ? c.sheet.rowInfo : c.sheet.colInfo; if ([...m.values()].some((d) => d.level)) E.showOutlineLevel(c.sheet, axis, show ? 8 : 1); } }); },
   deleteBlankRows: (c) => { if (c.guard()) c.run(() => deleteBlankRows(c.sheet, E.clipToUsed(c.sheet, c.range))); },
 
   // ---- editing
@@ -186,7 +186,7 @@ add({
   sort: (c, desc: boolean) => {
     if (!need(c, 'sort')) return; const s = c.sheet, { r, c: k } = c.sel.active;
     for (const t of s.meta.tables) if (inRange(t.ref, r, k)) { if (!c.guard([T.dataRange(t)])) return; c.run(() => { if (t.filter) sortFiltered(s, { filter: { ...t.filter, ref: t.ref }, table: t, body: T.dataRange(t) }, k, desc); else sortRange(s, T.dataRange(t), [{ col: k, desc }]); }); return; }
-    const f = s.meta.filter; if (f && inRange(f.ref, r, k)) { c.run(() => sortFiltered(s, { filter: f, body: { ...f.ref, r1: f.ref.r1 + 1 } }, k, desc)); return; }
+    const f = s.meta.filter; if (f && inRange(f.ref, r, k)) { if (c.guard([{ ...f.ref, r1: f.ref.r1 + 1 }])) c.run(() => sortFiltered(s, { filter: f, body: { ...f.ref, r1: f.ref.r1 + 1 } }, k, desc)); return; }
     sortArea(c, (g) => { if (c.guard([g])) c.run(() => { const header = guessHeader(s, g); sortRange(s, header ? { ...g, r1: g.r1 + 1 } : g, [{ col: Math.max(g.c1, Math.min(g.c2, k)), desc }]); }); });
   },
   sortDialog: (c) => { if (!need(c, 'sort')) return; const t = tableOf(c); if (t) COMMANDS.sortDialogFor(c, T.dataRange(t)); else sortArea(c, (g) => COMMANDS.sortDialogFor(c, g)); },
@@ -202,11 +202,11 @@ add({
       setColumnFilter(s, q, k - q.filter.ref.c1, by === 'value' ? { values: [c.text(r, k)] } : { color: { kind: by, color: (by === 'bg' ? st.bg : st.color) ?? null } });
     }));
   },
-  clearFilters: (c) => c.run(() => clearAllFilters(c.sheet)), reapplyFilters: (c) => c.run(() => reapplyFilters(c.sheet)),
+  clearFilters: (c) => { if (need(c, 'filter')) c.run(() => clearAllFilters(c.sheet)); }, reapplyFilters: (c) => { if (need(c, 'filter')) c.run(() => reapplyFilters(c.sheet)); },
   textToColumns: (c) => { if (c.range.c1 !== c.range.c2) c.toast('Select one column at a time.'); else c.openDialog('textToColumns'); },
   removeDuplicates: (c) => { const s = c.sheet, { r, c: k } = c.sel.active, t = s.tableAt(r, k), g = t ? T.dataRange(t) : c.single ? s.currentRegion(r, k) : E.clipToUsed(s, c.range); if (!t) c.selectRange(g); c.openDialog('removeDuplicates', { range: g, header: t ? false : guessHeader(s, g), table: t?.id }); },
   validation: (c) => { if (c.guard()) c.openDialog('validation'); }, goalSeek: (c) => c.openDialog('goalSeek'), subtotal: (c) => { const g = c.single ? c.sheet.currentRegion(c.sel.active.r, c.sel.active.c) : c.data; c.selectRange(g); c.openDialog('subtotal', { range: g }); },
-  refresh: (c) => c.run(() => { const x = refreshPivots(c.wb); c.toast(x.errors.length ? x.errors[0].message : x.refreshed ? `Refreshed ${x.refreshed} PivotTable${x.refreshed > 1 ? 's' : ''}.` : 'There is nothing to refresh.', x.errors.length ? 'error' : 'info'); }),
+  refresh: (c) => { if (c.readOnly) { c.guard(); return; } c.run(() => { const x = { refreshed: 0, errors: [] as { message: string }[] }; for (const s of c.wb.sheets) if (s.meta.pivots.length) { if (s.meta.protection && !s.meta.protection.allow?.pivot) x.errors.push({ message: `The PivotTables on "${s.name}" were not refreshed because the sheet is protected.` }); else { const q = refreshPivots(c.wb, s); x.refreshed += q.refreshed; x.errors.push(...q.errors); } } c.toast(x.errors.length ? x.errors[0].message : x.refreshed ? `Refreshed ${x.refreshed} PivotTable${x.refreshed > 1 ? 's' : ''}.` : 'There is nothing to refresh.', x.errors.length ? 'error' : 'info'); }); },
   whatIf: (c) => c.openDialog('goalSeek'),
 
   // ---- formulas
@@ -263,21 +263,21 @@ add({
 
   // ---- objects
   drawingOrder: (c, front: boolean) => { const id = c.drawing; if (id) c.run(() => c.wb.transact('Order', () => { const l = c.sheet.meta.drawings, d = l.find((x) => x.id === id)!, o = l.filter((x) => x !== d); c.wb.setMeta(c.sheet, 'drawings', front ? [...o, d] : [d, ...o]); })); c.drawing = id; c.notify(); },
-  duplicateDrawing: (c) => { copyDrawing(c, true); pasteDrawing(c); }, editChart: (c, id = c.drawing) => { if (id) { c.drawing = id; c.openPanel('chart', { id }); } },
+  duplicateDrawing: (c) => { copyDrawing(c, true); pasteDrawing(c); }, editChart: (c, id = c.drawing) => { if (id && need(c, 'objects')) { c.drawing = id; c.openPanel('chart', { id }); } },
 
   // ---- tables and databases
   createTable: (c, { range, header, fields }: { range: Range; header: boolean; fields?: any }) => c.run(() => { const t = T.createTable(c.sheet, range, { header, fields }); c.selectCell(t.ref.r1, t.ref.c1, false); }),
   tableStyle: (c, style: string | undefined) => { const t = tableOf(c); if (t) c.run(() => T.updateTable(c.sheet, t.id, { style })); }, tableOption: (c, p: Partial<Table>) => { const t = tableOf(c); if (t) c.run(() => T.updateTable(c.sheet, t.id, p)); },
   totalsRow: (c) => { const t = tableOf(c); if (t && c.guard([t.ref])) c.run(() => T.setTotalsRow(c.sheet, t.id, !t.totals)); }, setTotal: (c, { table, col, fn }) => c.run(() => T.setTotal(c.sheet, table, col, fn)),
-  convertToRange: (c) => { const t = tableOf(c); if (t) c.openDialog('confirm', { title: 'Convert to range', text: 'Convert the table to a normal range? Field types, views and structured references are removed.', ok: 'Convert', onOk: () => c.run(() => { c.viewOf.delete(c.sheet.id); T.removeTable(c.sheet, t.id); }) }); },
+  convertToRange: (c) => { const t = tableOf(c); if (t && need(c, 'convert')) c.openDialog('confirm', { title: 'Convert to range', text: 'Convert the table to a normal range? Field types, views and structured references are removed.', ok: 'Convert', onOk: () => c.run(() => { c.viewOf.delete(c.sheet.id); T.removeTable(c.sheet, t.id); }) }); },
   resizeTable: (c, { id, ref }) => { if (c.guard([ref])) c.run(() => T.resizeTable(c.sheet, id, ref)); }, renameTable: (c, { id, name: n }) => c.run(() => T.renameTable(c.sheet, id, n)),
   addRecord: (c, { table, values, row, open }: { table?: string; values?: any; row?: number; open?: boolean } = {}) => {
     const t = tableOf(c, table); if (!t || c.readOnly || !need(c, 'insertRows')) return; let r = -1; c.run(() => { r = T.addRecord(c.sheet, t.id, values ?? {}, row); c.lastRecord = r; if (!viewOf(c)) c.selectCell(r, t.ref.c1); }); if (open && r >= 0) { c.record = { sheet: c.sheet, table: t.id, row: r }; c.notify(); }
   },
   deleteRecords: (c, { table, rows }: { table?: string; rows?: number[] } = {}) => { const t = tableOf(c, table); if (!t || !c.guard([t.ref]) || !need(c, 'deleteRows')) return; const d = T.dataRange(t), rs = rows ?? c.sel.ranges.flatMap((g) => { const o: number[] = []; for (let r = Math.max(g.r1, d.r1); r <= Math.min(g.r2, d.r2); r++) if (!c.sheet.rowInfo.get(r)?.filtered) o.push(r); return o; }); if (rs.length) c.run(() => { T.deleteRecords(c.sheet, t.id, [...new Set(rs)]); c.record = null; }); },
-  duplicateRecord: (c, { table, row }: { table: string; row: number }) => { const t = tableOf(c, table); if (!t || c.readOnly) return; c.run(() => c.wb.transact('Duplicate Record', () => { const s = c.sheet; const n = T.addRecord(s, t.id, {}, row + 1); t.columns.forEach((k, i) => { if (isReadOnlyField(k.type) || k.formula || c.uniqueColumns?.().includes(k.id)) return; const x = s.cell(row, t.ref.c1 + i); if (x && !x.f) c.wb.putCell(s, n, t.ref.c1 + i, { v: x.v, s: x.s, x: x.x && { ...x.x, thread: undefined, rid: undefined } }); }); c.lastRecord = n; })); },
-  addField: (c, o: { table?: string; at?: number; x?: number; y?: number } = {}) => { const t = tableOf(c, o.table); if (t && !c.readOnly) c.openDialog('field', { table: t.id, at: o.at }); },
-  editField: (c, o: { table?: string; col?: string } = {}) => { const t = tableOf(c, o.table); if (t && !c.readOnly) c.openDialog('field', { table: t.id, col: o.col ?? t.columns[c.sel.active.c - t.ref.c1]?.id }); },
+  duplicateRecord: (c, { table, row }: { table: string; row: number }) => { const t = tableOf(c, table); if (!t || !need(c, 'insertRows')) return; c.run(() => c.wb.transact('Duplicate Record', () => { const s = c.sheet; const n = T.addRecord(s, t.id, {}, row + 1); t.columns.forEach((k, i) => { if (isReadOnlyField(k.type) || k.formula || c.uniqueColumns?.().includes(k.id)) return; const x = s.cell(row, t.ref.c1 + i); if (!x?.f) c.wb.putCell(s, n, t.ref.c1 + i, x ? { v: x.v, s: x.s, x: x.x && { ...x.x, thread: undefined, rid: undefined } } : undefined); }); c.lastRecord = n; })); },
+  addField: (c, o: { table?: string; at?: number; x?: number; y?: number } = {}) => { const t = tableOf(c, o.table); if (t && need(c, 'fields')) c.openDialog('field', { table: t.id, at: o.at }); },
+  editField: (c, o: { table?: string; col?: string } = {}) => { const t = tableOf(c, o.table); if (t && need(c, 'fields')) c.openDialog('field', { table: t.id, col: o.col ?? t.columns[c.sel.active.c - t.ref.c1]?.id }); },
   deleteField: (c, o: { table?: string; col?: string } = {}) => { const t = tableOf(c, o.table), id = o.col ?? t?.columns[c.sel.active.c - t.ref.c1]?.id; if (t && id && c.guard([t.ref])) c.run(() => T.deleteColumn(c.sheet, t.id, id)); },
   expandRecord: (c, o: { table?: string; row?: number } = {}) => { const t = tableOf(c, o.table); if (!t) return; const d = T.dataRange(t), r = o.row ?? c.sel.active.r; if (r >= d.r1 && r <= d.r2) { c.record = { sheet: c.sheet, table: t.id, row: r }; c.notify(); } },
   closeRecord: (c) => { c.record = null; c.notify(); c.focus(); },
@@ -319,7 +319,7 @@ add({
   addSheet: (c, side?: 'left') => { if (!structure(c)) return; c.run(() => { const s = c.wb.addSheet(undefined, c.wb.sheets.indexOf(c.sheet) + (side === 'left' ? 0 : 1)); c.activate(s); }); }, deleteSheet: (c, id?: number) => { if (!structure(c)) return; const s = id === undefined ? c.sheet : c.wb.sheetById(id)!, go = () => c.run(() => c.wb.removeSheet(s)); if (s.usedRange()) c.openDialog('confirm', { title: 'Delete sheet', text: `Delete "${s.name}"? You can bring it back with Undo.`, ok: 'Delete', danger: true, onOk: go }); else go(); },
   renameSheet: (c, { id, name: n }: { id: number; name: string }) => { if (structure(c)) c.run(() => c.wb.renameSheet(c.wb.sheetById(id)!, n)); }, duplicateSheet: (c, id?: number) => { if (structure(c)) c.run(() => { const s = duplicateSheet(id === undefined ? c.sheet : c.wb.sheetById(id)!); c.activate(s); }); },
   moveSheet: (c, { id, to }: { id: number; to: number }) => { if (structure(c)) c.run(() => c.wb.moveSheet(c.wb.sheets.findIndex((s) => s.id === id), to)); }, tabColor: (c, { id, color }: { id: number; color?: string }) => c.run(() => c.wb.setMeta(c.wb.sheetById(id)!, 'tabColor', color)),
-  hideSheet: (c, id: number) => { if (!structure(c)) return; if (c.wb.sheets.filter((s) => !s.meta.hidden).length < 2) { c.toast('A workbook must contain at least one visible sheet.', 'error'); return; } c.run(() => c.wb.setMeta(c.wb.sheetById(id)!, 'hidden', true)); }, unhideSheet: (c, id?: number) => { if (id === undefined) c.openDialog('unhideSheet'); else c.run(() => { const s = c.wb.sheetById(id)!; c.wb.setMeta(s, 'hidden', undefined); c.activate(s); }); },
+  hideSheet: (c, id: number) => { if (!structure(c)) return; if (c.wb.sheets.filter((s) => !s.meta.hidden).length < 2) { c.toast('A workbook must contain at least one visible sheet.', 'error'); return; } c.run(() => c.wb.setMeta(c.wb.sheetById(id)!, 'hidden', true)); }, unhideSheet: (c, id?: number) => { if (!structure(c)) return; if (id === undefined) c.openDialog('unhideSheet'); else c.run(() => { const s = c.wb.sheetById(id)!; c.wb.setMeta(s, 'hidden', undefined); c.activate(s); }); },
 
   // ---- view
   freeze: (c, how: 'panes' | 'row' | 'col' | 'none' | { r: number; c: number }) => {

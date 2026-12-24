@@ -20,7 +20,7 @@ import type { StylePatch } from '../core/style.js';
 import { setSlicer } from '../core/slicer.js';
 import { dataRange } from '../core/tables.js';
 import { checkValidation } from '../core/validation.js';
-import { uid, type Place, type Workbook } from '../core/workbook.js';
+import { sortedTo, uid, type Op, type Place, type Sorted, type Workbook } from '../core/workbook.js';
 import type { GridView } from './grid/view.js';
 
 export interface Pos { r: number; c: number }
@@ -127,8 +127,8 @@ export class Controller {
     this.sheet = wb.sheets.find((s) => !s.meta.hidden) ?? wb.sheets[0];
     this.sel = this.home();
     const l = GRIDS.get(wb) ?? []; GRIDS.set(wb, l); l.push(this); this.lead();
-    this.off = wb.on('change', (e) => {
-      if (e.source === 'remote') for (const o of e.ops) if (o.t === 'splice' && o.sheet === this.sheet.id) this.follow(o.axis, o.at, o.n);
+    wb.checks.add(this.protect); const off = wb.on('change', (e) => {
+      if (e.source === 'remote') for (const o of e.ops) if (o.t === 'splice' && o.sheet === this.sheet.id) this.follow(o.axis, o.at, o.n); else if (o.t === 'cells' && o.sorted && o.sheet === this.sheet.id) this.followSort(o.sorted);
       if (this.clip && !this.pasting && (e.source === 'user' || e.source === 'remote')) {
         if (e.ops.some((o) => o.t === 'splice' || o.t === 'delSheet')) this.clip = null; // positions changed
         else if (e.source === 'user' && this.clipLive && e.ops.some((o) => o.t === 'cells' && !o.auto && o.ch.some(([, , x, y]) => (x?.v ?? null) !== (y?.v ?? null) || x?.f !== y?.f))) { this.clipLive = false; if (this.clip.cut) this.clip = null; }
@@ -136,7 +136,7 @@ export class Controller {
       if (!wb.sheets.includes(this.sheet) || (this.sheet.meta.hidden && wb.sheets.some((s) => !s.meta.hidden))) { this.sheet = wb.sheets.find((s) => !s.meta.hidden) ?? wb.sheets[0]; this.edit = null; this.sel = this.home(); this.scrolls.clear(); this.view?.scrollTo(0, 0); }
       if (this.drawing && !this.sheet.meta.drawings.some((d) => d.id === this.drawing)) this.drawing = null;
       this.notify();
-    });
+    }); this.off = () => { off(); wb.checks.delete(this.protect); };
   }
   private home(): Selection { return { ranges: [this.sheet.mergeAt(0, 0) ?? cellRange(0, 0)], active: { r: 0, c: 0 }, anchor: { r: 0, c: 0 } }; }
   /** Keep the selection and an open editor on the same content when someone else inserts or deletes lines. */
@@ -145,6 +145,11 @@ export class Controller {
     const active = mv(this.sel.active), ranges = this.sel.ranges.map((g) => shiftRange(g, axis, at, n) ?? cellRange(active.r, active.c));
     this.sel = { ...this.sel, ranges: ranges.some((g) => inRange(g, active.r, active.c)) ? ranges : [cellRange(active.r, active.c)], active, anchor: mv(this.sel.anchor) };
     if (this.edit && this.edit.sheet === this.sheet) { const i = axis === 'row' ? this.edit.r : this.edit.c; if (n < 0 && i >= at && i < at - n) { this.edit = null; this.toast(`The ${axis} you were typing in was deleted.`); } else this.edit = { ...this.edit, ...mv(this.edit) }; } this.clip = null;
+  }
+  /** An open editor stays with its cell when someone else sorts; one selected cell does too. */
+  private followSort(p: Sorted) {
+    const to = sortedTo(p), mv = (q: Pos): Pos => { const [i, k] = p.axis === 'row' ? [q.r, q.c] : [q.c, q.r]; return k < p.lo || k > p.hi ? q : p.axis === 'row' ? { r: to(i), c: q.c } : { r: q.r, c: to(i) }; };
+    if (this.edit && this.edit.sheet === this.sheet) this.edit = { ...this.edit, ...mv(this.edit) }; if (this.single) { const a = mv(this.sel.active); this.sel = { ranges: [cellRange(a.r, a.c)], active: a, anchor: a }; } this.clip = null;
   }
 /** Several grids can show one workbook: undo restores the selection in the one used last. */
   private lead() {
@@ -171,12 +176,24 @@ export class Controller {
   }
   /** Run a mutation, turning engine errors into messages. */
   run(fn: () => void, repeatable = false): boolean {
-    this.lead(); const was = this.wb.version; try { const a = performance.now(); fn(); this.recalcMs = performance.now() - a; if (repeatable) this.lastCommand = fn; else if (this.wb.version !== was) this.lastCommand = null; this.notify(); return true; }
+    this.lead(); const was = this.wb.version, outer = this.acting; try { const a = performance.now(); this.acting = true; try { fn(); } finally { this.acting = outer; } this.recalcMs = performance.now() - a; if (repeatable) this.lastCommand = fn; else if (this.wb.version !== was) this.lastCommand = null; this.notify(); return true; }
     catch (e) {
       if (e instanceof E.EditError || e instanceof FormulaSyntaxError || (e instanceof Error && !(e instanceof TypeError) && !(e instanceof ReferenceError))) { this.options.onError?.(e.message); this.toast(e.message, 'error'); return false; }
       throw e;
     }
   }
+  private acting = false;
+  /** What a protected sheet or a read-only spreadsheet keeps commands from changing besides the cells. Changes made in code are free. */
+  private protect = (ops: readonly Op[]) => {
+    if (!this.acting) return; const no = () => { throw new E.EditError('This sheet is protected. Unprotect it on the Review tab to make changes.'); };
+    if (this.readOnly && ops.some((o) => o.t !== 'dims' && !(o.t === 'meta' && /^(zoom|freeze|gridlines|headings|showFormulas|showZeros)$/.test(o.k)))) throw new E.EditError('This spreadsheet is read-only.');
+    const lifted = new Set(ops.flatMap((o) => (o.t === 'meta' && o.k === 'protection' ? [o.sheet] : [])));
+    for (const o of ops) {
+      if (o.t !== 'meta' || o.auto || lifted.has(o.sheet)) continue; const p = this.wb.sheetById(o.sheet)?.meta.protection; if (!p) continue; const may = (k: keyof NonNullable<typeof p.allow>) => { if (!p.allow?.[k]) no(); }, js = JSON.stringify, filter = (a: any, b: any) => { if (js(a?.cols) !== js(b?.cols) || !a !== !b) may('filter'); else if (js(a?.sort) !== js(b?.sort)) may('sort'); };
+      if (o.k === 'drawings') may('objects'); else if (o.k === 'pivots') may('pivot'); else if (o.k === 'filter') filter(o.a, o.b);
+      else if (o.k === 'tables') { const a = (o.a ?? []) as Table[], b = (o.b ?? []) as Table[]; if (a.length !== b.length) no(); for (const t of b) { const w = a.find((x) => x.id === t.id); if (!w) { no(); return; } filter(w.filter, t.filter); const look = (x: Table) => js([x.name, x.style, x.banded, x.firstCol, x.lastCol, x.bandedCols, x.header, x.totals, x.columns.map((c) => [c.name, c.type, c.formula, c.total])]); if (look(w) !== look(t) && !(w.columns.length !== t.columns.length && (p.allow?.insertCols || p.allow?.deleteCols))) no(); } }
+    }
+  };
   /** Check read-only mode and sheet protection before changing ranges. */
   guard(ranges: Range[] = this.sel.ranges, sheet = this.sheet): boolean {
     if (this.readOnly) { this.toast('This spreadsheet is read-only.'); return false; }

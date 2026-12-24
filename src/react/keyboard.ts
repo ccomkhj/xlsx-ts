@@ -76,7 +76,7 @@ export function gridKey(c: Controller, e: KeyboardEvent): boolean {
 }
 function drawingKey(c: Controller, k: string, sh: boolean): boolean {
   const d = c.sheet.meta.drawings.find((x) => x.id === c.drawing); if (!d) return false;
-  const m = ARROW[k]; if (m) { const n = sh ? 10 : 1, s = c.sheet; if (c.readOnly) return true; const x = Math.max(0, s.colGeom.offset(d.anchor.c) + d.anchor.dx + m[1] * n), y = Math.max(0, s.rowGeom.offset(d.anchor.r) + d.anchor.dy + m[0] * n), cc = s.colGeom.indexAt(x), r = s.rowGeom.indexAt(y); c.updateDrawing(d.id, (o) => ({ ...o, anchor: { ...o.anchor, c: cc, r, dx: x - s.colGeom.offset(cc), dy: y - s.rowGeom.offset(r) } }), 'Move Object'); return true; }
+  const m = ARROW[k]; if (m) { const n = sh ? 10 : 1, s = c.sheet; if (c.readOnly || !c.allowed('objects')) return true; const x = Math.max(0, s.colGeom.offset(d.anchor.c) + d.anchor.dx + m[1] * n), y = Math.max(0, s.rowGeom.offset(d.anchor.r) + d.anchor.dy + m[0] * n), cc = s.colGeom.indexAt(x), r = s.rowGeom.indexAt(y); c.updateDrawing(d.id, (o) => ({ ...o, anchor: { ...o.anchor, c: cc, r, dx: x - s.colGeom.offset(cc), dy: y - s.rowGeom.offset(r) } }), 'Move Object'); return true; }
   if (k === 'Tab') { const l = c.sheet.meta.drawings, i = l.indexOf(d); c.drawing = l[(i + (sh ? l.length - 1 : 1)) % l.length].id; c.notify(); return true; }
   return false;
 }

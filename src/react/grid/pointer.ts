@@ -200,9 +200,8 @@ export class Pointer {
   /** Double-click on the fill handle: fill down as far as the neighbouring column goes. */
   private fillDown() {
     const { ctl, sheet: s } = this.v, g = ctl.range; if (g.r2 >= MAX_ROWS - 1) return;
-    const len = (c: number) => { if (c < 0 || s.value(g.r2 + 1, c) === null) return g.r2; return ctl.edge({ r: g.r2, c }, 1, 0).r; };
-    const under = s.value(g.r2 + 1, g.c1) !== null; let to = under ? ctl.edge({ r: g.r2 + 1, c: g.c1 }, 1, 0).r : Math.max(len(g.c1 - 1), g.c1 ? 0 : g.r2);
-    if (to <= g.r2) to = len(g.c2 + 1); if (to <= g.r2) { const reg = s.currentRegion(g.r1, g.c1); to = reg.r2; }
+    const under = s.value(g.r2 + 1, g.c1) !== null; let to = under ? ctl.edge({ r: g.r2 + 1, c: g.c1 }, 1, 0).r : s.currentRegion(g.r1, g.c1).r2; // blanks in the neighbouring column don't end the data
+    if (!under) for (let c = g.c1; c <= g.c2; c++) { const n = ctl.edge({ r: g.r2 + 1, c }, 1, 0).r; if (n <= to && s.value(n, c) !== null) to = n - 1; }
     if (to > g.r2 && to < MAX_ROWS - 1) ctl.fillTo({ ...g, r2: to });
   }
 

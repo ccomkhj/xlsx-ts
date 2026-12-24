@@ -4,7 +4,7 @@ import { anchorRule, EditError, deleteAxis, moveRange, setFormula, setValue, shi
 import { refRange, walkAst, type Formula } from './formula/formula.js';
 import type { Scalar } from './formula/values.js';
 import { coerceField, isReadOnlyField, isTextField, linkKey, linkName, linksOf, nowSerial, relationFormula, setLinks, splitMulti, splitLinks, targetIndex } from './fields.js';
-import type { AutoFilter, DefinedName, FieldOptions, FieldType, Table, TableColumn, TableView } from './model.js';
+import type { AutoFilter, DefinedName, FieldOptions, FieldType, Table, TableColumn, TableView, ViewFilterGroup } from './model.js';
 import { renamePivotField } from './pivot.js';
 import type { Sheet } from './sheet.js';
 import { uid, type Op, type Workbook } from './workbook.js';
@@ -82,6 +82,7 @@ export function renameTable(s: Sheet, id: string, name: string) {
 export const placeName = (wb: Workbook, ref: string, from: { r: number; c: number }, to: { r: number; c: number }) => anchorRule(wb, { formula: ref }, { r1: from.r, c1: from.c }, { r1: to.r, c1: to.c }).formula;
 /** Replace a defined name by another definition; formulas, rules and charts that use it follow a new name. */
 export function updateName(wb: Workbook, old: DefinedName, now: DefinedName) {
+  if (now.name !== old.name && !validName(now.name)) throw new EditError(`"${now.name}" can't be used as a name. Names start with a letter, contain no spaces and can't look like a cell reference.`);
   const lo = old.name.toLowerCase(), esc = old.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), call = new RegExp(`"(?:[^"]|"")*"|(?<![\\w.\\\\])${esc}(?=\\s*\\()`, 'gi');
   /** The name as seen from a sheet: one of its own comes before one of the workbook. */
   const mine = (sheet: number) => (wb.meta.names.find((n) => n.name.toLowerCase() === lo && n.scope === sheet) ?? wb.meta.names.find((n) => n.name.toLowerCase() === lo && n.scope === undefined)) === old;
@@ -92,6 +93,14 @@ export function updateName(wb: Workbook, old: DefinedName, now: DefinedName) {
     });
     const at = wb.meta.names.findIndex((n) => n.name.toLowerCase() === lo && n.scope === old.scope), ref = wb.meta.names[at]?.ref; if (at >= 0) wb.setWb('names', wb.meta.names.map((n, i) => (i === at ? { ...now, ref: now.ref === old.ref ? ref! : now.ref } : n)));
   });
+}
+/** Bring formulas up to date that still use a name, table or column by the name it had before. Does nothing while something has the old name. */
+export function renameRefs(wb: Workbook, r: { k: 'name' | 'table' | 'field'; from: string; to: string; table?: string }) {
+  const lo = r.from.toLowerCase(), has = (n: string) => wb.meta.names.some((x) => x.name.toLowerCase() === n.toLowerCase()); if (lo === r.to.toLowerCase()) return;
+  if (r.k === 'name') { if (!has(r.from) && has(r.to)) mapAll(wb, (f) => f.mapOps((o) => (o.t === 'name' && o.name.toLowerCase() === lo ? { ...o, name: r.to } : o))); return; }
+  if (r.k === 'table') { if (!wb.tableByName(r.from) && wb.tableByName(r.to)) mapAll(wb, (f) => f.mapOps((o) => (o.t === 'sref' && o.table.toLowerCase() === lo ? { ...o, table: r.to } : o))); return; }
+  const t = wb.tableByName(r.table ?? ''), col = (n: string) => t!.columns.some((c) => c.name.toLowerCase() === n.toLowerCase()); if (!t || col(r.from) || !col(r.to)) return; const s = wb.sheets.find((x) => x.meta.tables.some((q) => q.id === t.id))!;
+  renameSrefs(s, t, (x) => { const a = x.c1?.toLowerCase() === lo, b = x.c2?.toLowerCase() === lo; return a || b ? { ...x, c1: a ? r.to : x.c1, c2: b ? r.to : x.c2 } : x; });
 }
 type MapFormula = (f: Formula, sh: Sheet, r: number, c: number, /** Has a place on the sheet: a cell, a rule or a calculated column. */ cell: boolean) => Formula;
 /** Rewrite every formula of a workbook, also those kept as text in names, calculated columns, rules, charts, sparklines and pivots. `cells` false leaves the cells to the caller. */
@@ -162,10 +171,11 @@ export function renameColumn(s: Sheet, id: string, colId: string, name: string) 
       const lo = old.toLowerCase();
       renameSrefs(s, t, (x) => { const a = x.c1?.toLowerCase() === lo, b = x.c2?.toLowerCase() === lo; return a || b ? { ...x, c1: a ? name : x.c1, c2: b ? name : x.c2 } : x; });
       const ren = (n: string | undefined) => (n === old ? name : n);
+      const renamed = (g: ViewFilterGroup): ViewFilterGroup => ({ ...g, items: g.items.map((q) => ('items' in q ? renamed(q) : { ...q, column: ren(q.column)! })) }), keyed = <T>(o: Record<string, T> | undefined) => o && Object.fromEntries(Object.entries(o).map(([k, x]) => [ren(k)!, x]));
       const cur = getTable(s, id)!;
       updateTable(s, id, {
         columns: cur.columns.map((c, k) => (k === i ? { ...c, name } : c.options?.linkColumn === old ? { ...c, options: { ...c.options, linkColumn: name } } : c)),
-        views: cur.views?.map((v) => ({ ...v, stackBy: ren(v.stackBy), dateColumn: ren(v.dateColumn), endColumn: ren(v.endColumn), cover: ren(v.cover), colorBy: ren(v.colorBy), sorts: v.sorts?.map((q) => ({ ...q, column: ren(q.column)! })), groupBy: v.groupBy?.map((q) => ({ ...q, column: ren(q.column)! })), hidden: v.hidden?.map((q) => ren(q)!), order: v.order?.map((q) => ren(q)!) })),
+        views: cur.views?.map((v) => ({ ...v, stackBy: ren(v.stackBy), dateColumn: ren(v.dateColumn), endColumn: ren(v.endColumn), cover: ren(v.cover), colorBy: ren(v.colorBy), filter: v.filter && renamed(v.filter), summaries: keyed(v.summaries), widths: keyed(v.widths), form: v.form && { ...v.form, ...(v.form.fields ? { fields: v.form.fields.map((q) => ren(q)!) } : {}), ...(v.form.required ? { required: v.form.required.map((q) => ren(q)!) } : {}) }, sorts: v.sorts?.map((q) => ({ ...q, column: ren(q.column)! })), groupBy: v.groupBy?.map((q) => ({ ...q, column: ren(q.column)! })), hidden: v.hidden?.map((q) => ren(q)!), order: v.order?.map((q) => ren(q)!) })),
       });
       for (const sh of s.wb.sheets) if (sh.meta.tables.some((q) => q.columns.some((c) => c.options?.targetColumn === old && targetOf(q, c) === t.name))) s.wb.setMeta(sh, 'tables', sh.meta.tables.map((q) => ({ ...q, columns: q.columns.map((c) => (c.options?.targetColumn === old && targetOf(q, c) === t.name ? { ...c, options: { ...c.options, targetColumn: name } } : c)) })));
     }
@@ -502,6 +512,10 @@ export function setColumnType(s: Sheet, id: string, colId: string, type: FieldTy
       if (x?.f && type !== 'formula') setValue(s, r, c, v);
       const txt = shown[r - d.r1];
       if (renamed.size && typeof v === 'string') { const n = renAll(was.type === 'multiSelect' ? splitMulti(v) : [v]).join(', '); if (n !== v) setValue(s, r, c, n || null); continue; }
+      if (/Select$/.test(type ?? '') && !renamed.size && txt) { const by = new Map((col.options?.options ?? []).map((o) => [o.name.toLowerCase(), o.name])), n = (type === 'multiSelect' ? splitMulti(v) : [txt]).map((q) => by.get(q.toLowerCase()) ?? q).join(', '); if (n && n !== v) setValue(s, r, c, n); continue; } // written as the option is
+      if (typeof v === 'boolean' && /^(number|currency|percent|rating|progress|duration)$/.test(type ?? '')) { setValue(s, r, c, +v); continue; }
+      if (typeof v === 'number' && type === 'rating') { const n = Math.max(0, Math.min(options.max ?? 5, Math.round(v))) || null; if (n !== v) setValue(s, r, c, n); continue; }
+      if (typeof v === 'number' && type === 'date' && v % 1) { setValue(s, r, c, Math.floor(v)); continue; }
       if (type === 'checkbox') setValue(s, r, c, v === true || (typeof v === 'number' && v !== 0) || /^(true|yes|y|x|1|checked|✓|✔)$/i.test(txt));
       else if (/^(autoNumber|createdTime|modifiedTime|createdBy|modifiedBy)$/.test(type ?? '')) setValue(s, r, c, null);
       else if (isTextField(type) && typeof v !== 'string' && v !== null) setValue(s, r, c, v === false ? null : txt);

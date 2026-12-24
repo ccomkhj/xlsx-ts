@@ -1,5 +1,5 @@
 import type { Range } from './address.js';
-import { applyChange, checkChange, encode, rebaseHistory, splicesOf, transform, type Change, type Splice } from './change.js';
+import { applyChange, between, checkChange, encode, linesOf, mend, rebaseHistory, splicesOf, transform, type Change, type Shift } from './change.js';
 import { fromJSON, toJSON, type WorkbookJSON } from './io/json.js';
 import { isPeer } from './shape.js';
 import { Workbook, type ChangeEvent, type Op } from './workbook.js';
@@ -9,7 +9,7 @@ interface Edit { client: string; n: number; base: number; changes: Change[] }
 export interface Peer { id: string; name: string; color: string; sheet?: number; ranges?: Range[] }
 type ToHost = { t: 'hello'; peer: Peer; /** Proves that a returning client is the same one. */ key: string; seq: number; doc?: string } | ({ t: 'edit' } & Edit) | { t: 'at'; peer: Peer };
 type ToClient = { t: 'doc'; doc: string; seq: number; json: WorkbookJSON; last: number } | { t: 'log'; seq: number; edits: Edit[] } | ({ t: 'edit'; seq: number } & Edit) | { t: 'at'; peer: Peer } | { t: 'peers'; peers: Peer[] } | { t: 'left'; id: string } | { t: 'refused'; n: number; message: string } | { t: 'taken' };
-interface Logged { seq: number; client: string; splices: Splice[] }
+interface Logged { seq: number; client: string; splices: Shift[] }
 
 /** Put an edit after everything that was accepted since its author last looked. */
 function settle(e: Edit, log: Logged[]): Change[] {
@@ -62,10 +62,11 @@ export class Collab {
     switch (m.t) {
       case 'doc': {
         // edits made offline are kept and sent again on top, unless the host already has them
-        const keep = this.pending.filter((p) => !(this.sent && p.n === this.sent.n && m.last >= this.sent.n)); this.busy = true; const wb = this.workbook;
+        const keep = this.pending.filter((p) => !(this.sent && p.n === this.sent.n && m.last >= this.sent.n)); this.busy = true; const wb = this.workbook; let l: Shift[] = [];
         try {
-          fromJSON(m.json, wb); this.seed(); this.doc = m.doc; this.seq = m.seq; this.log = []; this.sent = null; this.pending = [];
-          for (const k of keep) { const ops = wb.capture(() => applyChange(wb, k.change)); if (ops.length) { wb.announce(ops, 'Edit', 'remote'); this.pending.push({ change: encode(wb, ops), ops, n: 0 }); } }
+          if (keep.length) for (const p of this.pending.slice().reverse()) wb.rollback(p.ops); const was = keep.length ? linesOf(wb) : null;
+          fromJSON(m.json, wb); if (was) l = between(was, linesOf(wb)); /* the host may have started anew: rows have moved since */ this.seed(); this.doc = m.doc; this.seq = m.seq; this.log = []; this.sent = null; this.pending = [];
+          for (const k of keep) { const [c, n] = transform(k.change, l); l = n; const ops = wb.capture(() => applyChange(wb, c)); if (ops.length) { wb.announce(ops, 'Edit', 'remote'); this.pending.push({ change: encode(wb, ops), ops, n: 0 }); } }
         } finally { this.busy = false; }
         this.online(); break;
       }
@@ -91,11 +92,12 @@ export class Collab {
       for (const p of wait.slice().reverse()) wb.rollback(p.ops);
       const ops: Op[] = []; for (const c of changes) ops.push(...wb.capture(() => applyChange(wb, c)));
       for (const p of wait) p.ops = wb.capture(() => applyChange(wb, p.change));
-      for (const s of l) ops.push({ t: 'splice', sheet: s[0], axis: s[1], at: s[2], n: s[3] });
-      wb.announce(ops.filter((o, i) => o.t !== 'splice' || i >= ops.length - l.length), 'Edit by ' + (this.peers.find((p) => p.id === e.client)?.name ?? 'someone else'), 'remote');
+      const fix = wait.length ? wb.capture(() => { for (const p of wait) mend(wb, p.change, changes); }) : []; if (fix.length) { this.pending.push({ change: encode(wb, fix), ops: fix, n: 0 }); }
+      const all: Op[] = [...ops.filter((o) => o.t !== 'splice').map((o) => (o.t === 'cells' && o.sorted ? { ...o, sorted: undefined } : o)), ...fix, ...l.map((s): Op => (Array.isArray(s) ? { t: 'splice', sheet: s[0], axis: s[1], at: s[2], n: s[3] } : { t: 'cells', sheet: s.sheet, ch: [], sorted: s }))];
+      wb.announce(all, 'Edit by ' + (this.peers.find((p) => p.id === e.client)?.name ?? 'someone else'), 'remote');
     } finally { this.busy = false; }
   }
-  private history(l: Splice[]) { rebaseHistory(this.workbook, l); }
+  private history(l: Shift[]) { rebaseHistory(this.workbook, l); }
 }
 
 interface Link<User> { send: (m: string) => void; user?: User; peer?: Peer }

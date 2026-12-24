@@ -21,7 +21,7 @@ export function Panels() {
   useEffect(() => {
     const w = was.current, moved = w.sel !== c.sel || w.sheet !== c.sheet; if (!moved) return; was.current = { sel: c.sel, sheet: c.sheet };
     const at = pivotAt(c), now = c.panel, open = now?.type === 'pivot'; if (c.dialog || c.edit) return;
-    if (at && open && now!.id !== at.id) c.panel = { ...now!, id: at.id }; else if (at && !now && c.ui.fields && !c.readOnly && (c.view?.width ?? 0) > 640) c.panel = { type: 'pivot', id: at.id, auto: true }; else if (!at && open && now!.auto) c.panel = null; else return; c.notify();
+    if (at && open && now!.id !== at.id) c.panel = { ...now!, id: at.id }; else if (at && !now && c.ui.fields && !c.readOnly && (!c.sheet.meta.protection || c.sheet.meta.protection.allow?.pivot) && (c.view?.width ?? 0) > 640) c.panel = { type: 'pivot', id: at.id, auto: true }; else if (!at && open && now!.auto) c.panel = null; else return; c.notify();
   });
   if (!p) return null; const close = () => { if (p.type === 'pivot') c.ui = { ...c.ui, fields: false }; c.panel = null; c.notify(); c.focus(); }, body = { find: () => <Find c={c} replace={!!p.replace} />, comments: () => <Comments c={c} />, chart: () => <ChartPanel key={p.id} c={c} id={p.id} close={close} />, pivot: () => <PivotPanel key={p.id} c={c} id={p.id} close={close} />, shape: () => <ShapePanel c={c} id={p.id} />, history: () => <History c={c} /> }[p.type]; if (!body) return null;
   const title = { find: p.replace ? 'Find and replace' : 'Find', comments: 'Comments', chart: 'Chart', pivot: 'PivotTable fields', shape: 'Format shape', history: 'Recent changes' }[p.type as 'find'];
