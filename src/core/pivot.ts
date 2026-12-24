@@ -480,6 +480,30 @@ function stylePatch(c: PivotCell, r: number, res: PivotResult): StylePatch | nul
   else if (line?.kind === 'subtotal') p.bt = { style: 'hair', color: LINE };
   return Object.keys(p).length ? p : null;
 }
+/** Names of the rows and columns of a rendered pivot that stay the same when its data changes. `all` holds the names for every line of a kind. */
+function lineNames(p: Pivot, res: PivotResult) {
+  const part = (l: PivotLine) => l.kind + '\u0001' + l.path.join('\u0001'), caps = p.values.map(pivotValueName), of = (l: PivotLine) => (l.value === undefined ? '' : '\u0002' + caps[l.value] + '\u0002'.repeat(caps.slice(0, l.value).filter((x) => x === caps[l.value!]).length));
+  const side = (n: number, at: number, head: string, l: PivotLine[]) => Array.from({ length: n }, (_, i) => { const x = l[i - at]; return x ? { key: part(x) + of(x), all: '*' + x.kind + x.depth + of(x) } : { key: head + i, all: '' }; });
+  return { rows: side(res.rows, res.bodyRow, 'h', res.rowLines), cols: side(res.cols, res.bodyCol, 'l', res.colLines) };
+}
+/** Remember formatting put on the cells of PivotTables, so that a refresh keeps it. Null forgets it. */
+export function formatPivots(s: Sheet, ranges: Range[], patch: StylePatch | null) {
+  let any = false; const next = s.meta.pivots.map((p) => {
+    const e = p.extent; if (!e || !ranges.some((g) => intersects(g, e))) return p;
+    let res: PivotResult; try { res = computePivot(s.wb, p, s); } catch { return p; } if (res.rows !== e.r2 - e.r1 + 1 || res.cols !== e.c2 - e.c1 + 1) return p; // the source changed and no longer fits what is shown
+    const names = lineNames(p, res), formats = [...(p.formats ?? [])];
+    const pick = (l: { key: string; all: string }[], a: number, b: number) => { const on = l.slice(a, b + 1), count = (q: typeof l) => { const m = new Map<string, number>(); for (const x of q) if (x.all) m.set(x.all, (m.get(x.all) ?? 0) + 1); return m; }, have = count(on), total = count(l); return [...new Set(on.map((x) => (x.all && total.get(x.all)! > 1 && have.get(x.all) === total.get(x.all) ? x.all : x.key)))]; };
+    for (const g of ranges) {
+      if (!intersects(g, e)) continue;
+      const rows = pick(names.rows, Math.max(g.r1, e.r1) - e.r1, Math.min(g.r2, e.r2) - e.r1), cols = pick(names.cols, Math.max(g.c1, e.c1) - e.c1, Math.min(g.c2, e.c2) - e.c1), same = (f: { rows: string[]; cols: string[] }) => f.rows.length === rows.length && f.cols.length === cols.length && f.rows.every((x, i) => x === rows[i]) && f.cols.every((x, i) => x === cols[i]);
+      if (rows.length + cols.length > 5000) continue;
+      if (!patch) { if (!formats.length) continue; for (let i = formats.length - 1; i >= 0; i--) if (same(formats[i])) formats.splice(i, 1); if (formats.length) formats.push({ rows, cols, style: null }); any = true; continue; }
+      const last = formats[formats.length - 1]; if (last?.style && same(last)) formats[formats.length - 1] = { rows, cols, style: { ...last.style, ...patch } }; else formats.push({ rows, cols, style: patch }); any = true;
+    }
+    return { ...p, formats: formats.length ? formats : undefined };
+  });
+  if (any) s.wb.setMeta(s, 'pivots', next);
+}
 const sameScalar = (a: Scalar, b: Scalar) => a === b || (a instanceof CellError && b instanceof CellError && a.code === b.code);
 
 /**
@@ -506,13 +530,15 @@ export function renderPivot(wb: Workbook, sheet: Sheet, pivot: Pivot, opts: { /*
       sheet.each(old, (_, r, c) => { if (!inRange(g, r, c)) gone.push([r, c]); });
       for (const [r, c] of gone) wb.putCell(sheet, r, c, undefined);
     }
-    const ids = new Map<string, number>();
+    const ids = new Map<string, number>(), looks = pivot.formats ?? [], names = looks.length ? lineNames(pivot, res) : null, hits = (l: { key: string; all: string }[], k: 'rows' | 'cols') => { const sets = looks.map((f) => new Set(f[k])); return l.map((x) => new Set(sets.flatMap((q, i) => (q.has(x.key) || (x.all && q.has(x.all)) ? [i] : [])))); };
+    const onRow = names && hits(names.rows, 'rows'), onCol = names && hits(names.cols, 'cols');
     for (let i = 0; i < res.rows; i++) for (let j = 0; j < res.cols; j++) {
       const c = res.cells[i][j], r = g.r1 + i, k = g.c1 + j, was = sheet.cell(r, k);
       const pt = c ? stylePatch(c, i, res) : null, v = c?.v ?? null, base = inOld(r, k) || !was ? 0 : was.s;
-      if (v === null && !pt) { if (was && inOld(r, k)) wb.putCell(sheet, r, k, undefined); continue; }
+      const own = onRow ? [...onRow[i]].filter((n) => onCol![j].has(n)) : [];
+      if (v === null && !pt && !own.length) { if (was && inOld(r, k)) wb.putCell(sheet, r, k, undefined); continue; }
       let s = base;
-      if (pt) { const key = base + JSON.stringify(pt); s = ids.get(key) ?? -1; if (s < 0) ids.set(key, (s = wb.styles.patch(base, pt))); }
+      if (pt || own.length) { const key = base + JSON.stringify(pt) + own.join(); s = ids.get(key) ?? -1; if (s < 0) { const plain = pt ? wb.styles.patch(base, pt) : base; s = plain; for (const n of own) s = looks[n].style ? wb.styles.patch(s, looks[n].style!) : plain; ids.set(key, s); } }
       if (was && !was.f && !was.p && !was.x && was.s === s && sameScalar(was.v, v)) continue;
       wb.putCell(sheet, r, k, { v, s });
     }
@@ -533,7 +559,13 @@ export function renderPivot(wb: Workbook, sheet: Sheet, pivot: Pivot, opts: { /*
 export function savePivot(wb: Workbook, sheet: Sheet, pivot: Pivot): Pivot {
   wb.afterLoad(() => { refreshPivots(wb, sheet); }, sheet); // formulas in the source have no results yet while a workbook is being built
   return wb.transact('Pivot Table', () => {
-    const known = sheet.meta.pivots.find((x) => x.id === pivot.id), p = renderPivot(wb, sheet, { ...pivot, extent: pivot.extent ?? known?.extent });
+    const known = sheet.meta.pivots.find((x) => x.id === pivot.id);
+    if (known && known.values !== pivot.values) { // a field sorted by a value follows that value, or goes back to its own order when it is gone
+      const was = new Set([...known.rows, ...known.cols].map((f) => f.sort)), at = (by: number) => { const i = pivot.values.indexOf(known.values[by]); return i >= 0 ? i : pivot.values.length === known.values.length && pivot.values[by].field === known.values[by].field ? by : -1; };
+      const fix = (l: PivotField[]) => l.map((f) => { if (typeof f.sort !== 'object' || !was.has(f.sort)) return f; const by = at(f.sort.by); return by === f.sort.by ? f : { ...f, sort: by < 0 ? undefined : { ...f.sort, by } }; });
+      pivot = { ...pivot, rows: fix(pivot.rows), cols: fix(pivot.cols) };
+    }
+    const p = renderPivot(wb, sheet, { ...pivot, extent: pivot.extent ?? known?.extent });
     wb.setMeta(sheet, 'pivots', known ? sheet.meta.pivots.map((x) => (x.id === p.id ? p : x)) : [...sheet.meta.pivots, p]);
     return p;
   });

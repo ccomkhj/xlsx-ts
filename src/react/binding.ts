@@ -17,7 +17,7 @@ export interface Column<Row extends object = any> {
   readOnly?: boolean;
 }
 export interface RowsChange<Row extends object = any> { label: string; added: Row[]; updated: Row[]; removed: Row[] }
-interface Props { rows?: readonly any[]; columns?: readonly Column[]; onRowsChange?: (rows: any[], change: RowsChange) => void | false; getRowId?: (row: any) => string | number }
+interface Props { rows?: readonly any[]; columns?: readonly Column[]; onRowsChange?: (rows: any[], change: RowsChange) => void | false | Promise<void>; getRowId?: (row: any) => string | number }
 export interface RowBinding { sync(): void; /** Columns a copy of a record leaves empty: its id and what can't be edited. */ unique(): string[]; home(c: Controller): void; dispose(): void }
 
 const ZONE = /Z|[+-]\d\d:?\d\d$/;

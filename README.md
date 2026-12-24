@@ -224,7 +224,7 @@ new WebSocketServer({ port: 4000 }).on('connection', async (ws, req) => {
 | Prop | |
 |---|---|
 | `defaultValue`, `workbook` | Initial content, or a `Workbook` you own |
-| `rows`, `columns`, `onRowsChange`, `getRowId` | Bind an array of records; return `false` from `onRowsChange` to refuse an edit |
+| `rows`, `columns`, `onRowsChange`, `getRowId` | Bind an array of records; return `false` from `onRowsChange` to refuse an edit. The function may be `async`, but only a `false` returned directly refuses |
 | `collab`, `cursors` | Live editing, or only other people's selections |
 | `onChange`, `onSelectionChange`, `onSave`, `onOpen`, `onError`, `onButton`, `onReady` | Events |
 | `uploadFile`, `maxFileSize` | Attachment storage |

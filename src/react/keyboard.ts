@@ -28,8 +28,10 @@ export function gridKey(c: Controller, e: KeyboardEvent): boolean {
   switch (k) {
     case 'Tab': c.advance(0, sh ? -1 : 1); return true;
     case 'Enter': if (alt) return go('repeat'); if (ctrl) return true; if (c.drawing) { return go('editChart'); } { const f = fieldAt(s, c.sel.active.r, c.sel.active.c); if (f?.type === 'attachment' && c.single && !sh) return go('openCell'); } if (c.ants && !sh && !c.readOnly) { c.paste(); c.clip = null; c.notify(); return true; } c.advance(sh ? -1 : 1, 0); return true;
-    case 'Escape':
-      if (c.menu) c.closeMenu(); else if (c.ants) c.clip = null; else if (c.painter) c.painter = null; else if (c.drawing) c.drawing = null; else if (c.traces.length) c.traces = []; else if (c.panel?.type === 'find') c.panel = null; c.extend = 'off'; c.endMode = false; c.notify(); return true;
+    case 'Escape': {
+      const idle = !c.menu && !c.ants && !c.painter && !c.drawing && !c.traces.length && c.panel?.type !== 'find' && c.extend === 'off' && !c.endMode; // then the key belongs to the page, e.g. a modal around the spreadsheet
+      if (c.menu) c.closeMenu(); else if (c.ants) c.clip = null; else if (c.painter) c.painter = null; else if (c.drawing) c.drawing = null; else if (c.traces.length) c.traces = []; else if (c.panel?.type === 'find') c.panel = null; c.extend = 'off'; c.endMode = false; c.notify(); return !idle;
+    }
     case 'Delete': if (ctrl) return false; return go('clear');
     case 'Backspace': if (c.drawing) return go('clear'); if (ctrl) { c.reveal(c.sel.active); return true; } if (sh) { c.selectCell(c.sel.active.r, c.sel.active.c); return true; } c.startEdit({ text: '', mode: 'enter' }); return true;
     case 'Home': { const f = s.meta.freeze, r = ctrl ? s.rowGeom.step(f.r - 1, 1) : c.focusCell.r, col = s.colGeom.step(f.c - 1, 1); if (far) c.extendTo(ctrl ? r : c.focusCell.r, col); else c.selectCell(ctrl ? r : c.sel.active.r, col); return true; }

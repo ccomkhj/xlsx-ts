@@ -127,24 +127,24 @@ export interface Validation {
 
 /** Position anchored to a cell with pixel offsets (at 100% zoom). */
 export interface Anchor { r: number; c: number; dx: number; dy: number; w: number; h: number }
-export type ChartType = 'column' | 'columnStacked' | 'column100' | 'bar' | 'barStacked' | 'bar100' | 'line' | 'lineStacked' | 'lineSmooth' | 'area' | 'areaStacked' | 'area100'
+export type ChartType = 'column' | 'columnStacked' | 'column100' | 'bar' | 'barStacked' | 'bar100' | 'line' | 'lineStacked' | 'line100' | 'lineSmooth' | 'area' | 'areaStacked' | 'area100'
   | 'pie' | 'doughnut' | 'scatter' | 'scatterLine' | 'bubble' | 'radar' | 'radarFilled' | 'combo' | 'waterfall' | 'funnel' | 'treemap' | 'histogram' | 'boxplot' | 'candlestick' | 'heatmap' | 'gauge';
 export interface ChartSeries {
   /** Reference texts such as `Sheet1!$B$1`, or a literal name. */
   name?: string; values: string; categories?: string; sizes?: string;
-  color?: string; type?: 'column' | 'line' | 'area' | 'scatter'; secondary?: boolean; trendline?: 'linear' | 'exponential' | 'polynomial' | 'movingAverage' | 'logarithmic' | 'power'; labels?: boolean; marker?: boolean; smooth?: boolean;
+  color?: string; type?: 'column' | 'line' | 'area' | 'scatter'; secondary?: boolean; trendline?: 'linear' | 'exponential' | 'polynomial' | 'movingAverage' | 'logarithmic' | 'power'; /** Order of a polynomial trendline (2 to 6), or periods of a moving average; 2 when missing. */ trendN?: number; labels?: boolean; marker?: boolean; smooth?: boolean;
 }
 export interface AxisOptions { title?: string; min?: number; max?: number; format?: string; gridlines?: boolean; hidden?: boolean; log?: boolean; reverse?: boolean }
 export interface ChartSpec {
   type: ChartType; series: ChartSeries[]; title?: string; subtitle?: string;
   legend?: 'top' | 'right' | 'bottom' | 'left' | 'none'; xAxis?: AxisOptions; yAxis?: AxisOptions; y2Axis?: AxisOptions;
-  labels?: boolean; palette?: string[]; background?: string; doughnutHole?: number;
+  labels?: boolean; palette?: string[]; background?: string; doughnutHole?: number; /** Combo charts: put the columns (or the areas, without columns) on top of each other. */ stack?: 'stacked' | 'percent';
   /** Source range used by the chart editor, when the series were derived from one. */
   source?: string; seriesIn?: 'rows' | 'cols';
 }
-export type Drawing = { id: string; anchor: Anchor; name?: string; z?: number; alt?: string } & (
+export type Drawing = { id: string; anchor: Anchor; name?: string; z?: number; alt?: string; /** Address opened by a click; `#Sheet2!A1` for a place in the workbook. */ link?: string; /** Pictures and shapes: degrees clockwise, and mirroring. */ rot?: number; flipH?: boolean; flipV?: boolean } & (
   | { kind: 'chart'; chart: ChartSpec }
-  | { kind: 'image'; src: string }
+  | { kind: 'image'; src: string; /** Parts cut off at the left, top, right and bottom, from 0 to 1. */ crop?: [number, number, number, number] }
   | { kind: 'shape'; shape: 'rect' | 'roundRect' | 'ellipse' | 'line' | 'arrow' | 'text'; text?: string; fill?: string; stroke?: string; strokeWidth?: number; style?: Style }
   | { kind: 'slicer'; slicer: SlicerSpec }
 );
@@ -163,6 +163,8 @@ export interface Pivot {
   slices?: { field: string; values: string[] }[];
   /** Calculated fields: formulas over the sums of source fields, e.g. `=Profit/Sales` or `='Unit price'*Units`. Use them in `values`. */
   calcs?: { name: string; formula: string }[];
+  /** Formatting put on its cells, kept when it is refreshed. Lines are named by their items. A null style brings back the standard look. */
+  formats?: { rows: string[]; cols: string[]; style: StylePatch | null }[];
   /** Extent of the last rendering, cleared on refresh. */
   extent?: Range;
 }
@@ -180,7 +182,10 @@ export interface SheetMeta {
   protection?: Protection | null; gridlines: boolean; headings: boolean; zoom: number; showFormulas?: boolean; showZeros?: boolean; rtl?: boolean;
   defaultRowHeight: number; defaultColWidth: number;
   summaryBelow?: boolean; summaryRight?: boolean;
-  print?: { orientation?: 'portrait' | 'landscape'; paper?: number; area?: Range; titleRows?: [number, number]; titleCols?: [number, number]; scale?: number; fitWidth?: number; fitHeight?: number; gridlines?: boolean; headings?: boolean; margins?: { l: number; r: number; t: number; b: number }; header?: string; footer?: string; breaks?: number[] };
+  print?: { orientation?: 'portrait' | 'landscape'; paper?: number; area?: Range; titleRows?: [number, number]; titleCols?: [number, number]; scale?: number; fitWidth?: number; fitHeight?: number; gridlines?: boolean; headings?: boolean; margins?: { l: number; r: number; t: number; b: number; /** Distance of the header and the footer from the edge. */ header?: number; footer?: number }; header?: string; footer?: string; breaks?: number[];
+    /** Print areas after the first one; each starts a new page. */ areas?: Range[]; /** Columns that start a new page. */ colBreaks?: number[];
+    centerH?: boolean; centerV?: boolean; /** Print pages to the right before those below. */ over?: boolean; /** Number of the first page. */ firstPage?: number; blackWhite?: boolean;
+    /** Another header and footer on the first page, or on even pages. */ first?: { header?: string; footer?: string }; even?: { header?: string; footer?: string } };
 }
 export interface DefinedName { name: string; /** Formula text without `=`. */ ref: string; /** Sheet id for sheet-scoped names. */ scope?: number; comment?: string; hidden?: boolean }
 export interface WorkbookMeta {

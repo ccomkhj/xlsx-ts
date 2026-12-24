@@ -1,6 +1,7 @@
 import { unzipSync } from 'fflate';
 import { colIndex, inRange, MAX_COLS, MAX_ROWS, parseCell, parseRange, type Range } from '../address.js';
 import { displayText, fieldFormat } from '../display.js';
+import { anchorRule, corner } from '../edit.js';
 import { ERR, errorFromCode, type CellError } from '../errors.js';
 import { walkAst, type Formula } from '../formula/formula.js';
 import { getFunction } from '../formula/registry.js';
@@ -52,7 +53,7 @@ function rels(zip: Zip, owner: string): Map<string, Rel> {
   const k = owner.lastIndexOf('/') + 1, dir = owner.slice(0, k), out = new Map<string, Rel>();
   for (const n of zip.xml(`${dir}_rels/${owner.slice(k)}.rels`)?.all('Relationship') ?? []) {
     const external = n.a('TargetMode') === 'External', t = n.a('Target') ?? '', type = (n.a('Type') ?? '').replace(/^.*\//, '');
-    out.set(n.a('Id') ?? '', { type, external, target: external ? t : resolvePath(dir, t) });
+    out.set(n.a('Id') ?? '', { type, external, target: external || t[0] === '#' ? t : resolvePath(dir, t) });
   }
   return out;
 }
@@ -304,7 +305,7 @@ class Reader {
         for (const g of ranges) {
           if (!g) continue;
           const p = { ...s.meta.print };
-          if (kind === 'print_area') p.area ??= g; else if (g.c1 === 0 && g.c2 === MAX_COLS - 1) p.titleRows = [g.r1, g.r2]; else if (g.r1 === 0 && g.r2 === MAX_ROWS - 1) p.titleCols = [g.c1, g.c2];
+          if (kind === 'print_area') { if (p.area) p.areas = [...(p.areas ?? []), g]; else p.area = g; } else if (g.c1 === 0 && g.c2 === MAX_COLS - 1) p.titleRows = [g.r1, g.r2]; else if (g.r1 === 0 && g.r2 === MAX_ROWS - 1) p.titleCols = [g.c1, g.c2];
           this.wb.setMeta(s, 'print', p);
         }
         continue;
@@ -465,8 +466,8 @@ const password = (n: XNode, prefix: '' | 'workbook'): { hash?: string; salt?: st
 const CELL_ATTRS = ['r', 's', 't', 'cm', 'vm'] as const;
 /** Formulas that differ only by where they stand have the same key. Limited to texts whose references are easy to spot. */
 function fillKey(t: string, r: number, c: number): string | undefined {
-  if (t.length > 300 || /["'[\]!#]/.test(t)) return undefined;
-  const k = t.replace(/(?<![\w.\\$?])(\$?)([A-Z]{1,3})(\$?)(\d{1,7})(?![\w.(\\?])/g, (m, a: string, col: string, b: string, row: string) => (colIndex(col) >= MAX_COLS || +row > MAX_ROWS ? m : `{${a}${a ? col : colIndex(col) - c},${b}${b ? row : +row - 1 - r}}`));
+  if (t.length > 300 || /["'[\]!#]|[^\x00-\x7f]/.test(t)) return undefined;
+  const k = t.toUpperCase().replace(/(?<![\w.\\$?])(\$?)([A-Z]{1,3})(\$?)(\d{1,7})(?![\w.(\\?])/g, (m, a: string, col: string, b: string, row: string) => (colIndex(col) >= MAX_COLS || +row > MAX_ROWS ? m : `{${a}${a ? col : colIndex(col) - c},${b}${b ? row : +row - 1 - r}}`));
   return /(?<!\}):|:(?!\{)/.test(k) ? undefined : k; // whole columns and rows such as A:A move too, but hold no cell address
 }
 /** Tell the loader to calculate this cell although other cached values are trusted. */
@@ -684,7 +685,7 @@ class SheetReader {
       if (es === 'warning' || es === 'information') v.errorStyle = es;
       if (!n.bool('showInputMessage')) v.showPrompt = false;
       for (const k of ['errorTitle', 'error', 'promptTitle', 'prompt'] as const) { const t = text(k); if (t) v[k] = t; }
-      out.push(v);
+      out.push(anchorRule(this.wb, v, corner(ranges), ranges[0]));
     };
     for (const n of this.one('dataValidations')?.all('dataValidation') ?? []) attempt(() => add(n, n.c('formula1')?.text, n.c('formula2')?.text, n.a('sqref')));
     for (const e of this.ext) if (e.name === 'dataValidations') for (const n of e.all('dataValidation')) attempt(() => add(n, n.at('formula1', 'f')?.text, n.at('formula2', 'f')?.text, n.c('sqref')?.text));
@@ -702,7 +703,7 @@ class SheetReader {
       for (const n of b.all('cfRule')) attempt(() => {
         const id = n.c('extLst')?.find('id')?.text.trim().toUpperCase(), e = id ? x14.get(id) : undefined;
         if (id && e) linked.add(id);
-        const body = this.cfBody(n, ranges[0], e);
+        const body = this.cfBody(n, ranges, e);
         if (!body) return;
         const st = dxfs[n.num('dxfId') ?? -1]?.patch;
         list.push({ p: n.num('priority') ?? 1e6, rule: { ...body, id: uid(), ranges, ...(st && Object.keys(st).length ? { style: st } : {}), ...(n.bool('stopIfTrue') ? { stop: true } : {}) } });
@@ -712,7 +713,7 @@ class SheetReader {
     for (const b of blocks) {
       const ranges = sq(b.c('sqref')?.text);
       if (ranges.length) for (const n of b.all('cfRule')) if (!linked.has((n.a('id') ?? '').toUpperCase())) attempt(() => {
-        const body = this.cfBody(n, ranges[0], n.a('type') === 'dataBar' ? n : undefined), d = n.c('dxf'), st = d && dxfOf(d, this.rd.pal).patch;
+        const body = this.cfBody(n, ranges, n.a('type') === 'dataBar' ? n : undefined), d = n.c('dxf'), st = d && dxfOf(d, this.rd.pal).patch;
         if (body) list.push({ p: n.num('priority') ?? 1e6, rule: { ...body, id: uid(), ranges, ...(st && Object.keys(st).length ? { style: st } : {}), ...(n.bool('stopIfTrue') ? { stop: true } : {}) } });
       });
     }
@@ -725,7 +726,11 @@ class SheetReader {
     if (!n.bool('gte', true)) p.gte = false;
     return p;
   }
-  private cfBody(n: XNode, g: Range, x14: XNode | undefined): CfRuleBody | undefined {
+  /** The formulas in a file belong to the top left corner of all ranges together, ours to that of the first one. */
+  private cfBody(n: XNode, ranges: Range[], x14: XNode | undefined): CfRuleBody | undefined {
+    const g = corner(ranges), b = this.cfAt(n, g, x14); return b && anchorRule(this.wb, b, g, ranges[0]);
+  }
+  private cfAt(n: XNode, g: { r1: number; c1: number }, x14: XNode | undefined): CfRuleBody | undefined {
     const fx = [...n.all('formula').map((f) => f.text), ...n.all('f').map((f) => f.text)].map((t) => this.rd.formula(t.trim())), type = n.a('type'), pal = this.rd.pal;
     const expr = (): CfRuleBody | undefined => (fx[0] && attempt(() => this.wb.compile(fx[0], g.r1, g.c1)) ? { type: 'formula', formula: fx[0] } : undefined);
     switch (type) {
@@ -777,7 +782,8 @@ class SheetReader {
   private print() {
     const { s } = this, p: NonNullable<SheetMeta['print']> = { ...s.meta.print }, m = this.one('pageMargins'), g = this.one('pageSetup'), o = this.one('printOptions'), h = this.one('headerFooter'), fit = this.one('sheetPr')?.c('pageSetUpPr')?.bool('fitToPage');
     const mg = m && { l: m.num('left') ?? 0.7, r: m.num('right') ?? 0.7, t: m.num('top') ?? 0.75, b: m.num('bottom') ?? 0.75 };
-    if (mg && (mg.l !== 0.7 || mg.r !== 0.7 || mg.t !== 0.75 || mg.b !== 0.75)) p.margins = mg;
+    const hm = m && { header: m.num('header') ?? 0.3, footer: m.num('footer') ?? 0.3 }; if (mg && hm && (hm.header !== 0.3 || hm.footer !== 0.3)) Object.assign(mg, hm);
+    if (mg && ('header' in mg || mg.l !== 0.7 || mg.r !== 0.7 || mg.t !== 0.75 || mg.b !== 0.75)) p.margins = mg;
     const or = g?.a('orientation');
     if (or === 'landscape' || or === 'portrait') p.orientation = or;
     if (g?.num('paperSize')) p.paper = g.num('paperSize');
@@ -785,11 +791,20 @@ class SheetReader {
     if (fit) { p.fitWidth = g?.num('fitToWidth') ?? 1; p.fitHeight = g?.num('fitToHeight') ?? 1; }
     if (o?.bool('gridLines')) p.gridlines = true;
     if (o?.bool('headings')) p.headings = true;
+    if (o?.bool('horizontalCentered')) p.centerH = true;
+    if (o?.bool('verticalCentered')) p.centerV = true;
+    if (g?.a('pageOrder') === 'overThenDown') p.over = true;
+    if (g?.bool('blackAndWhite')) p.blackWhite = true;
+    if (g?.bool('useFirstPageNumber') && g.num('firstPageNumber') !== undefined) p.firstPage = g.num('firstPageNumber');
+    const other = (k: 'first' | 'even', on: string) => { if (!h?.bool(on)) return; const a = h.c(k + 'Header')?.text, b = h.c(k + 'Footer')?.text; p[k] = { ...(a ? { header: decodeX(a) } : {}), ...(b ? { footer: decodeX(b) } : {}) }; };
+    other('first', 'differentFirst'); other('even', 'differentOddEven');
     const hd = h?.c('oddHeader')?.text, ft = h?.c('oddFooter')?.text;
     if (hd) p.header = decodeX(hd);
     if (ft) p.footer = decodeX(ft);
     const br = (this.one('rowBreaks')?.all('brk') ?? []).map((b) => b.num('id') ?? 0).filter((b) => b > 0);
     if (br.length) p.breaks = br;
+    const cb = (this.one('colBreaks')?.all('brk') ?? []).map((b) => b.num('id') ?? 0).filter((b) => b > 0 && b < MAX_COLS);
+    if (cb.length) p.colBreaks = cb;
     if (Object.keys(p).length) this.wb.setMeta(s, 'print', p);
   }
   private sparklines() {
@@ -818,7 +833,9 @@ class SheetReader {
     const X = s.colGeom, Y = s.rowGeom, theme = this.rd.pal.theme, px = (v: string | number | undefined) => (+(v ?? 0) || 0) / EMU;
     const pt = (n: XNode | undefined): [number, number] => { const g = (k: string) => +(n?.c(k)?.text ?? 0) || 0; const c = Math.max(0, Math.min(MAX_COLS - 1, g('col'))), r = Math.max(0, Math.min(MAX_ROWS - 1, g('row'))); return [X.offset(c) + Math.min(px(g('colOff')), Math.max(X.size(c), 0)), Y.offset(r) + Math.min(px(g('rowOff')), Math.max(Y.size(r), 0))]; };
     const usable: ChartReadContext['usable'] = (t) => attempt(() => { const f = wb.compile(t, 0, 0); return !f.external && f.ops.length > 0 && f.ops.every((o) => !(o.t === 'ref' && (o.dead || o.sheet === -1)) && !(o.t === 'name' && !wb.resolveName(o.name, o.sheet ?? s.id) && !wb.tableByName(o.name))); }) ?? false;
-    const add = (n: XNode, x: number, y: number, w: number, h: number) => {
+    const add = (n: XNode, x: number, y: number, w: number, h: number, top = false) => {
+      const tf = n.name === 'grpSp' ? undefined : n.at('spPr', 'xfrm'), rot = tf ? ((((tf.num('rot') ?? 0) / 60000) % 360) + 360) % 360 : 0;
+      if (top && rot && Math.round(rot / 90 - 1e-9) % 2) { x += (w - h) / 2; y += (h - w) / 2; [w, h] = [h, w]; } // the anchor is that of the object lying on its side
       if (n.name === 'grpSp') {
         const t = n.at('grpSpPr', 'xfrm'), o = t?.c('chOff'), e = t?.c('chExt'), ew = e?.num('cx') || 1, eh = e?.num('cy') || 1, ox = o?.num('x') ?? 0, oy = o?.num('y') ?? 0;
         for (const k of n.kids) {
@@ -828,17 +845,20 @@ class SheetReader {
         return;
       }
       const nv = n.kids.find((k) => /^nv/.test(k.name))?.c('cNvPr'), c = X.indexAt(x), r = Y.indexAt(y), rd = (v: number) => Math.round(v * 100) / 100;
-      const base = { id: uid(), anchor: { r, c, dx: rd(x - X.offset(c)), dy: rd(y - Y.offset(r)), w: rd(w), h: rd(h) }, ...(nv?.a('name') ? { name: nv.a('name') } : {}), ...(nv?.a('descr') ? { alt: nv.a('descr') } : {}) };
+      const base = { id: uid(), anchor: { r, c, dx: rd(x - X.offset(c)), dy: rd(y - Y.offset(r)), w: rd(w), h: rd(h) }, ...(nv?.a('name') ? { name: nv.a('name') } : {}), ...(nv?.a('descr') ? { alt: nv.a('descr') } : {}) } as Omit<Extract<Drawing, { kind: 'image' }>, 'kind' | 'src'>;
+      const go = nv?.c('hlinkClick'), to = go && rl.get(go.ans('id') ?? '')?.target; if (to) base.link = to;
       if (nv?.bool('hidden')) return;
+      const turn = { ...(rot ? { rot: Math.round(rot * 100) / 100 } : {}), ...(tf?.bool('flipH') ? { flipH: true } : {}), ...(tf?.bool('flipV') ? { flipV: true } : {}) };
       if (n.name === 'graphicFrame') {
         const cid = n.at('graphic', 'graphicData', 'chart')?.ans('id'), part = cid ? rl.get(cid)?.target : undefined, cr = part && zip.xml(part);
         const chart = cr && (cr.c('chartData') ? readChartEx(cr, { theme, usable }) : readChart(cr, { theme, usable }));
         if (chart) out.push({ ...base, kind: 'chart', chart });
       } else if (n.name === 'pic') {
         const b = n.at('blipFill', 'blip'), em = b?.find('svgBlip')?.ans('embed') ?? b?.ans('embed'), t = em ? rl.get(em) : rl.get(b?.ans('link') ?? ''), src = t && (t.external ? t.target : this.rd.image(t.target));
-        if (src) out.push({ ...base, kind: 'image', src });
+        const cut = n.at('blipFill', 'srcRect'), crop = cut && ['l', 't', 'r', 'b'].map((k) => (cut.num(k) ?? 0) / 1e5) as [number, number, number, number];
+        if (src) out.push({ ...base, ...turn, kind: 'image', src, ...(crop && crop.some(Boolean) && crop[0] + crop[2] < 1 && crop[1] + crop[3] < 1 ? { crop } : {}) });
       } else if (n.name === 'sp' || n.name === 'cxnSp') {
-        const sp = n.c('spPr'), prst = sp?.c('prstGeom')?.a('prst') ?? 'rect', ln = sp?.c('ln'), st = n.c('style'), line = n.name === 'cxnSp' || prst === 'line' || /Connector/.test(prst), d: Extract<Drawing, { kind: 'shape' }> = { ...base, kind: 'shape', shape: line ? (ln && [ln.c('tailEnd'), ln.c('headEnd')].some((e) => e && (e.a('type') ?? 'none') !== 'none') ? 'arrow' : 'line') : n.at('nvSpPr', 'cNvSpPr')?.bool('txBox') ? 'text' : prst === 'ellipse' ? 'ellipse' : prst === 'roundRect' ? 'roundRect' : 'rect' };
+        const sp = n.c('spPr'), prst = sp?.c('prstGeom')?.a('prst') ?? 'rect', ln = sp?.c('ln'), st = n.c('style'), line = n.name === 'cxnSp' || prst === 'line' || /Connector/.test(prst), d: Extract<Drawing, { kind: 'shape' }> = { ...base, ...turn, kind: 'shape', shape: line ? (ln && [ln.c('tailEnd'), ln.c('headEnd')].some((e) => e && (e.a('type') ?? 'none') !== 'none') ? 'arrow' : 'line') : n.at('nvSpPr', 'cNvSpPr')?.bool('txBox') ? 'text' : prst === 'ellipse' ? 'ellipse' : prst === 'roundRect' ? 'roundRect' : 'rect' };
         const ref = (k: string) => { const q = st?.c(k); return q && q.a('idx') !== '0' ? readDrawingColor(q, theme) : undefined; };
         const fill = sp?.c('noFill') ? undefined : readDrawingColor(sp?.c('solidFill'), theme) ?? readDrawingColor(sp?.at('gradFill', 'gsLst', 'gs'), theme) ?? ref('fillRef'), stroke = ln?.c('noFill') ? undefined : readDrawingColor(ln?.c('solidFill'), theme) ?? ref('lnRef');
         if (fill && !line) d.fill = fill;
@@ -867,7 +887,7 @@ class SheetReader {
       else if (a.name === 'oneCellAnchor' || a.name === 'absoluteAnchor') { const p = a.c('pos'), e = a.c('ext'); [x, y] = p ? [px(p.a('x')), px(p.a('y'))] : pt(a.c('from')); w = px(e?.a('cx')); h = px(e?.a('cy')); }
       else return;
       if (chartsheet) { w = Math.max(w, 900); h = Math.max(h, 560); }
-      for (const o of objs) add(o, x, y, w, h);
+      for (const o of objs) add(o, x, y, w, h, a.name === 'twoCellAnchor');
     });
     if (out.length) wb.setMeta(s, 'drawings', out);
   }

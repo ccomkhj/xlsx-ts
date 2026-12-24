@@ -12,7 +12,7 @@ export interface CalcNode {
   spill?: { rows: number; cols: number };
   /** Range the formula wants to spill into but cannot. */
   blocked?: Range;
-  runs: number;
+  runs: number; /** Recalc epoch `runs` belongs to. */ ran?: number;
   /** Columns counted in the sheet's dirty tally. */
   span?: number;
 }

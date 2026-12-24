@@ -1,6 +1,7 @@
 import { strToU8, zipSync, type Zippable } from 'fflate';
 import { cellName, colIndex, colName, inRange, intersects, MAX_COLS, MAX_ROWS, quoteSheet, rangeName, type Range } from '../address.js';
 import { fieldFormat, displayText } from '../display.js';
+import { anchorRule, corner } from '../edit.js';
 import { CellError } from '../errors.js';
 import type { Scalar } from '../formula/values.js';
 import { slicerState } from '../slicer.js';
@@ -277,7 +278,7 @@ class Writer {
       const q = quoteSheet(s.name) + '!', p = s.meta.print, f = s.meta.filter;
       const abs = (g: Range) => (g.r1 === g.r2 && g.c1 === g.c2 ? rangeName(g, true) + ':' + rangeName(g, true) : rangeName(g, true));
       if (f) add('_xlnm._FilterDatabase', i, q + abs(f.ref), ' hidden="1"');
-      if (p?.area) add('_xlnm.Print_Area', i, q + rangeName(p.area, true));
+      if (p?.area) add('_xlnm.Print_Area', i, [p.area, ...(p.areas ?? [])].map((g) => q + rangeName(g, true)).join(','));
       const t = [p?.titleCols && `${q}$${colName(p.titleCols[0])}:$${colName(p.titleCols[1])}`, p?.titleRows && `${q}$${p.titleRows[0] + 1}:$${p.titleRows[1] + 1}`].filter(Boolean);
       if (t.length) add('_xlnm.Print_Titles', i, t.join(','));
     });
@@ -419,15 +420,15 @@ class Writer {
     const cfExt = this.condFormats(s, sp, out);
     this.validations(s, sp, out);
     if (links.length) out.add(`<hyperlinks>${links.join('')}</hyperlinks>`);
-    if (pr.gridlines || pr.headings) out.add(el('printOptions', { headings: pr.headings || undefined, gridLines: pr.gridlines || undefined }));
+    if (pr.gridlines || pr.headings || pr.centerH || pr.centerV) out.add(el('printOptions', { horizontalCentered: pr.centerH || undefined, verticalCentered: pr.centerV || undefined, headings: pr.headings || undefined, gridLines: pr.gridlines || undefined }));
     if (m.print) {
       const g = pr.margins ?? { l: 0.7, r: 0.7, t: 0.75, b: 0.75 };
-      out.add(el('pageMargins', { left: g.l, right: g.r, top: g.t, bottom: g.b, header: 0.3, footer: 0.3 }));
-      if (pr.paper || pr.scale || fit || pr.orientation) out.add(el('pageSetup', { paperSize: pr.paper, scale: pr.scale ? Math.max(10, Math.min(400, Math.round(pr.scale))) : undefined, fitToWidth: fit ? pr.fitWidth ?? 0 : undefined, fitToHeight: fit ? pr.fitHeight ?? 0 : undefined, orientation: pr.orientation }));
+      out.add(el('pageMargins', { left: g.l, right: g.r, top: g.t, bottom: g.b, header: g.header ?? 0.3, footer: g.footer ?? 0.3 }));
+      if (pr.paper || pr.scale || fit || pr.orientation || pr.over || pr.blackWhite || pr.firstPage !== undefined) out.add(el('pageSetup', { paperSize: pr.paper, scale: pr.scale ? Math.max(10, Math.min(400, Math.round(pr.scale))) : undefined, firstPageNumber: pr.firstPage, fitToWidth: fit ? pr.fitWidth ?? 0 : undefined, fitToHeight: fit ? pr.fitHeight ?? 0 : undefined, pageOrder: pr.over ? 'overThenDown' : undefined, orientation: pr.orientation, blackAndWhite: pr.blackWhite || undefined, useFirstPageNumber: pr.firstPage !== undefined || undefined }));
       const hf = (t: string, v?: string) => (v ? `<${t}>${escText(v.slice(0, 255))}</${t}>` : '');
-      if (pr.header || pr.footer) out.add(`<headerFooter>${hf('oddHeader', pr.header)}${hf('oddFooter', pr.footer)}</headerFooter>`);
-      const br = [...new Set(pr.breaks ?? [])].filter((b) => b > 0).sort((a, b) => a - b).slice(0, 1026);
-      if (br.length) out.add(`<rowBreaks count="${br.length}" manualBreakCount="${br.length}">${br.map((b) => `<brk id="${b}" max="16383" man="1"/>`).join('')}</rowBreaks>`);
+      if (pr.header || pr.footer || pr.first || pr.even) out.add(`<headerFooter${attrs({ differentOddEven: !!pr.even || undefined, differentFirst: !!pr.first || undefined })}>${hf('oddHeader', pr.header)}${hf('oddFooter', pr.footer)}${hf('evenHeader', pr.even?.header)}${hf('evenFooter', pr.even?.footer)}${hf('firstHeader', pr.first?.header)}${hf('firstFooter', pr.first?.footer)}</headerFooter>`);
+      const brk = (tag: string, l: number[] | undefined, max: number) => { const br = [...new Set(l ?? [])].filter((b) => b > 0).sort((a, b) => a - b).slice(0, 1026); if (br.length) out.add(`<${tag} count="${br.length}" manualBreakCount="${br.length}">${br.map((b) => `<brk id="${b}" max="${max}" man="1"/>`).join('')}</${tag}>`); };
+      brk('rowBreaks', pr.breaks, MAX_COLS - 1); brk('colBreaks', pr.colBreaks, MAX_ROWS - 1);
     }
     if (m.drawings.length) this.drawings(s, sp, path, out);
     if (notes.length) this.comments(s, notes, path, out);
@@ -494,9 +495,8 @@ class Writer {
   private condFormats(s: Sheet, sp: SheetPayload, out: Out): string {
     let ext = ''; const groups = new Map<string, string>();
     s.meta.cf.forEach((r, i) => {
-      const g = r.ranges[0];
-      if (!g) return;
-      const f = (t: string) => this.fw.text(t, s, g.r1, g.c1), x = this.cfRule(r, i + 1, f, cellName(g.r1, g.c1));
+      if (!r.ranges[0]) return;
+      const g = corner(r.ranges), f = (t: string) => this.fw.text(t, s, g.r1, g.c1), x = this.cfRule(anchorRule(s.wb, r, r.ranges[0], g), i + 1, f, cellName(g.r1, g.c1));
       if (!x) { (sp.cf ??= []).push([i, r]); return; }
       if (x.xml) groups.set(sqref(r.ranges), (groups.get(sqref(r.ranges)) ?? '') + x.xml);
       if (x.ext) ext += `<x14:conditionalFormatting xmlns:xm="${XM}">${x.ext}<xm:sqref>${sqref(r.ranges)}</xm:sqref></x14:conditionalFormatting>`;
@@ -572,12 +572,12 @@ class Writer {
   }
   private validations(s: Sheet, sp: SheetPayload, out: Out) {
     const l: string[] = [];
-    s.meta.dv.forEach((v, i) => {
-      const g = v.ranges[0];
-      if (!g) return;
+    s.meta.dv.forEach((v0, i) => {
+      if (!v0.ranges[0]) return;
+      const g = corner(v0.ranges), v = anchorRule(s.wb, v0, v0.ranges[0], g);
       const lit = (t: string | undefined) => (t === undefined || t === '' ? undefined : /^"/.test(t) && v.type === 'list' ? (t.length <= 257 ? t : null) : this.fw.text(t, s, g.r1, g.c1));
       const two = v.op === 'between' || v.op === 'notBetween' || (!v.op && v.type !== 'list' && v.type !== 'custom' && v.type !== 'any'), a = v.type === 'any' ? undefined : lit(v.f1), b = two ? lit(v.f2) : undefined;
-      if (a === null || b === null || (v.type !== 'any' && a === undefined)) { (sp.dv ??= []).push([i, v]); return; }
+      if (a === null || b === null || (v.type !== 'any' && a === undefined)) { (sp.dv ??= []).push([i, v0]); return; }
       l.push(el('dataValidation', {
         type: v.type === 'any' ? undefined : v.type === 'length' ? 'textLength' : v.type, errorStyle: v.errorStyle && v.errorStyle !== 'stop' ? v.errorStyle : undefined,
         operator: v.op && v.op !== 'between' ? ({ gt: 'greaterThan', gte: 'greaterThanOrEqual', lt: 'lessThan', lte: 'lessThanOrEqual', eq: 'equal', ne: 'notEqual', notBetween: 'notBetween' } as const)[v.op] : undefined,
@@ -672,10 +672,11 @@ class Writer {
     for (const [i, d] of list.entries()) {
       const a = d.anchor, x0 = X.offset(a.c) + a.dx, y0 = Y.offset(a.r) + a.dy, x1 = x0 + Math.max(1, a.w), y1 = y0 + Math.max(1, a.h);
       const at = (g: typeof X, p: number, max: number) => { const n = Math.max(0, Math.min(max - 1, g.indexAt(p))); return [n, emu(Math.max(0, p - g.offset(n)))]; };
-      const from = a.dx < X.size(a.c) && a.dy < Y.size(a.r) ? [a.c, emu(a.dx), a.r, emu(a.dy)] : [...at(X, x0, MAX_COLS), ...at(Y, y0, MAX_ROWS)], to = [...at(X, x1, MAX_COLS), ...at(Y, y1, MAX_ROWS)];
+      const rot = d.kind === 'image' || d.kind === 'shape' ? (((d.rot ?? 0) % 360) + 360) % 360 : 0, side = rot && Math.round(rot / 90 - 1e-9) % 2 ? (x1 - x0 - (y1 - y0)) / 2 : 0; // an object lying on its side is anchored that way
+      const from = side ? [...at(X, x0 + side, MAX_COLS), ...at(Y, Math.max(0, y0 - side), MAX_ROWS)] : a.dx < X.size(a.c) && a.dy < Y.size(a.r) ? [a.c, emu(a.dx), a.r, emu(a.dy)] : [...at(X, x0, MAX_COLS), ...at(Y, y0, MAX_ROWS)], to = [...at(X, x1 - side, MAX_COLS), ...at(Y, y1 + side, MAX_ROWS)];
       const pt = (t: string, p: number[]) => `<xdr:${t}><xdr:col>${p[0]}</xdr:col><xdr:colOff>${p[1]}</xdr:colOff><xdr:row>${p[2]}</xdr:row><xdr:rowOff>${p[3]}</xdr:rowOff></xdr:${t}>`;
-      const name = (dflt: string) => `<xdr:cNvPr id="${++id}" name="${esc(d.name || `${dflt} ${id - 1}`)}"${d.alt ? ` descr="${esc(d.alt)}"` : ''}/>`;
-      const xfrm = `<a:xfrm><a:off x="${emu(x0)}" y="${emu(y0)}"/><a:ext cx="${emu(x1 - x0)}" cy="${emu(y1 - y0)}"/></a:xfrm>`;
+      const name = (dflt: string) => `<xdr:cNvPr id="${++id}" name="${esc(d.name || `${dflt} ${id - 1}`)}"${d.alt ? ` descr="${esc(d.alt)}"` : ''}${d.link ? `><a:hlinkClick xmlns:r="${REL}" r:id="${pkg.rel(own, 'hyperlink', d.link[0] === '#' ? d.link : uri(d.link), d.link[0] !== '#')}"/></xdr:cNvPr>` : '/>'}`;
+      const xfrm = `<a:xfrm${attrs({ rot: rot ? Math.round(rot * 60000) : undefined, flipH: d.flipH || undefined, flipV: d.flipV || undefined })}><a:off x="${emu(x0)}" y="${emu(y0)}"/><a:ext cx="${emu(x1 - x0)}" cy="${emu(y1 - y0)}"/></a:xfrm>`;
       let lost = false;
       const obj = d.kind === 'chart' ? this.chart(d, s, own, name) : d.kind === 'image' ? this.picture(d, own, name, xfrm, () => { lost = true; (sp.drawings ??= []).push([i, d]); }) : this.shape(d.kind === 'slicer' ? slicerBox(s.wb, d) : d, name, xfrm);
       if (d.kind !== 'image') (sp.drawings ??= []).push([i, d]); else if (d.z !== undefined && !lost) (sp.drawings ??= []).push([i, { ...d, src: '' }]);
@@ -696,7 +697,7 @@ class Writer {
     else if (m.path) blip = `<a:blip xmlns:r="${REL}" r:embed="${this.pkg.rel(own, 'image', up(blank()))}"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="${MS}/drawing/2016/SVG/main" r:embed="${this.pkg.rel(own, 'image', up(m.path))}"/></a:ext></a:extLst></a:blip>`;
     else if (m.url) blip = `<a:blip xmlns:r="${REL}" r:link="${this.pkg.rel(own, 'image', uri(m.url), true)}"/>`;
     else { keep(); blip = `<a:blip xmlns:r="${REL}" r:embed="${this.pkg.rel(own, 'image', up(blank()))}"/>`; }
-    return `<xdr:pic><xdr:nvPicPr>${name('Picture')}<xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill>${blip}<a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr>${xfrm}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>`;
+    return `<xdr:pic><xdr:nvPicPr>${name('Picture')}<xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill>${blip}${d.crop ? `<a:srcRect${attrs({ l: Math.round(d.crop[0] * 1e5) || undefined, t: Math.round(d.crop[1] * 1e5) || undefined, r: Math.round(d.crop[2] * 1e5) || undefined, b: Math.round(d.crop[3] * 1e5) || undefined })}/>` : ''}<a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr>${xfrm}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>`;
   }
   private shape(d: Extract<Drawing, { kind: 'shape' }>, name: (x: string) => string, xfrm: string): string {
     const th = this.wb.meta.theme ?? DEFAULT_THEME, solid = (c: string | undefined) => { const h = c && hexColor(resolveColor(c, th)); return h ? `<a:solidFill><a:srgbClr val="${h.slice(1).toUpperCase()}"/></a:solidFill>` : ''; };

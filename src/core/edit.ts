@@ -9,7 +9,7 @@ import type { Sheet } from './sheet.js';
 import type { Border, Style, StylePatch } from './style.js';
 import type { CalcNode } from './graph.js';
 import { CellError } from './errors.js';
-import { removePivot } from './pivot.js';
+import { formatPivots, removePivot } from './pivot.js';
 import { afterTableEdit, dataRange, followKeys, renameRecordKey, unlinkRows } from './tables.js';
 import { coerceField, isReadOnlyField, isTextField } from './fields.js';
 import { uid, type Workbook } from './workbook.js';
@@ -221,6 +221,7 @@ export function clearContents(s: Sheet, ranges: Range[]) {
 }
 export function clearFormats(s: Sheet, ranges: Range[]) {
   s.wb.transact('Clear Formats', () => {
+    if (s.meta.pivots.length) formatPivots(s, ranges, null);
     for (const g of ranges) {
       if (isFullCols(g)) for (let c = g.c1; c <= g.c2; c++) if (s.colInfo.get(c)?.s) s.wb.putDim(s, 'col', c, { s: undefined });
       if (isFullRows(g)) for (let r = g.r1; r <= g.r2; r++) if (s.rowInfo.get(r)?.s) s.wb.putDim(s, 'row', r, { s: undefined });
@@ -231,11 +232,19 @@ export function clearFormats(s: Sheet, ranges: Range[]) {
     if (s.meta.cf.length) s.wb.setMeta(s, 'cf', withoutRules(s.wb, s.meta.cf, ranges));
   });
 }
+/** The top left corner of all ranges together. */
+export const corner = (l: Range[]) => ({ r1: Math.min(...l.map((g) => g.r1)), c1: Math.min(...l.map((g) => g.c1)) });
+/** Relative references that would leave the sheet continue at its other side, as Excel writes them in rules. */
+const wrapRefs = (f: Formula, r: number, c: number) => f.mapRefs((o) => { const w = (v: number, abs: boolean, at: number, n: number) => (abs || (v + at >= 0 && v + at < n) ? v : (((v + at) % n) + n) % n - at), n = { ...o, r1: w(o.r1, o.ar1, r, MAX_ROWS), r2: w(o.r2, o.ar2, r, MAX_ROWS), c1: w(o.c1, o.ac1, c, MAX_COLS), c2: w(o.c2, o.ac2, c, MAX_COLS) }; return n.r1 === o.r1 && n.r2 === o.r2 && n.c1 === o.c1 && n.c2 === o.c2 ? o : n; });
+/** The same rule with its relative formulas written for cell `b` instead of `a`. */
+export function anchorRule<T extends object>(wb: Workbook, k: T, a: { r1: number; c1: number }, b: { r1: number; c1: number }): T {
+  const c: any = { ...k }; if (a.r1 === b.r1 && a.c1 === b.c1) return c;
+  for (const p of ['f1', 'f2', 'formula']) if (typeof c[p] === 'string') try { const eq = c[p][0] === '=' ? '=' : ''; c[p] = eq + wrapRefs(wb.compile(c[p].slice(eq.length), a.r1, a.c1), b.r1, b.c1).text({ r: b.r1, c: b.c1, sheetName: wb.sheetNameOf }); } catch { /* a list or a plain text */ }
+  return c;
+}
 /** A conditional format or validation rule on other cells: its formulas are relative to the corner of the first range. */
 export function placeRule<T extends { ranges: Range[] }>(wb: Workbook, k: T, ranges: Range[]): T {
-  const a = k.ranges[0], b = ranges[0], c: any = { ...k, ranges }; if (a.r1 === b.r1 && a.c1 === b.c1) return c;
-  for (const p of ['f1', 'f2', 'formula']) if (typeof c[p] === 'string') try { const eq = c[p][0] === '=' ? '=' : ''; c[p] = eq + wb.compile(c[p].slice(eq.length), a.r1, a.c1).text({ r: b.r1, c: b.c1, sheetName: wb.sheetNameOf }); } catch { /* a list or a plain text */ }
-  return c;
+  return anchorRule(wb, { ...k, ranges }, k.ranges[0], ranges[0]);
 }
 /** Rules without the parts that lie in these ranges. */
 export function withoutRules<T extends { ranges: Range[] }>(wb: Workbook, l: T[], ranges: Range[]): T[] {
@@ -298,7 +307,7 @@ function restyle(s: Sheet, r: number, c: number, fn: (id: number, r: number, c: 
   s.wb.putCell(s, r, c, { v: x?.p ? null : x?.v ?? null, f: x?.f, s: n, x: x?.x });
 }
 export function setStyle(s: Sheet, ranges: Range[], patch: StylePatch, label?: string) {
-  const key = JSON.stringify(patch), go = () => mapStyle(s, ranges, (id) => s.wb.styles.patch(id, patch, key), label);
+  const key = JSON.stringify(patch), go = () => (s.meta.pivots.length ? s.wb.transact(label ?? 'Format Cells', () => { mapStyle(s, ranges, (id) => s.wb.styles.patch(id, patch, key), label); formatPivots(s, ranges, patch); }) : mapStyle(s, ranges, (id) => s.wb.styles.patch(id, patch, key), label));
   if (!patch.size || patch.size <= 11) { go(); return; }
   // rows without a set height grow with the font, as in Excel
   s.wb.transact(label ?? 'Format Cells', () => {

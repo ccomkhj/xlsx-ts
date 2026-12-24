@@ -140,10 +140,19 @@ export function goalSeek(s: Sheet, target: { r: number; c: number }, want: numbe
     if (near !== best.x && Math.abs(f(near)) <= Math.max(Math.abs(best.y), tol)) best = { x: near, y: 0 };
     f(best.x);
   });
-  return { found: Math.abs(best.y) < Math.max(1e-3, Math.abs(want) * 1e-6), input: best.x, value: Number(s.value(target.r, target.c)) };
+  const v = s.value(target.r, target.c); return { found: Math.abs(best.y) < Math.max(1e-3, Math.abs(want) * 1e-6), input: best.x, value: typeof v === 'number' ? v : NaN };
 }
-/** Data > Subtotal: insert SUBTOTAL rows at each change in a column, with outline groups. */
-export function insertSubtotals(s: Sheet, g: Range, groupCol: number, fn: number, cols: number[]) {
+/** Rows of a list, below its header, that Data > Subtotal added. */
+const subtotalRows = (s: Sheet, g: Range) => { const l: [number, number][] = []; for (let r = g.r1 + 1; r <= Math.min(g.r2, s.rowCount - 1); r++) for (let c = g.c1; c <= g.c2; c++) { const a = s.cell(r, c)?.f?.ast; if (a?.t === 'call' && a.name === 'SUBTOTAL') { l.push([r, r]); break; } } return l; };
+/** Take the subtotals out of a list again, with their outline. Returns the number of rows removed. */
+export function removeSubtotals(s: Sheet, g: Range): number {
+  const l = subtotalRows(s, g); if (!l.length) return 0;
+  s.wb.transact('Remove Subtotals', () => { for (let r = g.r1 + 1; r <= Math.min(g.r2, s.rowCount - 1); r++) { const d = s.rowInfo.get(r); if (d?.level) s.wb.putDim(s, 'row', r, { level: undefined, hidden: undefined }); } deleteAxis(s, 'row', l); });
+  return l.length;
+}
+/** Data > Subtotal: insert SUBTOTAL rows at each change in a column, with outline groups. `g` includes the header row. Subtotals already there are replaced unless `keep` is set. */
+export function insertSubtotals(s: Sheet, g: Range, groupCol: number, fn: number, cols: number[], keep = false) {
+  if (!keep && subtotalRows(s, g).length) { s.wb.transact('Subtotal', () => { insertSubtotals(s, { ...g, r2: g.r2 - removeSubtotals(s, g) }, groupCol, fn, cols, true); }); return; }
   if (s.meta.tables.some((t) => intersects(t.ref, g))) throw new EditError('Subtotals can\'t be added inside a table. Convert it to a range first.');
   if (s.meta.merges.some((m) => m.r1 < m.r2 && m.r1 <= g.r2 && m.r2 > g.r1)) throw new EditError("We can't do that to a merged cell.");
   splits(s, 'row', Array.from({ length: Math.max(1, Math.min(g.r2, s.rowCount - 1) - g.r1) }, (_, i): [number, number] => [g.r1 + i + 1.5, g.r1 + i + 1.5]));

@@ -44,6 +44,10 @@ type Events = { change: ChangeEvent; calc: { cells: number } };
 /** A cell that is there only because an array spilled into it, without a format or note of its own. */
 const idle = (s: Sheet, x: Cell, r: number, c: number) => !x.x && (x.made !== undefined ? x.s === x.made : !x.s && !s.rowInfo.get(r)?.s && !s.colInfo.get(c)?.s);
 const named = new WeakMap<object, boolean>();
+/** Formulas calculated inside one another before the inputs are done first instead. */
+const DEEP = 200;
+/** Leaves the formulas being calculated so that `at`, far down their inputs, is calculated first and the native stack stays short. */
+class Deep { readonly held: CalcNode[] = []; readonly left: CalcNode[] = []; constructor(readonly at: CalcNode) {} }
 /** Whether a formula uses defined names, also those it calls as functions. */
 const usesNames = (f: Formula): boolean => { let v = named.get(f); if (v === undefined) named.set(f, (v = f.ops.some((o) => o.t === 'name') || calledNames(f).length > 0)); return v; };
 export class Workbook {
@@ -297,7 +301,8 @@ export class Workbook {
       try { this.ensure(root); } finally { this.draining = false; this.markEpoch++; }
       return;
     }
-    const stack: CalcNode[] = [root];
+    if (this.nested >= DEEP) throw new Deep(root);
+    const stack: CalcNode[] = [root], base = this.nested === 0;
     while (stack.length) {
       const n = stack[stack.length - 1];
       if (n.state === CalcState.Clean || n.state === CalcState.Running) { stack.pop(); continue; }
@@ -308,9 +313,16 @@ export class Workbook {
         if (stack.length > before) continue;
       }
       stack.pop();
-      n.state = CalcState.Running;
-      this.run(n);
-      n.state = CalcState.Clean;
+      n.state = CalcState.Running; this.nested++; let deep: Deep | null = null;
+      try { this.run(n); n.state = CalcState.Clean; } catch (e) {
+        if (!(e instanceof Deep)) throw e;
+        n.runs--; e.held.push(n); if (!base) { e.left.push(...stack); throw e; } deep = e;
+      } finally { this.nested--; }
+      if (deep) { // the formulas on the way there keep the state Running meanwhile, so a real circle is still seen
+        this.ensure(deep.at);
+        for (const h of deep.held) if (h.state === CalcState.Running) h.state = CalcState.Waiting;
+        for (const h of deep.left) stack.push(h); for (const h of deep.held) stack.push(h);
+      }
     }
   }
   private pushDirty(e: CalcNode['deps'][number], stack: CalcNode[]) {
@@ -332,8 +344,10 @@ export class Workbook {
   private nested = 0;
   /** @internal Calculate a formula that waits for the one being calculated: only a real circle leads back to it. */
   early(n: CalcNode): boolean {
-    if (this.meta.calc.iterate || this.nested >= 200) return false;
-    this.nested++; n.state = CalcState.Running; try { this.run(n); } finally { n.state = CalcState.Clean; this.nested--; } return true;
+    if (this.meta.calc.iterate) return false; if (this.nested >= DEEP) throw new Deep(n);
+    this.nested++; n.state = CalcState.Running;
+    try { this.run(n); n.state = CalcState.Clean; } catch (e) { if (e instanceof Deep) { n.runs--; e.held.push(n); } else n.state = CalcState.Clean; throw e; } finally { this.nested--; }
+    return true;
   }
   /** @internal A read hit a cell that is itself being calculated. */
   circular(n: CalcNode): Scalar {
@@ -343,6 +357,7 @@ export class Workbook {
   private run(n: CalcNode) {
     this.evals++;
     const f = n.cell.f!;
+    if (n.ran !== this.epoch) { n.ran = this.epoch; n.runs = 0; } // each read inside a transaction counts anew
     if (++n.runs > 25) { this.clearSpill(n); n.cell.v = ERR.CIRC; return; }
     let v = this.evalFormula(f, n.sheet, n.r, n.c);
     if (v instanceof UnionVal) v = v.areas.length === 1 ? v.areas[0] : ERR.VALUE;
@@ -805,9 +820,11 @@ export class Workbook {
     if (m.print && !textOnly) { // the print area, repeated lines and page breaks stay with their cells
       const p = m.print, n = { ...p }, line = (a: number, b: number) => own({ r1: a, r2: b, c1: 0, c2: MAX_COLS - 1 }), side = (a: number, b: number) => own({ r1: 0, r2: MAX_ROWS - 1, c1: a, c2: b });
       if (p.area) { const g = own(p.area); if (g) n.area = g; else delete n.area; }
+      if (p.areas) { n.areas = p.areas.flatMap((a) => { const g = own(a); return g ? [g] : []; }); if (!n.area && n.areas.length) n.area = n.areas.shift(); if (!n.areas.length) delete n.areas; }
       if (p.titleRows) { const g = line(...p.titleRows); if (g) n.titleRows = [g.r1, g.r2]; else delete n.titleRows; }
       if (p.titleCols) { const g = side(...p.titleCols); if (g) n.titleCols = [g.c1, g.c2]; else delete n.titleCols; }
       if (p.breaks) { n.breaks = [...new Set(p.breaks.flatMap((b) => { const g = line(b, b); return g && g.r1 > 0 ? [g.r1] : []; }))]; if (!n.breaks.length) delete n.breaks; }
+      if (p.colBreaks) { n.colBreaks = [...new Set(p.colBreaks.flatMap((b) => { const g = side(b, b); return g && g.c1 > 0 ? [g.c1] : []; }))]; if (!n.colBreaks.length) delete n.colBreaks; }
       if (JSON.stringify(n) !== JSON.stringify(p)) this.setMeta(s, 'print', n);
     }
     const pt = (r: number, c: number) => own(cellRange(r, c));

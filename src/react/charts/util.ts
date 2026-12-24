@@ -226,15 +226,18 @@ function poly(p: Pt[], deg: number): ((x: number) => number) | null {
   return c && ((x) => { const u = (x - m) / s; return c.reduce((a, k, i) => a + k * u ** i, 0); });
 }
 export type TrendKind = NonNullable<ChartSeries['trendline']>;
-export const TREND_NAME: Record<TrendKind, string> = { linear: 'Linear', exponential: 'Exponential', polynomial: 'Polynomial', movingAverage: '2-period average', logarithmic: 'Logarithmic', power: 'Power' };
-/** Least-squares trendlines with Excel's transformations; quadratic for `polynomial`, two periods for `movingAverage`. */
-export function trend(kind: TrendKind, pts: Pt[], samples = 60): [number, number][] {
+export const TREND_NAME: Record<TrendKind, string> = { linear: 'Linear', exponential: 'Exponential', polynomial: 'Polynomial', movingAverage: 'Moving average', logarithmic: 'Logarithmic', power: 'Power' };
+export const trendName = (s: ChartSeries) => (s.trendline === 'movingAverage' ? `${trendSize(s.trendline, s.trendN)}-period average` : TREND_NAME[s.trendline!]);
+export const trendSize = (kind: TrendKind, n: number | undefined) => Math.max(2, Math.min(kind === 'polynomial' ? 6 : 255, Math.round(n ?? 2) || 2));
+/** Least-squares trendlines with Excel's transformations. `size` is the order of `polynomial` or the periods of `movingAverage`. */
+export function trend(kind: TrendKind, pts: Pt[], size?: number, samples = 60): [number, number][] {
   if (pts.length < 2) return [];
-  if (kind === 'movingAverage') return pts.slice(1).map((p, i) => [p[0], (p[1] + pts[i][1]) / 2]);
+  const w = trendSize(kind, size);
+  if (kind === 'movingAverage') return pts.slice(w - 1).map((p, i) => [p[0], pts.slice(i, i + w).reduce((a, q) => a + q[1], 0) / w]);
   const logX = kind === 'logarithmic' || kind === 'power', logY = kind === 'exponential' || kind === 'power';
   const use = pts.filter((p) => (!logX || p[0] > 0) && (!logY || p[1] > 0));
   if (use.length < 2) return [];
-  const f = poly(use.map(([x, y]) => [logX ? Math.log(x) : x, logY ? Math.log(y) : y]), kind === 'polynomial' ? Math.min(2, use.length - 1) : 1);
+  const f = poly(use.map(([x, y]) => [logX ? Math.log(x) : x, logY ? Math.log(y) : y]), kind === 'polynomial' ? Math.min(w, use.length - 1) : 1);
   if (!f) return [];
   const a = Math.min(...use.map((p) => p[0])), b = Math.max(...use.map((p) => p[0])), n = kind === 'linear' ? 1 : samples;
   return Array.from({ length: n + 1 }, (_, i) => { const x = a + ((b - a) * i) / n, y = f(logX ? Math.log(x) : x); return [x, logY ? Math.exp(y) : y]; });

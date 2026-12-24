@@ -1,3 +1,4 @@
+import { openPortal } from './portal.js';
 import { Component, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 import type { Range } from '../core/address.js';
 import type { Scalar } from '../core/formula/values.js';
@@ -36,7 +37,7 @@ export interface SpreadsheetProps<Row extends object = any> {
   /** Initial content when no `workbook` is given: saved JSON, xlsx bytes, a 2-D array (text starting with `=` is a formula) or named sheets. */
   defaultValue?: WorkbookJSON | ArrayBuffer | Uint8Array | CellInput[][] | SheetInput[];
   /** Bind an array of records, as in a data grid. Edits, new and deleted rows are reported through `onRowsChange`. */
-  rows?: readonly Row[]; columns?: readonly Column<Row>[]; /** Return `false` to refuse the edit; the grid goes back to what it was. */ onRowsChange?: (rows: Row[], change: RowsChange<Row>) => void | false; /** Stable key for a record. */ getRowId?: (row: Row) => string | number;
+  rows?: readonly Row[]; columns?: readonly Column<Row>[]; /** Return `false` to refuse the edit; the grid goes back to what it was. */ onRowsChange?: (rows: Row[], change: RowsChange<Row>) => void | false | Promise<void>; /** Stable key for a record. */ getRowId?: (row: Row) => string | number;
   /** Called once the spreadsheet is ready; `ref` is still null in a parent's first effect. */
   onReady?: (sheet: SpreadsheetRef) => void;
   onChange?: (e: ChangeEvent & { workbook: Workbook }) => void;
@@ -115,7 +116,12 @@ export const Spreadsheet = forwardRef(function Spreadsheet(props: SpreadsheetPro
   // one controller per workbook; made in an effect so StrictMode and SSR are safe
   const fresh = useRef<Workbook | null>(null), broken = useRef(''), told = useRef(false);
   useEffect(() => mount({ live, root, binding, opened, fresh, broken, told, own, setOwn, setCtl }), [props.workbook, props.collab, own, !!(props.rows || props.columns)]);
-  useEffect(() => { const el = document.createElement('div'); const host = root.current!.getRootNode(); (host instanceof ShadowRoot ? host : document.body).appendChild(el); setPortal(el); return () => el.remove(); }, []);
+  useEffect(() => { const p = openPortal(root.current!); setPortal(p.el); return p.close; }, []);
+  // Escape first ends what is open in the spreadsheet; a modal around it would close on the same key
+  useEffect(() => {
+    if (!ctl || !portal) return; const f = (e: KeyboardEvent) => { const t = e.composedPath()[0] as Node | undefined; if (e.key !== 'Escape' || !t || !(root.current?.contains(t) || portal.contains(t))) return; const box = t instanceof HTMLElement && t.matches('input,textarea,select') && t.getAttribute('aria-roledescription') !== 'spreadsheet'; if (box || ctl.edit || ctl.menu || ctl.dialog || ctl.clip || ctl.record || ctl.viewer || ctl.painter || ctl.drawing || ctl.traces.length || ctl.panel?.type === 'find' || portal.childElementCount) e.preventDefault(); };
+    window.addEventListener('keydown', f, true); return () => window.removeEventListener('keydown', f, true);
+  }, [ctl, portal]);
   useLayoutEffect(() => { if (portal) { portal.className = cx('xts-root xts-portal', dark && 'xts-dark'); portal.style.setProperty('--xa', accent); } }, [portal, dark, accent]);
   useEffect(() => { const w = ctl?.wb; if (w && props.locale && w.locale.id !== props.locale) { w.locale = getLocale(props.locale); w.recalc(true); ctl.notify(); } }, [props.locale, ctl]);
   useEffect(() => { if (props.readOnly && ctl?.edit) ctl.cancelEdit(); }, [props.readOnly, ctl]);

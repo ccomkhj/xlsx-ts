@@ -15,14 +15,14 @@ What the component does, compared with Excel and Airtable, and where it falls sh
 | Formatting | Fonts, fills, borders including diagonal, alignment, wrap, rotation, merge, cell styles, all number format codes including sections, conditions, fractions and elapsed time |
 | Conditional formatting | Cell rules, top and bottom, average, duplicates, dates, formula, colour scales, data bars, icon sets |
 | Validation | Lists, numbers, dates, text length, formula, input and error messages |
-| Data | Sort by value, colour or custom list on several levels; filters with conditions, colours, top N and search; remove duplicates; text to columns with a destination; subtotals; goal seek |
+| Data | Sort by value, colour or custom list on several levels; filters with conditions, colours, top N and search; remove duplicates; text to columns with a destination; subtotals that are replaced when run again and can be removed; goal seek |
 | Tables | Banded styles, calculated columns, totals row, structured references, automatic growth. Formulas, charts, names and rules that cover a whole column grow with it |
-| PivotTables | Rows, columns, values, filters, calculated fields, date and number grouping, show values as, drill-down. Their cells can only be changed through their fields or source |
+| PivotTables | Rows, columns, values, filters, calculated fields, date and number grouping, show values as, drill-down. Formatting stays with its items after a refresh. Their cells can only be changed through their fields or source |
 | Slicers | Filter tables, or one or more PivotTables, with buttons on the sheet |
-| Charts | Column, bar, line, area (plain, stacked, 100%), pie, doughnut, scatter, bubble, radar, combo, waterfall, funnel, treemap, histogram, box plot, candlestick, heatmap, gauge; trend lines, secondary axis, data labels, PNG and SVG export |
+| Charts | Column, bar, line and area (plain, stacked, 100%), pie, doughnut, scatter, bubble, radar, combo, waterfall, funnel, treemap, histogram, box plot, candlestick, heatmap, gauge; combo charts with stacked columns; trend lines with order or period, secondary axis, data labels, PNG and SVG export |
 | Review | Threaded comments, notes, sheet and workbook protection, change history |
-| Printing | Page setup with orientation, paper, margins, scaling, print area, repeated rows and columns, page breaks, headers and footers; wide sheets on further pages when a percentage is set; prints chips, stars, thumbnails, charts and sparklines as shown |
-| Other | Sheets selected together and edited together, sparklines, pictures, shapes, links, named ranges, trace precedents and dependents, find and replace with wildcards, dark mode, touch |
+| Printing | Page setup with orientation, paper, margins, scaling, one or more print areas, repeated rows and columns, row and column breaks, centring, page order, first page number, black and white, headers and footers with their own first and even pages; wide sheets on further pages when a percentage is set; prints chips, stars, thumbnails, charts and sparklines as shown |
+| Other | Sheets selected together and edited together, sparklines, pictures and shapes (links, rotation, cropping kept from files), links, named ranges, trace precedents and dependents, find and replace with wildcards, dark mode, touch |
 
 Where it deliberately differs from Excel:
 
@@ -79,6 +79,8 @@ Not included: automations, interface designer, record-level permissions, synced 
 - Slicers are written as a box that lists what they let through. The filter itself is written.
 - Waterfall, funnel, treemap, histogram, box plot, heatmap and gauge charts are written as the nearest classic chart.
 - Theme colours become plain colours, gradient fills become solid, and grouped shapes are separated.
+- What-If data tables (`{=TABLE(…)}`) become their last values.
+- Authors of old-style notes, the names of cell styles and ranges that some users may edit on a protected sheet are not kept.
 - Macros and form controls are not kept.
 
 Use `toJSON` for your own storage. It keeps everything.

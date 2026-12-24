@@ -7,7 +7,7 @@ export const CSS = `
 .xts-root button,.xts-root input,.xts-root select,.xts-root textarea{font:inherit;color:inherit;letter-spacing:inherit;margin:0}
 .xts-root h2,.xts-root h3,.xts-root p{margin:0;font-size:inherit;font-weight:inherit}
 .xts-app{position:relative;display:flex;flex-direction:column;background:var(--xbg);overflow:hidden;overflow:clip;width:100%;height:100%;min-height:0;isolation:isolate}
-.xts-portal{position:absolute;top:0;left:0;width:0;height:0;z-index:2147483000}
+.xts-portal{position:absolute;top:0;left:0;width:0;height:0;z-index:2147483000;pointer-events:auto}.xts-portal[popover]{position:fixed;inset:0 auto auto 0;width:0;height:0;margin:0;padding:0;border:0;overflow:visible;background:none}
 .xts-main{flex:1 1 340px;display:flex;min-height:0;position:relative}.xts-tiny .xts-ribbon,.xts-tiny .xts-viewbar,.xts-tiny .xts-status{display:none}
 .xts-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .xts-spacer{flex:1}.xts-icon{flex:none;display:block}

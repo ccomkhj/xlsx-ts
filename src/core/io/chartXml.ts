@@ -14,7 +14,7 @@ interface Shape { kind: Kind; dir?: 'col' | 'bar'; grouping?: 'clustered' | 'sta
 const SHAPES: Record<ChartType, Shape> = {
   column: { kind: 'bar', dir: 'col', grouping: 'clustered' }, columnStacked: { kind: 'bar', dir: 'col', grouping: 'stacked' }, column100: { kind: 'bar', dir: 'col', grouping: 'percentStacked' },
   bar: { kind: 'bar', dir: 'bar', grouping: 'clustered' }, barStacked: { kind: 'bar', dir: 'bar', grouping: 'stacked' }, bar100: { kind: 'bar', dir: 'bar', grouping: 'percentStacked' },
-  line: { kind: 'line', grouping: 'standard' }, lineStacked: { kind: 'line', grouping: 'stacked' }, lineSmooth: { kind: 'line', grouping: 'standard', smooth: true },
+  line: { kind: 'line', grouping: 'standard' }, lineStacked: { kind: 'line', grouping: 'stacked' }, line100: { kind: 'line', grouping: 'percentStacked' }, lineSmooth: { kind: 'line', grouping: 'standard', smooth: true },
   area: { kind: 'area', grouping: 'standard' }, areaStacked: { kind: 'area', grouping: 'stacked' }, area100: { kind: 'area', grouping: 'percentStacked' },
   pie: { kind: 'pie' }, doughnut: { kind: 'doughnut' }, scatter: { kind: 'scatter' }, scatterLine: { kind: 'scatter' }, bubble: { kind: 'bubble' }, radar: { kind: 'radar' }, radarFilled: { kind: 'radar' },
   combo: { kind: 'bar', dir: 'col', grouping: 'clustered' }, waterfall: { kind: 'bar', dir: 'col', grouping: 'clustered' }, funnel: { kind: 'bar', dir: 'bar', grouping: 'clustered' }, treemap: { kind: 'bar', dir: 'bar', grouping: 'clustered' },
@@ -112,7 +112,7 @@ export function chartXml(spec: ChartSpec, wb: Workbook, sheet: Sheet, fw: Formul
       for (let k = 0; k < n; k++) x += `<c:dPt>${val('idx', k)}${val('bubble3D', 0)}<c:spPr>${fillOf(spec.palette?.[k % (spec.palette.length || 1)], k)}<a:ln w="19050"><a:solidFill><a:schemeClr val="bg1"/></a:solidFill></a:ln></c:spPr></c:dPt>`;
     }
     x += labels(s.labels ?? spec.labels, kind);
-    if (s.trendline && TREND[s.trendline] && kind !== 'pie' && kind !== 'doughnut' && kind !== 'radar') x += `<c:trendline><c:spPr><a:ln w="19050" cap="rnd">${fill}<a:prstDash val="sysDot"/></a:ln></c:spPr><c:trendlineType val="${TREND[s.trendline]}"/>${s.trendline === 'polynomial' ? val('order', 2) : s.trendline === 'movingAverage' ? val('period', 2) : ''}${val('dispRSqr', 0)}${val('dispEq', 0)}</c:trendline>`;
+    if (s.trendline && TREND[s.trendline] && kind !== 'pie' && kind !== 'doughnut' && kind !== 'radar') x += `<c:trendline><c:spPr><a:ln w="19050" cap="rnd">${fill}<a:prstDash val="sysDot"/></a:ln></c:spPr><c:trendlineType val="${TREND[s.trendline]}"/>${s.trendline === 'polynomial' ? val('order', Math.max(2, Math.min(6, Math.round(s.trendN ?? 2)))) : s.trendline === 'movingAverage' ? val('period', Math.max(2, Math.min(255, Math.round(s.trendN ?? 2)))) : ''}${val('dispRSqr', 0)}${val('dispEq', 0)}</c:trendline>`;
     if (kind === 'scatter' || kind === 'bubble') x += catData('xVal', s.categories, true) + numData('yVal', s.values);
     else x += catData('cat', s.categories) + numData('val', s.values);
     if (kind === 'bubble') x += (s.sizes ? numData('bubbleSize', s.sizes) : '') + val('bubble3D', 0);
@@ -140,7 +140,7 @@ export function chartXml(spec: ChartSpec, wb: Workbook, sheet: Sheet, fw: Formul
     const ax = g.secondary ? val('axId', 50030) + val('axId', 50040) : val('axId', 50010) + val('axId', 50020);
     const pointsOnly = spec.type === 'scatter' || g.dots;
     const ser = g.items.map((i) => series(spec.series[i], i, g.kind, !!base.smooth, pointsOnly)).join('');
-    const own = g.kind === base.kind ? base.grouping : undefined;
+    const own = spec.type === 'combo' && spec.stack ? (g.kind === (groups.some((q) => q.kind === 'bar') ? 'bar' : 'area') ? (spec.stack === 'percent' ? 'percentStacked' : 'stacked') : undefined) : g.kind === base.kind ? base.grouping : undefined;
     switch (g.kind) {
       case 'bar': body += `<c:barChart>${val('barDir', base.dir ?? 'col')}${val('grouping', own ?? 'clustered')}${val('varyColors', 0)}${ser}${val('gapWidth', spec.type === 'histogram' ? 0 : spec.type === 'funnel' ? 20 : 75)}${own && own !== 'clustered' ? val('overlap', 100) : ''}${ax}</c:barChart>`; break;
       case 'line': body += `<c:lineChart>${val('grouping', own ?? 'standard')}${val('varyColors', 0)}${ser}${val('marker', 1)}${ax}</c:lineChart>`; break;
@@ -249,7 +249,7 @@ export function readChart(root: XNode, cx: ChartReadContext): ChartSpec | undefi
       if (combo) s.type = kind === 'bar' ? 'column' : kind === 'area' ? 'area' : kind === 'scatter' ? 'scatter' : 'line';
       if (secondary) s.secondary = true;
       const tl = q.c('trendline')?.val('trendlineType');
-      if (tl) { const k = Object.keys(TREND).find((x) => TREND[x] === tl); if (k) s.trendline = k as ChartSeries['trendline']; }
+      if (tl) { const k = Object.keys(TREND).find((x) => TREND[x] === tl); if (k) s.trendline = k as ChartSeries['trendline']; const size = +(q.c('trendline')!.val(k === 'polynomial' ? 'order' : 'period') ?? 2) || 2; if ((k === 'polynomial' || k === 'movingAverage') && size !== 2) s.trendN = size; }
       const dl = q.c('dLbls');
       if (dl && dl.val('delete') !== '1' && ['showVal', 'showPercent', 'showCatName'].some((k) => dl.val(k) === '1')) s.labels = true;
       if (lineKind && kind !== 'stock') {
@@ -269,16 +269,17 @@ export function readChart(root: XNode, cx: ChartReadContext): ChartSpec | undefi
   }
   if (!rows.length) return undefined;
   const k = kindOf(primary), gr = primary.val('grouping');
-  if (combo) type = 'combo';
+  if (kinds.has('stock') && (combo ? rows.length === 5 : rows.length >= 3)) { type = 'candlestick'; for (const { s } of rows) { delete s.type; delete s.secondary; } }
+  else if (combo) { type = 'combo'; const q = (groups.find((g) => kindOf(g) === 'bar') ?? groups.find((g) => kindOf(g) === 'area'))?.val('grouping'); if (q === 'stacked') spec.stack = 'stacked'; else if (q === 'percentStacked') spec.stack = 'percent'; }
   else if (k === 'bar') { const b = primary.val('barDir') === 'bar' ? 'bar' : 'column'; type = gr === 'stacked' ? `${b}Stacked` : gr === 'percentStacked' ? `${b}100` : b; }
-  else if (k === 'line') type = linesSeen && smoothAll ? 'lineSmooth' : gr === 'stacked' || gr === 'percentStacked' ? 'lineStacked' : 'line';
+  else if (k === 'line') type = linesSeen && smoothAll ? 'lineSmooth' : gr === 'stacked' ? 'lineStacked' : gr === 'percentStacked' ? 'line100' : 'line';
   else if (k === 'area') type = gr === 'stacked' ? 'areaStacked' : gr === 'percentStacked' ? 'area100' : 'area';
   else if (k === 'pie' || k === 'ofPie') type = 'pie';
   else if (k === 'doughnut') { type = 'doughnut'; const h = +(primary.val('holeSize') ?? 0); if (h) spec.doughnutHole = h / 100; }
   else if (k === 'scatter') type = dotsOnly || primary.val('scatterStyle') === 'marker' ? 'scatter' : 'scatterLine';
   else if (k === 'bubble') type = 'bubble';
   else if (k === 'radar') type = primary.val('radarStyle') === 'filled' ? 'radarFilled' : 'radar';
-  else if (k === 'stock') type = rows.length >= 4 ? 'candlestick' : 'line';
+  else if (k === 'stock') type = 'line';
   else if (k === 'surface') type = 'heatmap';
   spec.type = type;
   rows.sort((a, b) => a.order - b.order);

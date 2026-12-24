@@ -14,6 +14,11 @@ function Bound() {
   const [rows, setRows] = useState<Item[]>(() => Array.from({ length: 20 }, (_, i) => ({ id: i + 1, name: `Item ${i + 1}`, price: 10 + i, qty: i % 5, due: '2026-03-0' + ((i % 9) + 1), done: i % 3 === 0 }))); (window as any).rows = rows; (window as any).setRows = setRows;
   return <div style={{ height: '100%', display: 'grid', gridTemplateRows: '1fr 160px' }}><Spreadsheet<Item> ref={(r: SpreadsheetRef | null) => { (window as any).sheet = r; }} rows={rows} columns={[{ field: 'id', header: 'ID', width: 50, readOnly: q.has('rules') }, { field: 'name', header: 'Name', width: 140 }, { field: 'price', header: 'Price', type: 'currency', options: { symbol: '$' }, validate: q.has('rules') ? (v) => (typeof v === 'number' && v > 0 ? null : 'Enter a positive price.') : undefined }, { field: 'qty', header: 'Qty' }, { field: 'total', header: 'Total', formula: '[@Price]*[@Qty]', format: '#,##0.00' }, { field: 'due', header: 'Due', type: 'date' }, { field: 'done', header: 'Done', type: 'checkbox' }]} onRowsChange={(r, ch) => { (window as any).lastChange = ch; setRows(r); }} chrome="compact" /><pre style={{ margin: 0, overflow: 'auto', fontSize: 11 }}>{JSON.stringify(rows.slice(0, 6))}</pre></div>;
 }
+/** Inside a modal dialog that a transform centres, as component libraries do. */
+function InDialog() {
+  const wb = useMemo(() => new Workbook(), []);
+  return <dialog ref={(d) => { if (d && !d.open) d.showModal(); }} style={{ width: 960, height: 600, position: 'fixed', margin: 0, left: '50%', top: '50%', transform: 'translate(-50%,-50%)', overflow: 'hidden' }}><Spreadsheet ref={(r: SpreadsheetRef | null) => { (window as any).sheet = r; }} defaultValue={wb as any} height={560} /></dialog>;
+}
 /** Two people in one page, joined by an in-memory host with some delay. */
 function Pair() {
   const [pair] = useState(() => { const host = new api.CollabHost(demo()); return ['Sam Rivera', 'Priya Nair'].map((name) => { let c!: api.Collab; const link = host.connect((m) => setTimeout(() => c.receive(m), 40)); c = new api.Collab(new Workbook(), { name, send: (m) => setTimeout(() => link.receive(m), 40) }); c.open(); return c; }); }); (window as any).pair = pair;
@@ -23,4 +28,4 @@ function Pair() {
 function Lab() { const [p, setP] = useState<any>({}); (window as any).setProps = setP; return p.two ? <>{[0, 1].map((i) => (p.two > i ? <div key={i} style={{ height: '50%' }}><Spreadsheet {...p} two={undefined} /></div> : null))}</> : <Spreadsheet {...p} ref={(r: SpreadsheetRef | null) => { (window as any).sheet = r; }} />; }
 (window as any).api = api;
 (window as any).fieldLabel = (t: string) => FIELD_TYPES.find((f) => f.type === t)?.label;
-createRoot(document.getElementById('root')!).render(<StrictMode>{q.has('lab') ? <Lab /> : q.has('pair') ? <Pair /> : q.has('rows') ? <Bound /> : <App />}</StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode>{q.has('dialog') ? <InDialog /> : q.has('lab') ? <Lab /> : q.has('pair') ? <Pair /> : q.has('rows') ? <Bound /> : <App />}</StrictMode>);

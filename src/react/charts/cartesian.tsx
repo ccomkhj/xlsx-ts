@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import type { ResolvedSeries } from '../../core/chartData.js';
 import { isDateFormat } from '../../core/numfmt.js';
 import { frame, Txt, type CatAxis, type Env, type Frame, type Hit, type LegendItem, type Plot, type TipRow, type ValueAxis } from './frame.js';
-import { arcPath, barPath, compact, decimate, F, fmtValue, histogram, inkOn, linePath, mix, Placer, quantile, textW, trend, TREND_NAME, type Box, type XY } from './util.js';
+import { arcPath, barPath, compact, decimate, F, fmtValue, histogram, inkOn, linePath, mix, Placer, quantile, textW, trend, trendName, type Box, type XY } from './util.js';
 
 type Mark = 'column' | 'line' | 'area';
 interface Lane { s: ResolvedSeries; mark: Mark; y2: boolean; color: string; stacked: boolean; /** Plotted span per category. */ a: number[]; b: (number | null)[] }
@@ -24,8 +24,8 @@ export function seriesLegend(env: Env): LegendItem[] {
   chart.series.forEach((s, k) => {
     const color = seriesColor(env, s), off = env.hidden.has('s' + s.index);
     out.push({ key: 's' + s.index, label: s.name, color, off, shape: dots ? 'dot' : /^radar/.test(spec.type) || markOf(env, k) === 'line' ? 'line' : 'rect' });
-    const tr = spec.series[s.index]?.trendline;
-    if (tr && !/^(radar|bar)/.test(spec.type)) out.push({ key: 't' + s.index, label: `${TREND_NAME[tr]} (${s.name})`, color, off: off || env.hidden.has('t' + s.index), shape: 'dash' });
+    const own = spec.series[s.index];
+    if (own?.trendline && !/^(radar|bar)/.test(spec.type)) out.push({ key: 't' + s.index, label: `${trendName(own)} (${s.name})`, color, off: off || env.hidden.has('t' + s.index), shape: 'dash' });
   });
   return out;
 }
@@ -54,7 +54,7 @@ const ring = (x: number, y: number, color: string, T: Env['T'], key: string | nu
 // ---- column, bar, line, area, combo -------------------------------------------------------------------------------
 export function cartesian(env: Env, box: Box): Plot {
   const { chart, spec, T, L } = env, type = spec.type, n = chart.categories.length, horizontal = type.startsWith('bar');
-  const mode = /100$/.test(type) ? 'pct' : /Stacked$/.test(type) ? 'stack' : 'none', base: Mark = type.startsWith('line') ? 'line' : type.startsWith('area') ? 'area' : 'column';
+  const pile = type === 'combo' ? spec.stack : undefined, mode = /100$/.test(type) || pile === 'percent' ? 'pct' : /Stacked$/.test(type) || pile ? 'stack' : 'none', base: Mark = type.startsWith('line') ? 'line' : type.startsWith('area') || (pile && !chart.series.some((_, k) => markOf(env, k) === 'column')) ? 'area' : 'column';
   const lanes: Lane[] = [];
   chart.series.forEach((s, k) => { if (!env.hidden.has('s' + s.index)) { const mark = markOf(env, k); lanes.push({ s, mark, color: seriesColor(env, s), y2: !horizontal && !!spec.series[s.index]?.secondary, stacked: mode !== 'none' && mark === base, a: [], b: [] }); } });
   const pctTotal = mode === 'pct' ? chart.categories.map((_, i) => lanes.reduce((t, l) => t + (l.stacked ? Math.abs(l.s.values[i] ?? 0) : 0), 0)) : [];
@@ -74,7 +74,7 @@ export function cartesian(env: Env, box: Box): Plot {
     if (!ls.length) return undefined;
     let lo = Infinity, hi = -Infinity; const log = (y2 ? spec.y2Axis : spec.yAxis)?.log;
     for (const l of ls) for (let i = 0; i < n; i++) { const b = l.b[i]; if (b === null || (log && b <= 0)) continue; if (b < lo) lo = b; if (b > hi) hi = b; if (l.stacked) { if (l.a[i] < lo) lo = l.a[i]; if (l.a[i] > hi) hi = l.a[i]; } }
-    if (mode === 'pct' && ls.some((l) => l.stacked)) return { min: lo < -1e-9 ? -1 : 0, max: hi > 1e-9 ? 1 : 0, nf: '0%', exact: true };
+    if (mode === 'pct' && ls.every((l) => l.stacked)) return { min: lo < -1e-9 ? -1 : 0, max: hi > 1e-9 ? 1 : 0, nf: '0%', exact: true };
     if (!log) [lo, hi] = autoLimits(lo, hi, ls.some((l) => l.mark !== 'line' || l.stacked)); else if (!Number.isFinite(lo)) [lo, hi] = [1, 10];
     const lab = ls.some((l) => labelsOn(env, l.s) && !l.stacked), room = lab ? (horizontal ? Math.max(...ls.map((l) => Math.max(0, ...l.s.values.slice(0, 200).map((v) => (v === null ? 0 : textW(short(env, v, l.s.nf, 60), LB)))))) + 8 : 18) : 0;
     return { min: lo, max: hi, nf: ls[0].s.nf, room, below: room };
@@ -174,7 +174,7 @@ export function cartesian(env: Env, box: Box): Plot {
     const pts: [number, number][] = []; const ix = (i: number) => (time ? chart.dates![i] - chart.dates![0] + 1 : i + 1);
     for (let i = 0; i < n; i++) if (l.b[i] !== null) pts.push([ix(i), l.b[i]!]);
     const at = (x: number) => (time ? fr.X!(x - 1 + chart.dates![0]) : pos(0) + (x - 1) * (n > 1 ? pos(1) - pos(0) : 0)), Y = Yof(l);
-    const q = trend(tr, pts).filter((p) => !log(l) || p[1] > 0).map(([x, y]) => [at(x), Y(y)] as const);
+    const q = trend(tr, pts, spec.series[l.s.index]?.trendN).filter((p) => !log(l) || p[1] > 0).map(([x, y]) => [at(x), Y(y)] as const);
     clip = true;
     if (q.length > 1) over.push(<path key={'t' + l.s.index} d={linePath(decimate(q, max))} fill="none" stroke={hasCols ? mix(l.color, T.ink, 0.35) : l.color} strokeWidth={1.5} strokeDasharray="6 4" strokeLinecap="round" />);
   }
@@ -264,7 +264,7 @@ export function scatter(env: Env, box: Box): Plot {
   }
   let clip = fixedRange(env);
   for (const { s, pts, color, own } of sets) if (own?.trendline && !env.hidden.has('t' + s.index)) {
-    const q = trend(own.trendline, pts.map((p) => [p.x, p.y] as [number, number]).sort((a, b) => a[0] - b[0])).filter((p) => !Y.log || p[1] > 0).map(([a, b]) => [X(a), Y(b)] as const);
+    const q = trend(own.trendline, pts.map((p) => [p.x, p.y] as [number, number]).sort((a, b) => a[0] - b[0]), own.trendN).filter((p) => !Y.log || p[1] > 0).map(([a, b]) => [X(a), Y(b)] as const);
     clip = true;
     if (q.length > 1) nodes.push(<path key={'t' + s.index} d={linePath(q)} fill="none" stroke={mix(color, T.ink, 0.25)} strokeWidth={1.5} strokeDasharray="6 4" strokeLinecap="round" />);
   }
@@ -378,7 +378,7 @@ export function candles(env: Env, box: Box): Plot {
   let du = '', dd = '', wu = '', wd = '', vu = '', vd = '';
   day.forEach((d, i) => {
     if (d.h === null || d.l === null || d.c === null) return;
-    const o = d.o ?? d.c, rise = d.c >= o, x = px(i), top = Y(Math.max(o, d.c)), h = Math.max(1, Math.abs(Y(o) - Y(d.c))), body = barPath(x - w / 2, top, w, h, 'none'), wick = `M${F(x)},${F(Y(d.h))}V${F(Y(d.l))}`;
+    const o = d.o ?? d.c, rise = d.c >= o, x = px(i), top = Y(Math.max(o, d.c)), h = Math.max(1, Math.abs(Y(o) - Y(d.c))), body = O ? barPath(x - w / 2, top, w, h, 'none') : barPath(x - 0.5, Y(d.c) - 1, w / 2 + 0.5, 2, 'none') /* without an opening price only the close is marked */, wick = `M${F(x)},${F(Y(d.h))}V${F(Y(d.l))}`;
     if (rise) { du += body; wu += wick; } else { dd += body; wd += wick; }
     if (d.v) { const vv = barPath(x - w / 2, P.y + P.h - (d.v / vMax) * vh, w, (d.v / vMax) * vh, 'none'); if (rise) vu += vv; else vd += vv; }
   });
