@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { FilterCondition, FilterOp, Table, TableColumn, TableView, ViewFilter, ViewType } from '../../core/model.js';
+import type { FilterCondition, FilterOp, Table, TableColumn, TableView, ViewFilter, ViewFilterGroup, ViewType } from '../../core/model.js';
 import { isTextField, splitMulti } from '../../core/fields.js';
 import { effectiveField } from '../../core/display.js';
 import { parseInput } from '../../core/parseInput.js';
@@ -28,7 +28,13 @@ export function ViewBar() {
 }
 const unique = (l: TableView[], n: string) => { let k = n; for (let i = 2; l.some((x) => x.name === k); i++) k = `${n} ${i}`; return k; };
 const LAYOUT: Record<ViewType, [keyof TableView, string, RegExp, boolean][]> = { grid: [], kanban: [['stackBy', 'Stack by', /^(singleSelect|user|checkbox)$/, false], ['cover', 'Cover', /^attachment$/, true]], gallery: [['cover', 'Cover', /^attachment$/, true]], calendar: [['dateColumn', 'Date', /^(date|datetime|createdTime|modifiedTime)$/, false], ['endColumn', 'End date', /^(date|datetime)$/, true]], timeline: [['dateColumn', 'Start', /^(date|datetime|createdTime)$/, false], ['endColumn', 'End', /^(date|datetime)$/, true]], form: [] };
-function Tools({ c, t, v }: { c: Controller; t: Table; v: TableView }) {
+/** A view without its references to deleted fields, which do nothing. */
+const live = (t: Table, v: TableView): TableView => {
+  const has = (k: { column: string }) => fieldIndex(t, k.column) >= 0, items = (l: ViewFilterGroup['items']): ViewFilterGroup['items'] => l.flatMap((x): ViewFilterGroup['items'] => { if (!('items' in x)) return has(x) ? [x] : []; const q = items(x.items); return q.length || !x.items.length ? [{ ...x, items: q }] : []; });
+  return { ...v, filter: v.filter && { ...v.filter, items: items(v.filter.items) }, sorts: v.sorts?.filter(has), groupBy: v.groupBy?.filter(has) };
+};
+function Tools({ c, t, v: stored }: { c: Controller; t: Table; v: TableView }) {
+  const v = live(t, stored);
   const up = (patch: Partial<TableView>) => c.exec('updateView', { table: t.id, view: v.id, patch }), nf = v.filter?.items.length ?? 0, ng = v.groupBy?.length ?? 0, ns = v.sorts?.length ?? 0, nh = v.hidden?.filter((h) => t.columns.some((x) => x.id === h)).length ?? 0, form = v.type === 'form', ro = c.readOnly, L = LAYOUT[v.type];
   const cols = t.columns.map((x) => [x.id, x.name] as [string, string]);
   return <div className="xts-vtools">
