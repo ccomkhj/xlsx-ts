@@ -45,6 +45,10 @@ Where it deliberately differs from Excel:
 
 `chrome="cells"` shows no ribbon, formula bar, tabs or status bar. Font, text size and colours come from the element around the component and follow it when the page changes to dark mode. The grid ends where the content ends, fills the width, and grows as rows and columns are added. Row numbers and column letters appear while the cells are in use. A bar at the selection has formats, colours, alignment, sum and average; a formula shows at its cell and opens for editing when clicked. The page keeps scrolling when the pointer is over the cells. Commands without a button are in the right-click menu and on their usual shortcuts. Sheet tabs are hidden; pass `sheetTabs` to show them.
 
+### Records with React cells
+
+`DataGrid` from `@ccomkhj/xlsx-ts/grid` is a separate component for the tables of an app. It has [a page of its own](DATAGRID.md).
+
 ### Design
 
 - Thirteen themes for the whole spreadsheet, with a dark version of each light one. A theme covers paper, lines, headers, font, menus, charts, table styles and the colours offered for cells. Pointing at one previews it.

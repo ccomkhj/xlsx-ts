@@ -104,6 +104,6 @@ export const CSS = `
 export let EXTRA_CSS = '';
 export const addCss = (css: string) => { EXTRA_CSS += css; };
 export function injectCss(at: Node, given?: string) {
-  const root = at.getRootNode() as Document | ShadowRoot, host = root instanceof Document ? root.head : root; if (host.querySelector('style[data-xts]')) return;
+  const root = at.getRootNode(), host = typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot ? root : (at.ownerDocument ?? document).head; if (host.querySelector('style[data-xts]')) return;
   const el = document.createElement('style'); el.dataset.xts = ''; const nonce = given ?? (document.querySelector('meta[property=csp-nonce]') as HTMLElement | null)?.nonce; if (nonce) el.nonce = nonce; el.textContent = CSS + EXTRA_CSS; host.prepend(el);
 }

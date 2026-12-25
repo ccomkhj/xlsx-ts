@@ -40,9 +40,23 @@
         "default": "./dist/cjs/core.js"
       }
     },
+    "./grid": {
+      "import": {
+        "types": "./dist/grid.d.ts",
+        "default": "./dist/grid.js"
+      },
+      "require": {
+        "types": "./dist/cjs/grid.d.ts",
+        "default": "./dist/cjs/grid.js"
+      }
+    },
     "./package.json": "./package.json"
   },
+  "bin": {
+    "xlsx-ts-from-ag-grid": "bin/from-ag-grid.mjs"
+  },
   "files": [
+    "bin",
     "dist",
     "README.md",
     "LICENSE",
@@ -56,6 +70,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "playwright test",
+    "e2e:browsers": "playwright test --config playwright.browsers.config.ts",
     "prepare": "npm run build"
   },
   "dependencies": {

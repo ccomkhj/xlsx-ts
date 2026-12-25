@@ -1,3 +1,4 @@
+import { canvas2d } from './canvas2d.js';
 import type { Style } from '../../core/style.js';
 import { DEFAULT_FONT, DEFAULT_SIZE } from './theme.js';
 
@@ -7,7 +8,7 @@ export const useBase = (t?: { font: string; size?: number; cells?: { size: numbe
 
 const widths = new Map<string, Map<string, number>>();
 let cx: CanvasRenderingContext2D | null = null;
-const context = () => (cx ??= document.createElement('canvas').getContext('2d')!);
+const context = () => (cx ??= canvas2d(document.createElement('canvas')));
 export const fontPx = (size: number | undefined, z: number) => ((size ?? SIZE) * 96 * z) / 72;
 export function fontOf(s: Pick<Style, 'font' | 'size' | 'bold' | 'italic' | 'vertAlign'>, z: number): string {
   const px = fontPx(s.size, z) * (s.vertAlign ? 0.65 : 1), fam = s.font ? (s.font.includes(',') ? s.font : `"${s.font.replace(/"/g, '')}", ${/^(Calibri|Aptos)/i.test(s.font) ? 'Carlito, ' : /^Cambria/i.test(s.font) ? 'Caladea, serif, ' : /^(Consolas|Courier)/i.test(s.font) ? 'monospace, ' : ''}${DEFAULT_FONT}`) : FONT;

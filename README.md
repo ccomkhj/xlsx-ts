@@ -11,7 +11,7 @@ npm install @ccomkhj/xlsx-ts
 Until it is published on npm, install it from the repository instead; npm builds it while installing:
 
 ```bash
-npm install github:ccomkhj/xlsx-ts#claude/great-cori-5580e3
+npm install github:ccomkhj/xlsx-ts#data-grid
 ```
 
 ```tsx
@@ -157,7 +157,19 @@ update sheet_cells set value = '12' where doc = 'budget' and sheet_id = 1 and ad
 
 `npm run database` in this repository starts a small app with both: the cells beside their rows in SQLite, and beside a text file with its `git diff`. It needs Node 22.5 or newer and nothing else.
 
-## Use it as a data grid
+## Show records, with React cells
+
+`DataGrid` is a second component for the tables of an app: sorting, grouping, pivoting, totals, row selection, editing, copy and paste, Excel and CSV export. Its cells are your React components, and its options have the names AG Grid uses.
+
+```tsx
+import { DataGrid } from '@ccomkhj/xlsx-ts/grid';
+
+<DataGrid rowData={lines} columnDefs={[{ field: 'product' }, { field: 'ordered', editable: true, aggFunc: 'sum' }]} getRowId={(p) => p.data.id} />
+```
+
+Coming from AG Grid, `npx xlsx-ts-from-ag-grid src/orders` changes the imports and themes for you. [The data grid](docs/DATAGRID.md) says what is the same, what is different and what is missing, with measurements.
+
+## Edit records in a spreadsheet
 
 Pass `rows` and `columns` and handle `onRowsChange`. Records keep their shape: dates stay `Date` or ISO text, and fields without a column are left alone.
 

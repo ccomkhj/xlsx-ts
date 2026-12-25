@@ -1,3 +1,4 @@
+import { canvas2d } from './canvas2d.js';
 import { cellRange, intersects, MAX_COLS, MAX_ROWS, type Range } from '../../core/address.js';
 import { display } from '../../core/display.js';
 import type { Axis } from '../../core/address.js';
@@ -35,7 +36,7 @@ export class GridView {
   private bc: CanvasRenderingContext2D; private oc: CanvasRenderingContext2D;
 
   constructor(readonly ctl: Controller, readonly dom: ViewDom) {
-    this.bc = dom.base.getContext('2d', { alpha: false })!; this.oc = dom.over.getContext('2d')!;
+    this.bc = canvas2d(dom.base, { alpha: false }); this.oc = canvas2d(dom.over);
     this.painter = new Painter(this, this.bc, ctl, this.images);
     this.pointer = new Pointer(this);
     this.ro = new ResizeObserver(() => { if (this.measure()) this.flush(); }); this.ro.observe(dom.root);

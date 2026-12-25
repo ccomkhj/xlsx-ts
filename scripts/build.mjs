@@ -5,14 +5,15 @@ import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFi
 import { gzipSync } from 'node:zlib';
 
 rmSync('dist', { recursive: true, force: true });
-const common = { bundle: true, platform: 'neutral', mainFields: ['module', 'main'], target: 'es2022', jsx: 'automatic', external: ['react', 'react-dom', 'react/jsx-runtime', 'fflate'], legalComments: 'none', charset: 'utf8', logLevel: 'warning' };
-await build({ ...common, entryPoints: { index: 'src/index.ts', core: 'src/core.ts' }, format: 'esm', splitting: true, outdir: 'dist', chunkNames: 'chunks/[name]-[hash]' });
-writeFileSync('dist/index.js', '"use client";\n' + readFileSync('dist/index.js', 'utf8'));
+const common = { bundle: true, platform: 'neutral', mainFields: ['module', 'main'], target: 'es2022', jsx: 'automatic', external: ['react', 'react-dom', 'react-dom/client', 'react/jsx-runtime', 'fflate'], legalComments: 'none', charset: 'utf8', logLevel: 'warning' };
+await build({ ...common, entryPoints: { index: 'src/index.ts', core: 'src/core.ts', grid: 'src/grid.ts' }, format: 'esm', splitting: true, outdir: 'dist', chunkNames: 'chunks/[name]-[hash]' });
+for (const f of ['index', 'grid']) writeFileSync(`dist/${f}.js`, '"use client";\n' + readFileSync(`dist/${f}.js`, 'utf8'));
 
-// Both CommonJS entries share one engine, so a Workbook made with "/core" works in the component. React loads only with the main entry.
-await build({ ...common, stdin: { contents: "export * as core from './src/core.ts'; export const ui = () => require('./src/index.ts');", resolveDir: '.', loader: 'ts' }, format: 'cjs', outfile: 'dist/cjs/bundle.js' });
+// The CommonJS entries share one engine, so a Workbook made with "/core" works in the component. React loads only with the main entry.
+await build({ ...common, stdin: { contents: "export * as core from './src/core.ts'; export const ui = () => require('./src/index.ts'); export const grid = () => require('./src/grid.ts');", resolveDir: '.', loader: 'ts' }, format: 'cjs', outfile: 'dist/cjs/bundle.js' });
 writeFileSync('dist/cjs/package.json', '{ "type": "commonjs" }\n');
 writeFileSync('dist/cjs/index.js', '"use client";\nmodule.exports = require("./bundle.js").ui();\n');
+writeFileSync('dist/cjs/grid.js', '"use client";\nmodule.exports = require("./bundle.js").grid();\n');
 writeFileSync('dist/cjs/core.js', 'module.exports = require("./bundle.js").core;\n');
 
 execFileSync('npx', ['tsc', '-p', 'tsconfig.build.json'], { stdio: 'inherit' });

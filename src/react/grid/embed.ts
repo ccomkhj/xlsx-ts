@@ -1,3 +1,4 @@
+import { canvas2d } from './canvas2d.js';
 import { displayText } from '../../core/display.js';
 import type { Workbook } from '../../core/workbook.js';
 import { fontOf, measure, useBase } from './text.js';
@@ -10,7 +11,7 @@ type RGB = [number, number, number];
 let probe: CanvasRenderingContext2D | null = null;
 /** Any CSS colour, also oklch() and color-mix(), as numbers. */
 function rgba(css: string): [...RGB, number] {
-  probe ??= Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true })!;
+  probe ??= canvas2d(Object.assign(document.createElement('canvas'), { width: 1, height: 1 }), { willReadFrequently: true });
   probe.clearRect(0, 0, 1, 1); probe.fillStyle = '#000'; probe.fillStyle = css; probe.fillRect(0, 0, 1, 1); const d = probe.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255];
 }
 const hex = (c: RGB) => '#' + c.map((x) => Math.round(x).toString(16).padStart(2, '0')).join('');
