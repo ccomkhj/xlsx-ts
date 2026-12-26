@@ -1,0 +1,695 @@
+diff --git a/package.json b/package.json
+index 2246def..f4cf147 100644
+--- a/package.json
++++ b/package.json
+@@ -3,6 +3,7 @@
+   "version": "0.1.112",
+   "private": true,
+   "dependencies": {
++    "@ccomkhj/xlsx-ts": "github:ccomkhj/xlsx-ts",
+     "@emotion/react": "^11.11.1",
+     "@emotion/styled": "^11.11.0",
+     "@fortawesome/fontawesome-svg-core": "^6.4.0",
+@@ -21,8 +22,6 @@
+     "@types/react": "^18.2.14",
+     "@types/react-dom": "^18.2.6",
+     "@xzdarcy/react-timeline-editor": "^0.1.9",
+-    "ag-grid-community": "^30.0.3",
+-    "ag-grid-react": "^30.0.4",
+     "aubiojs": "^0.2.1",
+     "audit": "^0.0.6",
+     "bezier-easing": "^2.1.0",
+diff --git a/src/FunctionDoc.tsx b/src/FunctionDoc.tsx
+index c9f0089..e5db505 100644
+--- a/src/FunctionDoc.tsx
++++ b/src/FunctionDoc.tsx
+@@ -1,6 +1,5 @@
+ import { Box, FormControlLabel, Link, Stack, Typography } from "@mui/material";
+ import Grid from '@mui/material/Unstable_Grid2';
+-import { AgGridReact } from "ag-grid-react";
+ import _ from "lodash";
+ import { useCallback, useRef, useState } from "react";
+ import ReactMarkdown from 'react-markdown';
+@@ -48,7 +47,7 @@ const MiniParseq = ({ keyframes, fields }: MiniParseqProps) => {
+     const bpm = 120;
+     const fps = 20;
+ 
+-    const gridRef = useRef<AgGridReact<ParseqKeyframe>>(null);
++    const gridRef = useRef<any>(null);
+     const [renderedData, setRenderedData] = useState<RenderedData | undefined>(undefined);
+     const [graphableData, setGraphableData] = useState<GraphableData | undefined>(undefined);
+     const [visualise, setVisualise] = useState(false);
+diff --git a/src/Labs.tsx b/src/Labs.tsx
+index 0ad34da..7e851d2 100644
+--- a/src/Labs.tsx
++++ b/src/Labs.tsx
+@@ -1,6 +1,5 @@
+ import { Box, Stack } from "@mui/material";
+ import Grid from '@mui/material/Unstable_Grid2';
+-import { AgGridReact } from "ag-grid-react";
+ import _ from "lodash";
+ import { useCallback, useRef, useState } from "react";
+ import { GraphableData, ParseqKeyframe, ParseqKeyframes, ParseqPersistableState, RenderedData } from "./ParseqUI";
+@@ -54,7 +53,7 @@ const MiniParseq = ({ keyframes, fields }: MiniParseqProps) => {
+     const bpm = 120;
+     const fps = 20;
+ 
+-    const gridRef = useRef<AgGridReact<ParseqKeyframe>>(null);
++    const gridRef = useRef<any>(null);
+     const [renderedData, setRenderedData] = useState<RenderedData | undefined>(undefined);
+     const [graphableData, setGraphableData] = useState<GraphableData | undefined>(undefined);
+ 
+diff --git a/src/ParseqUI.js b/src/ParseqUI.js
+index f2f5a76..40dc8c7 100644
+--- a/src/ParseqUI.js
++++ b/src/ParseqUI.js
+@@ -50,8 +50,6 @@ import { fieldNametoRGBa, getOutputTruncationLimit, getUTCTimeStamp, getVersionN
+ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+ import { faThumbtack } from '@fortawesome/free-solid-svg-icons'
+ 
+-import 'ag-grid-community/styles/ag-grid.css';
+-import 'ag-grid-community/styles/ag-theme-alpine.css';
+ 
+ import { beatToFrame, frameToBeat, frameToSec, secToFrame, beatToSec, secToBeat, remapFrameCount } from './utils/maths';
+ import { experimental_extendTheme as extendTheme } from "@mui/material/styles";
+@@ -965,11 +963,11 @@ const ParseqUI = (props) => {
+     managedFields={managedFields}
+     fps={options?.output_fps}
+     bpm={options?.bpm}
+-    agGridStyle={{ width: '100%', minHeight: '150px', height: '150px', maxHeight: '1150px', }}
++    agGridStyle={{ width: '100%', minHeight: '150px', height: '150px', maxHeight: (gridHeight || 1150) + 'px', }}
+     renderedData={renderedData}
+     showPrompt={showPrompts}
+     showInterpolatedValues={showInterpolatedValues}
+-  />, [rangeSelection, options, onCellValueChanged, onCellKeyPress, onGridReady, onFirstDataRendered, keyframeLock, showCursors, managedFields, renderedData, showInterpolatedValues, showPrompts]);
++  />, [rangeSelection, options, onCellValueChanged, onCellKeyPress, onGridReady, onFirstDataRendered, keyframeLock, showCursors, managedFields, renderedData, showInterpolatedValues, showPrompts, gridHeight]);
+ 
+ 
+   const gridHeightToggle = useMemo(() =>  <Stack direction="row" alignItems="center" justifyContent={"flex-start"} gap={1}>
+diff --git a/src/components/GridToolTip.tsx b/src/components/GridToolTip.tsx
+deleted file mode 100644
+index e4d54ae..0000000
+--- a/src/components/GridToolTip.tsx
++++ /dev/null
+@@ -1,19 +0,0 @@
+-import { experimental_extendTheme as extendTheme } from "@mui/material/styles";
+-import { frameToBeat, frameToSec } from '../utils/maths';
+-import { themeFactory } from "../theme";
+-
+-export const GridTooltip = (props : any) => {
+-    const column = props.colDef.field;
+-    const data = props.api.getDisplayedRowAtIndex(props.rowIndex).data;
+-    const theme = extendTheme(themeFactory());
+-    
+-    return (
+-      <div style={{ backgroundColor: theme.vars.palette.background.paper, padding: '5px', borderWidth: '1px', borderStyle:'solid',  borderColor: theme.vars.palette.info.main }}>
+-        <strong>{column?.endsWith('_i')?column.slice(0, -2):column}</strong>
+-        <div>Frame: {data?.frame}</div>
+-        <div>Seconds: {data && frameToSec(data.frame, props.getFps()).toFixed(3)}</div>
+-        <div>Beat:  {data && frameToBeat(data?.frame, props.getFps(), props.getBpm()).toFixed(3)}</div>
+-        <div>Info:  {data?.info ? data.info : ""}</div>
+-      </div>
+-    );
+-  };
+\ No newline at end of file
+diff --git a/src/components/ParseqGrid.tsx b/src/components/ParseqGrid.tsx
+index dc6046e..6cebaca 100644
+--- a/src/components/ParseqGrid.tsx
++++ b/src/components/ParseqGrid.tsx
+@@ -1,29 +1,18 @@
+-import { experimental_extendTheme as extendTheme, useColorScheme } from "@mui/material/styles";
+-import { ValueFormatterParams, ValueGetterParams, ValueParserParams, ValueSetterParams } from 'ag-grid-community';
+-import { AgGridReact } from 'ag-grid-react';
++import { type Column, type RowsChange, setStyle, Spreadsheet, type SpreadsheetRef } from '@ccomkhj/xlsx-ts';
++import { useColorScheme } from '@mui/material/styles';
+ import _ from 'lodash';
+-import { all, create } from 'mathjs';
+-import { forwardRef, useCallback, useMemo } from 'react';
++import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+ import { useHotkeysContext } from 'react-hotkeys-hook';
++import { defaultFields } from '../data/fields';
+ import { RenderedData } from '../ParseqUI';
+-import { themeFactory } from "../theme";
+ import { frameToXAxisType, isValidNumber, xAxisTypeToFrame } from '../utils/maths';
+-import { fieldNametoRGBa } from '../utils/utils';
+-import { GridTooltip } from './GridToolTip';
+-import { PromptCellEditor } from './PromptCellEditor';
+ 
+-const config = {}
+-const mathjs = create(all, config)
+-
+-
+-type RangeSelection = {
+-  anchor?: { x: number; y: number; };
+-  tip?: { x: number; y: number; };
+-}
++type Keyframe = { frame: number; info?: string; [field: string]: any };
++type RangeSelection = { anchor?: { x: number; y: number }; tip?: { x: number; y: number } };
+ 
+ type ParseqGridProps = {
+   onCellValueChanged: () => void,
+-  onCellKeyPress: () => void,
++  onCellKeyPress: (e: { event: KeyboardEvent, node: { data: Keyframe } }) => void,
+   onGridReady: () => void,
+   onFirstDataRendered: () => void,
+   onChangeGridCursorPosition: (frame: number) => void,
+@@ -34,345 +23,151 @@ type ParseqGridProps = {
+   fps: number,
+   bpm: number,
+   managedFields: string[],
+-  agGridProps: {},
+-  agGridStyle: {},
+-  renderedData: RenderedData|null,
++  agGridStyle: { maxHeight?: string, [property: string]: any },
++  agGridProps?: {},
++  renderedData: RenderedData | null,
+   showPrompt: boolean,
+   showInterpolatedValues: boolean,
+ };
+ 
+-export const ParseqGrid = forwardRef(({ rangeSelection, onSelectRange, onGridReady, onCellValueChanged, onCellKeyPress, onFirstDataRendered, onChangeGridCursorPosition, showCursors, keyframeLock, fps, bpm, managedFields, agGridProps, agGridStyle, renderedData, showPrompt, showInterpolatedValues }: ParseqGridProps, gridRef) => {
+-
+-  const theme = extendTheme(themeFactory());
+-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+-  const {colorScheme, setColorScheme }  = useColorScheme();
+-  
+-  const { disableScope: disableHotkeyScope, enableScope: enableHotkeyScope } = useHotkeysContext();
+-
+-  if (!rangeSelection) {
+-    rangeSelection = {};
+-  }
+-
+-  const navigateToNextCell = useCallback((params: { previousCellPosition: any; nextCellPosition: any; api: { getDisplayedRowAtIndex: (arg0: any) => any; }; event: { shiftKey: any; }; }) => {
+-    const previousCell = params.previousCellPosition, nextCell = params.nextCellPosition;
+-    if (!nextCell || nextCell.rowIndex < 0) {
+-      return;
+-    }
+-
+-    // Update and broadcast the cursor position
+-    // TODO: showCursors doesn't need to be a prop, it could be local
+-    // to the parent (this isn't perf sensitive so we could call the callback unconditionally)
+-    if (showCursors) {
+-      const nextRow = params.api.getDisplayedRowAtIndex(nextCell.rowIndex);
+-      if (nextRow && nextRow.data && !isNaN(nextRow.data.frame)) {
+-        onChangeGridCursorPosition(nextRow.data.frame);
+-      }
+-    }
+-
+-    // Update and broadcast the range selection
+-    const newRangeSelection = (params.event.shiftKey) ? {
+-      anchor: (rangeSelection.anchor) || { x: previousCell.column.instanceId, y: previousCell.rowIndex },
+-      tip: { x: nextCell.column.instanceId, y: nextCell.rowIndex }
+-    } : {};
+-    onSelectRange(newRangeSelection);
+-
+-    return nextCell;
+-
+-  }, [onChangeGridCursorPosition, onSelectRange, rangeSelection, showCursors]);
+-
+-  ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+-  // Grid config & utils - TODO move out into Grid component
+-  ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
++// The app keeps numbers as numbers or as text, and an empty value as ''.
++const toCell = (v: any) => (v === '' || v === null || v === undefined ? null : isValidNumber(v) ? Number(v) : v);
++const byFrame = (l: Keyframe[]) => _.sortBy(l, (k) => Number(k.frame));
+ 
+-  const isInRangeSelection = useCallback((cell: { rowIndex: number; column: { instanceId: number; }; }) => {
+-    return rangeSelection
+-      && rangeSelection.anchor && rangeSelection.tip && cell
+-      && cell.rowIndex >= Math.min(rangeSelection.anchor.y, rangeSelection.tip.y)
+-      && cell.rowIndex <= Math.max(rangeSelection.anchor.y, rangeSelection.tip.y)
+-      && cell.column.instanceId >= Math.min(rangeSelection.anchor.x, rangeSelection.tip.x)
+-      && cell.column.instanceId <= Math.max(rangeSelection.anchor.x, rangeSelection.tip.x);
+-  }, [rangeSelection]);
+-
+-  //@ts-ignore - get cell type
+-  const isSameCellPosition = (cell1, cell2) => {
+-    return cell1 && cell2 && cell1.rowIndex === cell2.rowIndex
+-      && cell1.column.instanceId === cell2.column.instanceId;
+-  }
+-
+-  const columnDefs = useMemo(() => {
+-    return [
+-      {
+-        headerName: _.startCase(keyframeLock).slice(0, -1) + (keyframeLock !== 'frames' ? ` (frame)` : ''), // Frame / Second / Beat
+-        field: 'frame',
+-        comparator: (valueA: number, valueB: number, nodeA: any, nodeB: any, isDescending: any) => valueA - valueB,
+-        sort: 'asc',
+-        valueSetter: (params: ValueParserParams) => {
+-          var newValue = parseFloat(params.newValue);
+-          if (newValue && !isNaN(newValue)) {
+-            const newFrame = Math.round(xAxisTypeToFrame(newValue, keyframeLock, fps, bpm));
+-            params.data.frame = newFrame;
+-            return true;
+-          }
+-        },
+-        valueFormatter: (params: { value: any; }) => {
+-          return frameToXAxisType(params.value, keyframeLock, fps, bpm);
+-        },
+-        cellRenderer: (params: { value: any; }) => {
+-          return frameToXAxisType(params.value, keyframeLock, fps, bpm) + (keyframeLock !== 'frames' ? ` (${params.value})` : '');
+-        },
+-        pinned: 'left',
+-        suppressMovable: true,
+-        cellEditor: 'agTextCellEditor',
+-        cellEditorParams: {
+-          useFormatter: true,
+-        },
+-        cellStyle: (params: { api: { getFocusedCell: () => any; }; }) => ({
+-          borderRight: isSameCellPosition(params, params.api.getFocusedCell()) ? '' : '1px solid ' + theme.vars.palette.gridColSeparatorMinor.main,
+-        }),
+-        flex: 1,
++/** The colour of a field, laid over the page: cells take opaque colours. */
++const tint = (field: string, alpha: number, dark: boolean) => {
++  const rgb: number[] = (defaultFields.find((f) => f.name === field)?.color as number[]) || [0, 0, 0], page = dark ? 0x25 : 0xff;
++  return '#' + rgb.slice(0, 3).map((c) => Math.round(c * alpha + page * (1 - alpha)).toString(16).padStart(2, '0')).join('');
++};
+ 
++export const ParseqGrid = forwardRef(({ onSelectRange, onGridReady, onCellValueChanged, onCellKeyPress, onFirstDataRendered, onChangeGridCursorPosition, showCursors, keyframeLock, fps, bpm, managedFields, agGridStyle, renderedData, showPrompt, showInterpolatedValues }: ParseqGridProps, gridRef) => {
++  const { colorScheme } = useColorScheme();
++  const dark = colorScheme === 'dark';
++  const { disableScope, enableScope } = useHotkeysContext();
++  const sheet = useRef<SpreadsheetRef>(null), selectedRow = useRef(0);
++
++  // The keyframes. The ref lets the app read back at once what it has just changed.
++  const keyframes = useRef<Keyframe[]>([]), [version, setVersion] = useState(0);
++  const [hidden, setHidden] = useState<string[]>([]);
++  const put = useCallback((l: Keyframe[]) => { keyframes.current = byFrame(l); setVersion((v) => v + 1); }, []);
++
++  // What the rest of the app calls on the grid
++  useImperativeHandle(gridRef, () => {
++    const node = (data: Keyframe) => data && ({
++      id: String(data.frame), data,
++      setDataValue: (field: string, value: any) => { data[field] = value; put(keyframes.current); onCellValueChanged(); },
++    });
++    return {
++      api: {
++        setRowData: (l: Keyframe[]) => put(l),
++        applyTransaction: ({ add = [], remove = [] }: { add?: Keyframe[], remove?: Keyframe[] }) => put([...keyframes.current.filter((k) => !remove.some((r) => r.frame === k.frame)), ...add]),
++        forEachNodeAfterFilterAndSort: (f: (n: any, i: number) => void) => keyframes.current.forEach((k, i) => f(node(k), i)),
++        getRowNode: (id: string) => node(keyframes.current.find((k) => String(k.frame) === id)!),
++        getDisplayedRowAtIndex: (i: number) => node(keyframes.current[i]),
++        getDisplayedRowCount: () => keyframes.current.length,
++        refreshCells: () => put(keyframes.current),
++        onSortChanged: () => {}, // always sorted by frame
++        sizeColumnsToFit: () => {}, // always as wide as the page
+       },
+-      ...(renderedData && showPrompt ? [{
+-        headerName: 'Prompt',
+-        field: 'prompt',
+-        valueGetter: (params: ValueGetterParams) => {
+-           const frame = params.data['frame'];
+-           if (renderedData && renderedData.rendered_frames && renderedData.rendered_frames[frame]) {
+-            return renderedData.rendered_frames[frame].deforum_prompt || '⚠️ EMPTY prompt!! This is probably a mistake. Check the prompt section and make sure prompts cover the full duration of the animation.';
+-           } else {
+-            return '';
+-           }
+-        },
+-        readOnly: true,
+-        pinned: 'left',
+-        suppressMovable: true,
+-        cellEditor: PromptCellEditor,
+-        cellEditorPopup: true,
+-        cellEditorPopupPosition: 'under',
+-        cellEditorParams: {
+-        },        
+-        cellStyle: (params: any): any => {
+-          if (isInRangeSelection(params)) {
+-            return {
+-              color: theme.vars.palette.text.secondary,
+-              backgroundColor: theme.vars.palette.gridPromptField.dark,
+-              borderRight: isSameCellPosition(params, params.api.getFocusedCell()) ? '' : '1px solid ' + theme.vars.palette.gridColSeparatorMajor.main
+-            }
+-          } else {
+-            return {
+-              color: theme.vars.palette.text.secondary,
+-              backgroundColor: theme.vars.palette.gridPromptField.light,
+-              borderRight: isSameCellPosition(params, params.api.getFocusedCell()) ? '' : '1px solid '+ theme.vars.palette.gridColSeparatorMajor.main
+-            }
+-          }
+-        },
+-        flex: 2,
+-      }] : []),      
+-      {
+-        headerName: 'Info',
+-        field: 'info',
+-        valueSetter: (params: ValueParserParams) => {
+-          params.data.info = params.newValue;
+-          return true;
+-        },
+-        cellEditor: 'agLargeTextCellEditor',
+-        cellEditorPopup: true,
+-        cellEditorParams: {
+-          maxLength: 1000,
+-          rows: 2,
+-          cols: 50
+-        },
+-        pinned: 'left',
+-        suppressMovable: true,
+-        cellStyle: (params: any): any => {
+-          if (isInRangeSelection(params)) {
+-            return {
+-              backgroundColor: theme.vars.palette.gridInfoField.dark,
+-              borderRight: isSameCellPosition(params, params.api.getFocusedCell()) ? '' : '1px solid ' + theme.vars.palette.gridColSeparatorMajor.main
+-            }
+-          } else {
+-            return {
+-              backgroundColor: theme.vars.palette.gridInfoField.light,
+-              borderRight: isSameCellPosition(params, params.api.getFocusedCell()) ? '' : '1px solid '+ theme.vars.palette.gridColSeparatorMajor.main
+-            }
+-          }
+-        },
+-        flex: 2,
++      columnApi: {
++        getColumns: () => ['frame', 'prompt', 'info', ...(managedFields ?? []).flatMap((f) => [f, f + '_i'])].map((colId) => ({ colId })),
++        autoSizeColumns: () => {},
++        setColumnsVisible: (ids: string[], show: boolean) => setHidden((h) => { const n = show ? _.difference(h, ids) : _.union(h, ids); return _.isEqual(n, h) ? h : n; }),
+       },
+-      ...(managedFields ? managedFields.flatMap((field: string) => [
+-        {
+-          field: field,
+-          valueFormatter: (params: ValueFormatterParams) => {
+-            const frame = params.data['frame'];
+-            if (showInterpolatedValues
+-                  && !isValidNumber(params.data[field])
+-                  && renderedData
+-                  && renderedData.rendered_frames
+-                  && renderedData.rendered_frames[frame]) {
+-              const renderedValue = renderedData.rendered_frames[frame][field];
+-              return isValidNumber(renderedValue) ? `(${renderedValue})` : '';
+-            } else {
+-             return params.data[field];
+-            }
+-          },          
+-          valueSetter: (params: ValueSetterParams) => {
+-            if (!params.newValue) {
+-              params.data[field] = '';
+-              return true;
+-            }
+-            try {
+-              const mathsResult = mathjs.evaluate(''+params.newValue)
+-              if (!mathjs.isNumber(mathsResult)) {
+-                console.log(`Value eval did not parse to a number ${params.newValue}: ${mathsResult}`);
+-                return false;
+-              } 
+-              params.data[field] = mathsResult;
+-              return true;
+-             } catch (e:any) {
+-              console.log(`Value eval error when parsing ${params.newValue}: ${e.message}`);
+-              return false;
+-            }
+-          },
+-          suppressMovable: true,
+-          cellDataType: 'text',
+-          cellStyle: (params: any) => {
+-            if (isInRangeSelection(params)) {
+-              return {
+-                color: isValidNumber(params.data[field]) ? theme.vars.palette.text.primary : theme.vars.palette.greyedText.main,
+-                backgroundColor: fieldNametoRGBa(field, 0.4),
+-                borderRight: isSameCellPosition(params, params.api.getFocusedCell()) ? '' : '1px solid ' + theme.vars.palette.gridColSeparatorMinor.main
+-              }
+-            } else {
+-              return {
+-                color: isValidNumber(params.data[field]) ? theme.vars.palette.text.primary : theme.vars.palette.greyedText.main,
+-                backgroundColor: fieldNametoRGBa(field, 0.1),
+-                borderRight: isSameCellPosition(params, params.api.getFocusedCell()) ? '' : '1px solid ' + theme.vars.palette.gridColSeparatorMinor.main
+-              }
+-            }
+-          },
+-          //flex: 2,
+-        },
+-        {
+-          headerName: '➟' + field,
+-          field: field + '_i',
+-          cellEditor: 'agLargeTextCellEditor',
+-          cellEditorPopup: true,
+-          cellEditorParams: {
+-            maxLength: 1000,
+-            rows: 2,
+-            cols: 50
+-          },
+-          valueSetter: (params: { data: { [x: string]: any; }; newValue: any; }) => {
+-            params.data[field + '_i'] = params.newValue;
+-            return true;
+-          },
+-          suppressMovable: true,
+-          cellStyle: (params: any) => {
+-            if (isInRangeSelection(params)) {
+-              return {
+-                backgroundColor: fieldNametoRGBa(field, 0.4),
+-                borderRight: isSameCellPosition(params, params.api.getFocusedCell()) ? '' : '1px solid ' + theme.vars.palette.gridColSeparatorMajor.main
+-              }
+-            } else {
+-              return {
+-                backgroundColor: fieldNametoRGBa(field, 0.1),
+-                borderRight: isSameCellPosition(params, params.api.getFocusedCell()) ? '' : '1px solid ' + theme.vars.palette.gridColSeparatorMajor.main
+-              }
+-            }
+-          },
+-          //flex: 3,
+-
+-        }
+-      ]) : [])
+-    ]
+-
+-  }, [managedFields, isInRangeSelection, keyframeLock, fps, bpm, theme, renderedData, showInterpolatedValues, showPrompt]);
+-
+-  const defaultColDef = useMemo(() => ({
+-    editable: true,
+-    resizable: true,
+-    tooltipField: 'frame',
+-    tooltipComponent: GridTooltip,
+-    tooltipComponentParams: { getBpm: (_: any) => bpm, getFps: (_: any) => fps },
+-    suppressKeyboardEvent: (params: { event: { ctrlKey: any; key: string; }; }) => {
+-      return params.event.ctrlKey && (
+-        params.event.key === 'a'
+-        || params.event.key === 'd'
+-        || params.event.key === 'r'
+-      );
+-    }
+-  }), [fps, bpm]);
+-
+-  
+-  return <div id='grid-container'
+-    onFocus={() => {
+-      disableHotkeyScope('main');
+-      enableHotkeyScope('grid');
++    };
++  }, [managedFields, onCellValueChanged, put]);
++
++  const shown = useMemo(() => (managedFields ?? []).filter((f) => !hidden.includes(f)), [managedFields, hidden]);
++  const columns = useMemo<Column[]>(() => [
++    { field: 'at', header: _.startCase(keyframeLock).slice(0, -1), width: 55, validate: (v) => (typeof v === 'number' && v >= 0 ? null : 'Enter a position of 0 or more.') },
++    ...(showPrompt ? [{ field: 'prompt', header: 'Prompt', width: 100, readOnly: true }] : []),
++    { field: 'info', header: 'Info', width: 70 },
++    ...shown.flatMap((f) => [
++      { field: f, header: f, width: 120, validate: (v: unknown) => (v === null || typeof v === 'number' ? null : `Enter a number for ${f}, or a formula such as =1/3.`) },
++      { field: f + '_i', header: '➟' + f, width: 128 },
++    ]),
++  ], [keyframeLock, shown, showPrompt]);
++
++  // One row per keyframe. Fields without a value of their own show the interpolated one.
++  const { rows, grey } = useMemo(() => {
++    const grey: [number, string][] = [];
++    const rows = keyframes.current.map((k, i) => {
++      const frame = renderedData?.rendered_frames?.[k.frame] as any;
++      const row: any = { key: k.frame, at: Number(frameToXAxisType(k.frame, keyframeLock, fps, bpm)), info: toCell(k.info) };
++      if (showPrompt) row.prompt = frame?.deforum_prompt ?? null;
++      shown.forEach((f) => {
++        row[f] = toCell(k[f]); row[f + '_i'] = k[f + '_i'] || null;
++        if (row[f] === null && showInterpolatedValues && isValidNumber(frame?.[f]) && frame[f] !== null) { row[f] = _.round(Number(frame[f]), 4); grey.push([i, f]); }
++      });
++      return row;
++    });
++    return { rows, grey };
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [version, renderedData, keyframeLock, fps, bpm, shown, showPrompt, showInterpolatedValues]);
++
++  const onRowsChange = (next: any[], { removed }: RowsChange) => {
++    const old = new Map(rows.map((r) => [r.key, r])), last = keyframes.current.length - 1;
++    // the first and the last keyframe stay
++    if (removed.some((r) => r.key === keyframes.current[0].frame || r.key === keyframes.current[last].frame)) return false;
++    let end = keyframes.current[last].frame;
++    const frames = next.map((row) => (row.at === old.get(row.key)?.at ? row.key : isValidNumber(row.at) && row.at !== null ? Math.round(xAxisTypeToFrame(row.at, keyframeLock, fps, bpm)) : ++end));
++    if (new Set(frames).size !== frames.length) return false; // two keyframes at the same frame
++    const known = new Map(keyframes.current.map((k) => [k.frame, k]));
++    const list = next.map((row, i) => {
++      // the app expects its own objects to change
++      const was = old.get(row.key), k: Keyframe = (was && known.get(row.key)) || { frame: frames[i] };
++      k.frame = frames[i];
++      // take over only what was edited, so that interpolated values don't become keyframe values
++      for (const f of ['info', ...shown.flatMap((x) => [x, x + '_i'])]) if ((row[f] ?? null) !== (was?.[f] ?? null)) k[f] = row[f] ?? '';
++      return k;
++    });
++    put(list); onCellValueChanged();
++  };
++
++  // Colours per field, as the graph below has them
++  useEffect(() => {
++    const s = sheet.current?.sheet; if (!s || !rows.length) return;
++    const at = (f: string) => columns.findIndex((c) => c.field === f), n = rows.length, col = (c: number, r1 = 0, r2 = n) => ({ r1, c1: c, r2, c2: c });
++    s.wb.load(() => {
++      const line = (c: string) => ({ style: 'thin' as const, color: c }), minor = dark ? '#555555' : '#cccccc', major = dark ? '#ffffff' : '#000000';
++      setStyle(s, [{ r1: 0, c1: 0, r2: 0, c2: columns.length - 1 }], { bold: true });
++      setStyle(s, [col(0)], { br: line(minor) });
++      if (showPrompt) setStyle(s, [col(at('prompt'))], { color: dark ? '#aaaaaa' : '#666666', br: line(major) });
++      setStyle(s, [col(at('info'))], { bg: dark ? '#444444' : '#e5e5e5', br: line(major) });
++      shown.forEach((f) => {
++        const bg = tint(f, 0.1, dark);
++        setStyle(s, [col(at(f))], { bg, color: null, nf: null, br: line(minor) }); setStyle(s, [col(at(f + '_i'))], { bg, br: line(major) });
++      });
++      grey.forEach(([r, f]) => setStyle(s, [col(at(f), r + 1, r + 1)], { color: dark ? '#6b6b6b' : '#a0a0a0', nf: '(General);(-General)' }));
++    });
++  }, [rows, grey, columns, shown, showPrompt, dark]);
++
++  return <div id='keyframe-grid'
++    data-color-scheme={colorScheme} // tells the cells to read the colours of the page again
++    onFocus={() => { disableScope('main'); enableScope('grid'); }}
++    onBlur={() => { disableScope('grid'); enableScope('main'); }}
++    onKeyDownCapture={(e) => {
++      // Ctrl+A adds a keyframe, Ctrl+D deletes one, Ctrl+R renders
++      const data = keyframes.current[selectedRow.current];
++      if (e.ctrlKey && ['a', 'd', 'r'].includes(e.key) && data) { e.preventDefault(); e.stopPropagation(); onCellKeyPress({ event: e.nativeEvent, node: { data } }); }
+     }}
+-    onBlur={() => {
+-      disableHotkeyScope('grid');
+-      enableHotkeyScope('main');
+-    }}      
+-    className={colorScheme==='dark'?"ag-theme-alpine-dark":"ag-theme-alpine"}
+-    style={agGridStyle}>
+-    {/* @ts-ignore  */}
+-    <AgGridReact
+-      {...agGridProps}
+-      ref={gridRef}
+-      columnDefs={columnDefs}
+-      defaultColDef={defaultColDef}
+-      onCellValueChanged={onCellValueChanged}
+-      onCellKeyPress={onCellKeyPress}
+-      onGridReady={onGridReady}
+-      onFirstDataRendered={onFirstDataRendered}
+-      animateRows={true}
+-      columnHoverHighlight={true}
+-      enableCellChangeFlash={true}
+-      tooltipShowDelay={0}
+-      navigateToNextCell={navigateToNextCell}
+-      suppressColumnVirtualisation={process.env?.NODE_ENV === "test"}
+-      suppressRowVirtualisation={process.env?.NODE_ENV === "test"}
+-      stopEditingWhenCellsLoseFocus={true}
+-      onCellKeyDown={(e: any) => {
+-        if (e.event.keyCode === 46 || e.event.keyCode === 8) {
+-          if (rangeSelection.anchor && rangeSelection.tip) {
+-            const x1 = Math.min(rangeSelection.anchor.x, rangeSelection.tip.x);
+-            const x2 = Math.max(rangeSelection.anchor.x, rangeSelection.tip.x);
+-            const y1 = Math.min(rangeSelection.anchor.y, rangeSelection.tip.y);
+-            const y2 = Math.max(rangeSelection.anchor.y, rangeSelection.tip.y);
+-            for (let colInstanceId = x1; colInstanceId <= x2; colInstanceId++) {
+-              const col = e.columnApi.getAllGridColumns().find((c: any) => c.instanceId === colInstanceId);
+-              if (col && col.visible && col.colId !== 'frame') {
+-                for (let rowIndex = y1; rowIndex <= y2; rowIndex++) {
+-                  e.api.getDisplayedRowAtIndex(rowIndex).setDataValue(col.colId, "");
+-                }
+-              }
+-            }
+-          }
+-        }
+-      }}
+-      onCellClicked={(e: any) => {
+-        if (showCursors) {
+-          onChangeGridCursorPosition(e.data.frame);
+-        }
+-        if (e.event.shiftKey) {
+-          onSelectRange({
+-            anchor: { x: e.api.getFocusedCell().column.instanceId, y: e.api.getFocusedCell().rowIndex },
+-            tip: { x: e.column.instanceId, y: e.rowIndex }
+-          })
+-        } else {
+-          onSelectRange({});
+-        }
+-      }}
+-      onCellMouseOver={(e: any) => {
+-        if (e.event.buttons === 1) {
+-          onSelectRange({
+-            anchor: { x: e.api.getFocusedCell().column.instanceId, y: e.api.getFocusedCell().rowIndex },
+-            tip: { x: e.column.instanceId, y: e.rowIndex }
+-          })
+-        }
++    style={{ fontFamily: 'monospace', fontSize: 10 }}>
++    <Spreadsheet
++      ref={sheet}
++      chrome="cells"
++      themes={false}
++      maxHeight={agGridStyle.maxHeight}
++      rows={rows}
++      columns={columns}
++      getRowId={(r) => r.key}
++      onRowsChange={onRowsChange}
++      onReady={() => { onGridReady(); onFirstDataRendered(); }}
++      onSelectionChange={({ ranges, active }) => {
++        selectedRow.current = active.row - 1;
++        const g = ranges[ranges.length - 1], many = g && (g.r1 !== g.r2 || g.c1 !== g.c2), end = keyframes.current.length - 1;
++        onSelectRange(many ? { anchor: { x: g.c1, y: Math.max(0, g.r1 - 1) }, tip: { x: g.c2, y: Math.min(end, g.r2 - 1) } } : {});
++        const k = keyframes.current[active.row - 1]; if (showCursors && k) onChangeGridCursorPosition(k.frame);
+       }}
+     />
+-  </div>
+-
++  </div>;
+ });
+diff --git a/src/components/PromptCellEditor.tsx b/src/components/PromptCellEditor.tsx
+deleted file mode 100644
+index 079320b..0000000
+--- a/src/components/PromptCellEditor.tsx
++++ /dev/null
+@@ -1,52 +0,0 @@
+-
+-import { Typography } from '@mui/material';
+-import { experimental_extendTheme as extendTheme } from "@mui/material/styles";
+-import {
+-  forwardRef,
+-  useImperativeHandle,
+-  useRef
+-} from 'react';
+-import { themeFactory } from "../theme";
+-
+-// This is an "editor" from ag-grid's perspective, but is actually
+-// a read-only view of the prompt at this cell.
+-export const PromptCellEditor = forwardRef((props: any, ref) => {
+-  const refText = useRef<HTMLDivElement | null>(null);
+-  const theme = extendTheme(themeFactory());
+-
+-  /* Component Editor Lifecycle methods */
+-  useImperativeHandle(ref, () => {
+-    return {
+-      getValue() {
+-        return props.value;
+-      },
+-    };
+-  });
+-
+-
+-  const [positivePrompt, negativePrompt] = props.value.split('--neg');
+-
+-  return (
+-    <div
+-      ref={refText}
+-      className='ag-custom-component-popup prompt-details'
+-      style={{
+-        border: '1px solid #00c',
+-        padding: '2px',
+-        background: theme.vars.palette.background.paper,
+-        overflow: 'wrap',
+-      }}
+-    >
+-      <div
+-      style = {{userSelect: 'text'}}>
+-      <Typography  fontSize={'1.1em'} fontFamily={'monospace'} color={theme.vars.palette.positive.main}> {positivePrompt}</Typography>
+-      {
+-        negativePrompt && <>
+-          <Typography fontSize={'1.1em'} fontFamily={'monospace'} color={theme.vars.palette.text.primary }>--neg</Typography>
+-          <Typography  fontSize={'1.1em'} fontFamily={'monospace'} color={theme.vars.palette.negative.main} >{negativePrompt}</Typography>
+-        </>
+-      }
+-      </div>
+-    </div>
+-  );
+-});

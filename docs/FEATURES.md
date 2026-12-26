@@ -4,6 +4,8 @@ What the component does, compared with Excel and Airtable, and where it falls sh
 
 ## Spreadsheet
 
+![Budget workbook with formulas, sparklines and a chart](images/sheet.png)
+
 | Area | Included |
 |---|---|
 | Lists | A new entry under a list takes over its format, the formulas its rows share, and a place in the total below it; `extendLists={false}` turns this off |

@@ -2,7 +2,13 @@
 
 A spreadsheet for React and Next.js that works the way Excel does, with Airtable's typed fields, attachments, linked records and views on the same data.
 
-![Budget workbook with formulas, sparklines and a chart](docs/images/sheet.png)
+## In a real app
+
+[sd-parseq](https://github.com/rewbs/sd-parseq), an open-source animation editor, uses AG Grid for its keyframes. Here xlsx-ts takes its place, and the rest of the app carries on as before:
+
+![The keyframe grid of sd-parseq, first with AG Grid, then with xlsx-ts and the graph that follows it](docs/images/sd-parseq.png)
+
+The grid component went from 378 lines to 173, and gained formulas, the fill handle, and copy and paste of ranges. See [the patch, and what is different](examples/sd-parseq).
 
 ## Quick start
 
